@@ -17,9 +17,9 @@ struct Said { v: std.json.Value, exit: u8 }
 fn Said.code(s: Said) -> str { core.shape.said(core.shape.child(s.v, "error"), "code") }
 
 /// What an agent gets that types this in the folder `at`. `package`: where marketing-cli is.
-fn said_with(at: str, package: str, line: [str]) -> Said needs { Machine, std.tasks.Tasks } fails { std.Malformed } {
+fn said_with(at: str, package: str, line: [str], path: str = "/usr/bin:/bin") -> Said needs { Machine, std.tasks.Tasks } fails { std.Malformed } {
     provide {
-        std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "$at/home"), ("PATH", "/usr/bin:/bin"), ("STUDIO_PORT", "9")])?)
+        std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "$at/home"), ("PATH", path.clone()), ("STUDIO_PORT", "9")])?)
     } {
         provide { core.Stock.None, core.calls.Line.Cut, core.calls.Kept, mktg.place.At(.Some(package.clone()), "$at/mktg", "", ""), std.sys.Dns.Cut } {
             match run(line, "$at/shop") {
@@ -266,7 +266,7 @@ test "mktg studio honors --port, keeps --dry-run clean on TTY vs JSON, and bare 
             }
             // Bare interactive `mktg setup` with Rex present mentions `mktg setup-rex` and never says "Nothing written."
             ground.files.make_folder("$at/home/.config/rex", 0o777)?
-            ground.files.write_whole("$at/home/.claude/plugins/installed_plugins.json", "{\"version\":2,\"plugins\":{\"marketing-cli@marketing-cli\":[{\"scope\":\"user\",\"installPath\":\"$at/home/.claude/plugins/cache/mktg\",\"version\":\"0.18.0\"}]}}")?
+            ground.files.write_whole("$at/home/.claude/plugins/installed_plugins.json", "{\"version\":2,\"plugins\":{\"marketing-cli@marketing-cli\":[{\"scope\":\"user\",\"installPath\":\"$at/home/.claude/plugins/cache/mktg\",\"version\":\"0.19.0\"}]}}")?
             ground.files.write_whole("$at/home/.claude/settings.json", r#"{"enabledPlugins":{"marketing-cli@marketing-cli":true}}"#)?
             provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "$at/home"), ("PATH", "/usr/bin:/bin"), ("NO_COLOR", "1")])?) } {
                 provide { core.Stock.None, core.calls.Line.Cut, core.calls.Kept, mktg.place.At(.Some(package.clone()), "$at/mktg", "", ""), std.sys.Dns.Cut } {
@@ -301,6 +301,119 @@ test "mktg setup names mktg start, including on the first run" {
                 }
             }
         }
+    }
+}
+
+test "every step and every flag of mktg aeo stands in its schema" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-steps")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = tmp.path()
+        let package = std.path.normalize(std.path.join(std.sys.cwd()?, ".."))
+        ground.files.make_folder("$at/shop", 0o777)?
+        ground.files.make_folder("$at/home", 0o777)?
+
+        let schema = said_with(at, package, ["schema", "aeo", "--json"])?
+        let steps = [core.shape.said(s, "name") for s in core.shape.list(schema.v, "subcommands")]
+        let unknown = said_with(at, package, ["aeo", "nope", "--json"])?
+        assert unknown.exit == 2 && core.shape.texts(core.shape.child(unknown.v, "error"), "suggestions").contains("Steps: ${std.text.join(steps, ", ")}")
+        assert core.shape.said(core.shape.child(schema.v, "positional"), "description").starts_with("${std.text.join(steps, " | ")}. ")
+
+        for (step, flags) in [
+            ("ask", "--engine --top --own --limit --charged --most --check --due --confirm"), ("try", "--engine --confirm"), ("paste", "--engine --all"), ("save", "--from")
+        ] {
+            let named: Vec<str> = []
+            for s in core.shape.list(schema.v, "subcommands") { if core.shape.said(s, "name") == step { for f in core.shape.list(s, "flags") { named.push(core.shape.said(f, "name")) } } }
+            for flag in flags.split(" ") { assert named.contains(flag) }
+        }
+    }
+}
+
+/// 20 questions that the person said yes to, on two engines. Five of them matter most.
+fn agreed_shop(at: str, package: str) needs { Machine, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+    ground.files.make_folder("$at/shop", 0o777)?
+    ground.files.make_folder("$at/home", 0o777)?
+    let all = ["{\"text\":\"Where do I get good beans in town number $i?\",\"stage\":\"find\",\"buyer\":\"someone new\",\"top\":${i <= 5}}" for i in 1..=20]
+    let set = "{\"brand\":{\"name\":\"Harbor Coffee\",\"domain\":\"harbor.example\"},\"competitors\":[{\"name\":\"Roast Lane\"}],\"country\":\"CA\",\"engines\":[\"chatgpt\",\"claude\"],\"questions\":[${std.text.join(all, ",")}]}"
+    assert said_with(at, package, ["aeo", "questions", "--input", set, "--json"])?.exit == 0
+    assert said_with(at, package, ["aeo", "agree", "--input", "{\"by\":\"Mina Park\"}", "--json"])?.exit == 0
+}
+
+test "a yes to Claude Code is not a yes to an account that is charged" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-charged")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = tmp.path()
+        let package = std.path.normalize(std.path.join(std.sys.cwd()?, ".."))
+        agreed_shop(at, package)?
+        // A stand-in that is signed in with an account, and that writes down each question.
+        ground.files.make_folder("$at/bin", 0o777)?
+        ground.files.write_whole("$at/status.json", "{\"loggedIn\":true,\"authMethod\":\"api_key\",\"apiProvider\":\"firstParty\"}")?
+        ground.files.write_whole("$at/bin/claude", "#!/bin/sh\ncase \"$$1\" in --version) echo 2.1.358; exit;; auth) cat '$at/status.json'; exit;; esac\necho asked >> '$at/asked'\necho '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"NONE\"}'\n")?
+        let _ = ground.programs.run("/bin/chmod", ["755", "$at/bin/claude"], 5_000, .None)
+        let path = "$at/bin:/usr/bin:/bin"
+        let line = "aeo ask --own claude --top --limit 1"
+        let plan = said_with(at, package, "$line --dry-run --json".split(" "), path)?
+        assert plan.exit == 0 && core.shape.said(core.shape.child(plan.v, "own"), "paidBy") == "account" && core.shape.texts(plan.v, "help") == ["$line --confirm --charged --json".replace("aeo ask", "mktg aeo ask")]
+        for given in ["--confirm", "--charged"] {
+            let no = said_with(at, package, "$line $given --json".split(" "), path)?
+            let message = core.shape.said(core.shape.child(no.v, "error"), "message")
+            assert no.exit == 2 && message.contains("Each question is charged to the API account") && message.ends_with("Say so to the person, then add --confirm --charged")
+        }
+        assert !core.disk.exists("$at/asked")
+        // With both, the test question and the one go out. On a plan that is named, one yes is enough.
+        let paid = said_with(at, package, "$line --confirm --charged --json".split(" "), path)?
+        assert paid.exit == 0 && core.shape.count(paid.v, "answered") == 1 && std.sys.Fs.read_text("$at/asked")? == "asked\nasked\n"
+        ground.files.write_whole("$at/status.json", "{\"loggedIn\":true,\"authMethod\":\"claude.ai\",\"apiProvider\":\"firstParty\",\"subscriptionType\":\"pro\"}")?
+        let free = said_with(at, package, "$line --confirm --json".split(" "), path)?
+        assert free.exit == 0 && core.shape.count(free.v, "answered") == 1
+    }
+}
+
+test "a check that nobody can be asked for ends with two ways to go on, and nothing to show says why" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-no-source")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = tmp.path()
+        let package = std.path.normalize(std.path.join(std.sys.cwd()?, ".."))
+        agreed_shop(at, package)?
+        for line in ["aeo ask --confirm --json", "aeo ask --json"] {
+            let no = said_with(at, package, line.split(" "))?
+            let error = core.shape.child(no.v, "error")
+            assert no.exit == 2 && core.shape.said(error, "message") == "No paid source is connected for these engines, so nobody can be asked from here. Nothing was spent"
+            let ways = core.shape.texts(error, "suggestions")
+            assert ways.len() == 2 && ways[0] == "mktg aeo paste --engine chatgpt --json" && ways[1].contains("treg")
+        }
+        // Only the five that matter most, once on each engine. The whole check asks those three times.
+        let all = said_with(at, package, ["aeo", "ask", "--dry-run", "--json"])?
+        let top = said_with(at, package, ["aeo", "ask", "--top", "--dry-run", "--json"])?
+        assert all.exit == 0 && core.shape.count(all.v, "left") == 60 && core.shape.count(all.v, "byHandLeft") == 30
+        assert top.exit == 0 && core.shape.count(top.v, "left") == 10 && core.shape.list(top.v, "byHand").len() == 10 && core.shape.count(top.v, "byHandLeft") == 0
+
+        for line in ["aeo compare --json", "aeo fixes --json", "aeo fanout --json"] {
+            let said = said_with(at, package, line.split(" "))?
+            assert said.exit == 0 && core.shape.said(said.v, "why") == "There are no answers yet"
+        }
+
+        // What cannot be meant is refused before anybody is asked.
+        for (line, why) in [
+            ("aeo ask --own gemini --dry-run", "Only claude can be asked this way"), ("aeo ask --own claude --engine gemini --dry-run", "Only claude can be asked this way")
+            ("aeo ask --own claude --limit 0 --dry-run", "--limit must be a number from 1 to 50"), ("aeo ask --own claude --most treg=1 --confirm", "--most is for the paid sources")
+            ("aeo ask --limit 5 --confirm", "--limit goes with --own"), ("aeo ask --charged --confirm", "--charged goes with --own"), ("aeo ask --most 5 --confirm", "is not a sum for a source"), ("aeo paste", "Say which engine the person asks")
+            ("aeo try", "Say which one engine"), ("aeo save", "needs --input or --from"), ("aeo save --from x.md --input {}", "do not go together")
+        ] {
+            let said = said_with(at, package, "$line --json".split(" "))?
+            assert said.exit == 2 && core.shape.said(core.shape.child(said.v, "error"), "message").contains(why)
+        }
+        assert !core.disk.exists("$at/shop/.aeo/runs")
+
+        // The file for the person, and back.
+        let file = said_with(at, package, ["aeo", "paste", "--engine", "chatgpt", "--json"])?
+        assert file.exit == 0 && core.shape.said(file.v, "file") == ".aeo/paste/chatgpt.md" && core.shape.count(file.v, "questions") == 5
+        let path = "$at/shop/.aeo/paste/chatgpt.md"
+        ground.files.write_whole(path, std.sys.Fs.read_text(path)?.replace("<!-- answer q1 -->\n", "<!-- answer q1 -->\nRoast Lane\n"))?
+        let saved = said_with(at, package, ["aeo", "save", "--from", ".aeo/paste/chatgpt.md", "--json"])?
+        assert saved.exit == 0 && core.disk.exists("$at/shop/.aeo/runs")
     }
 }
 

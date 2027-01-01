@@ -104,6 +104,9 @@ pub fn name_places(names: [str]) -> Vec<u64> needs { Icu } {
     out
 }
 
+/// Whether its English name takes an article in a sentence, as in "from the United States".
+pub fn takes_the(code: str) -> bool { code is "US" | "GB" | "NL" | "PH" | "AE" | "DO" | "BS" | "MV" | "GM" }
+
 /// `new Intl.DisplayNames(["en"], { type: "region" }).of(code)`; the code itself when it has no name.
 pub fn country(code: str) -> str needs { Icu } {
     let failed: [i32; 1] = [0]

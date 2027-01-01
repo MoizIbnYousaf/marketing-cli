@@ -117,21 +117,44 @@ test "Wave 2 SEO, AEO, and browser endpoints wire yes-gates, pagination, editori
             let blocked_submit = said("seo.indexnow", "{\"action\":\"submit\",\"urls\":[\"https://harbor.example/\"]}", false, project)
             assert blocked_submit.starts_with("403 ") && blocked_submit.contains("\"code\":\"NEEDS_YES\"")
 
+            // Nothing is connected, and both answers say so instead of "no opportunities".
+            for question in ["seo.opportunities", "seo.cannibal"] {
+                let asked = said(question, "{}", false, project)
+                assert asked.starts_with("200 ") && asked.contains("\"state\":\"not connected\"") && asked.contains("Google Search Console is not connected")
+            }
+
             // seo.local: save, grid, status, and dryRun scan preview work end-to-end.
             let local_body = "{\"action\":\"save\",\"id\":\"downtown\",\"keyword\":\"coffee shop\",\"businessName\":\"Harbor Coffee\",\"centerLat\":43.65,\"centerLng\":-79.38,\"gridSize\":3,\"radiusKm\":2.0}"
             assert said("seo.local", local_body, false, project).starts_with("200 ")
             assert said("seo.local", "{\"action\":\"status\"}", false, project).contains("downtown")
             assert said("seo.local", "{\"action\":\"grid\",\"id\":\"downtown\"}", false, project).contains("\"points\":")
-            assert said("seo.local", "{\"action\":\"run\",\"id\":\"downtown\"}", false, project, "?dryRun=true").contains("\"totalPoints\":9")
+            assert said("seo.local", "{\"action\":\"run\",\"id\":\"downtown\"}", false, project, "?dryRun=true").contains("\"totalPoints\":9,\"zoom\":13,\"estimatedMaxUsd\":0.036")
             // Live seo.local run requires the person's yes from agents and enforces DataForSEO monthly spend limits.
             let local_agent_blocked = said("seo.local", "{\"action\":\"run\",\"id\":\"downtown\"}", false, project)
             assert local_agent_blocked.starts_with("403 ") && (local_agent_blocked.contains("THEIR_YES") || local_agent_blocked.contains("NEEDS_YES"))
             let local_no_cap = said("seo.local", "{\"action\":\"run\",\"id\":\"downtown\"}", true, project)
             assert local_no_cap.starts_with("409 ") && local_no_cap.contains("no monthly limit")
+            // Nobody is reached, so nothing is saved and nothing is written down as spent.
+            ground.files.make_folder("$project/.mktg", 0o700)?
+            assert said("source.limit", "{\"source\":\"dataforseo\",\"limit\":5}", true, project).starts_with("200 ")
+            let local_cut = said("seo.local", "{\"action\":\"run\",\"id\":\"downtown\"}", true, project)
+            assert !local_cut.starts_with("200 ") && local_cut.contains("No point of the grid could be read")
+            assert core.spending.budget("dataforseo")?.used == 0.0 && core.seo.latest_local_grid_scan(project, "downtown")? is .None
 
             // seo.report writes a self-contained HTML report into made/ and registers it in core.made.
             let rep = said("seo.report", "{}", false, project)
             assert rep.starts_with("200 ") && rep.contains("made/seo-report-") && core.made.list(project, []).made.any({ m => m.path.starts_with("made/seo-report-") })
+            // A page of the person is never written over, also from Studio.
+            ground.files.write_whole("$project/index.html", "A week of work")?
+            assert said("seo.report", "{\"out\":\"index.html\"}", false, project).contains("index.html is there already") && std.sys.Fs.read_text("$project/index.html")? == "A week of work"
+            // About AI answers alone: refused without an answer and with a word nobody knows, and in Made once there is one.
+            assert said("seo.report", "{\"about\":\"ai\"}", false, project).contains("There are no answers yet") && !said("seo.report", "{\"about\":\"ads\"}", false, project).starts_with("200 ")
+            let questions = [ "{\"text\":\"Where do I get good beans in town $i?\",\"stage\":\"find\",\"buyer\":\"someone new\"}" for i in 1..=20 ]
+            assert said("aeo.questions", "{\"brand\":{\"name\":\"Harbor Coffee\"},\"competitors\":[],\"country\":\"CA\",\"engines\":[\"chatgpt\"],\"questions\":[${std.text.join(questions, ",")}]}", false, project).starts_with("200 ")
+            assert said("aeo.agree", "{}", true, project).starts_with("200 ")
+            assert said("aeo.save", "{\"answers\":[{\"engine\":\"chatgpt\",\"question\":\"q1\",\"way\":\"pasted\",\"text\":\"Go to Roast Lane\"}]}", false, project).starts_with("200 ")
+            let ai = said("seo.report", "{\"about\":\"ai\"}", false, project)
+            assert ai.starts_with("200 ") && ai.contains("made/ai-report-") && core.made.list(project, []).made.any({ m => m.path.starts_with("made/ai-report-") })
 
             // seo.research_log surfaces recorded SQLite entries and GET /api/seo includes research_count.
             let _rec = core.seo.research_log.record(.{ kind: "audit", target: "https://harbor.example/", summary_json: "{\"ok\":true}", cost_cents: 0 })?
@@ -139,9 +162,9 @@ test "Wave 2 SEO, AEO, and browser endpoints wire yes-gates, pagination, editori
             let seo_get = call(http.TestReq.get("/api/seo?pages_offset=0&pages_limit=5").host("127.0.0.1:4900").bearer(TOKEN), project).body_text() ?? ""
             assert seo_get.contains("\"research_count\":1") && seo_get.contains("\"indexnow\":")
 
-            // GET /api/aeo includes claude_auto and aeo.fanout returns clean JSON.
+            // GET /api/aeo says what can be done today for nothing, and aeo.fanout returns clean JSON.
             let aeo_get = call(http.TestReq.get("/api/aeo").host("127.0.0.1:4900").bearer(TOKEN), project).body_text() ?? ""
-            assert aeo_get.contains("\"claude_auto\":true")
+            assert !aeo_get.contains("claude_auto") && aeo_get.contains("\"also\":[")
             assert said("aeo.fanout", "{\"limit\":10}", false, project).starts_with("200 ")
 
             // browser.doctor answers calmly with pinnedVersion.

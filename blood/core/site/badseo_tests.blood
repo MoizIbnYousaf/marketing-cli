@@ -217,10 +217,10 @@ test "badseo fixture suite verifies all major technical SEO fault classes, SPA s
         assert !has_fault(strict_findings, "hreflang-no-return", "/en-ok")
         assert !has_fault(strict_findings, "hreflang-no-return", "/fr-ok")
 
-        // Healthy /llms.txt emits neither no-llms-txt nor invalid-llms-txt.
-        assert !strict_findings.any({ f => f.id == "no-llms-txt" || f.id == "invalid-llms-txt" })
+        // A healthy /llms.txt is no fault, and everything about the site answered.
+        assert !strict_findings.any({ f => f.id == "invalid-llms-txt" || f.id == "unread-file" }) && w.unread.is_empty()
 
-        // Verify malformed (HTML) and missing (404) /llms.txt detection.
+        // One that is broken (HTML) is a fault, and none at all (404) is not.
         BadSite.clear()
         set_resp("/robots.txt", MockResp { body: "" })
         set_html("/", good_page("Minimal Clean Home Page", "Clean homepage with valid length description for testing llms.txt detection.", "Home", words("clean", 60), ""))
@@ -234,7 +234,77 @@ test "badseo fixture suite verifies all major technical SEO fault classes, SPA s
         let v3 = core.site.visit.visitor(.None)
         let w3 = core.site.walk.walk("https://badseo.example/", 5, mut v3, { _a, _b => () })
         assert w3.llms_txt is .Some(l3) && !l3.valid && !l3.malformed
-        assert core.seo.find_faults(w3).any({ f => f.id == "no-llms-txt" })
+        assert w3.unread.is_empty() && !core.seo.find_faults(w3).any({ f => f.id.contains("llms") || f.id == "unread-file" })
+    } } }
+}
+
+fn ten_pages() -> core.site.walk.Walk needs { core.site.walk.Reads } { let v = core.site.visit.visitor(.None); core.site.walk.walk("https://badseo.example/", 10, mut v, { _a, _b => () }) }
+fn unread_files(w: core.site.walk.Walk) -> Vec<str> { [f.more.clone() ?? "" for f in core.seo.find_faults(w) if f.id == "unread-file"] }
+fn is_found(w: core.site.walk.Walk, id: str) -> bool { core.seo.find_faults(w).any({ f => f.id == id }) }
+fn map_of(kind: str, paths: Vec<str>) -> MockResp { let all = std.text.join(["<x><loc>https://badseo.example$a</loc></x>" for a in paths], ""); MockResp { body: "<$kind>$all</$kind>" } }
+
+test "a robots.txt, sitemap or llms.txt that did not answer is not called missing" {
+    provide { Computer } { provide { std.sys.Clock.Test, std.sys.Dns.Memory, BadSite.Mem, core.sources.Settings.Of([]) } { provide { Line.BadSeo } {
+        std.sys.DnsTable.set("badseo.example", ["93.184.216.34"])
+        set_html("/", good_page("Harbor Coffee, roasted slowly", "Coffee from our own roastery, sent to your door the day after it leaves the oven.", "Home", "${words("home", 60)} <a href=\"/menu\">Menu</a>", ""))
+        set_html("/menu", good_page("The menu of Harbor Coffee", "Each coffee with its farm, its taste and its price, and how to make it at home.", "Menu", words("menu", 60), ""))
+
+        // Not there: nothing is unread, and there is no sitemap.
+        for status in [404u16, 410] {
+            for path in ["/robots.txt", "/sitemap.xml", "/llms.txt"] { set_resp(path, MockResp { status }) }
+            let w = ten_pages()
+            assert w.unread.is_empty() && is_found(w, "no-sitemap") && unread_files(w).is_empty()
+        }
+
+        set_resp("/sitemap.xml", MockResp { status: 503 })
+        set_resp("/llms.txt", MockResp { status: 500 })
+        let broken = ten_pages()
+        assert broken.listed is .None && broken.did_not_read("sitemap") && !is_found(broken, "no-sitemap") && broken.seen.len() == 2
+        assert unread_files(broken) == ["We could not read your sitemap (503)", "We could not read llms.txt (500)"]
+        assert broken.unread[0].address == "https://badseo.example/sitemap.xml" && broken.unread[0].status == 503
+
+        // It may name a sitemap, so nobody knows whether there is one. And Google may take the site for closed.
+        set_resp("/robots.txt", MockResp { lost: true })
+        for path in ["/sitemap.xml", "/llms.txt"] { set_resp(path, MockResp { status: 404 }) }
+        let silent = ten_pages()
+        assert silent.robots is .None && !is_found(silent, "no-sitemap") && !is_found(silent, "site-closed")
+        assert unread_files(silent) == ["We could not read robots.txt. It did not answer in 20 seconds. Google may stop crawling a site whose robots.txt does not answer"]
+        // A refusal is no error of the server.
+        set_resp("/robots.txt", MockResp { status: 403 })
+        assert unread_files(ten_pages()) == ["We could not read robots.txt (403)"]
+    } } }
+}
+
+test "a part of the sitemap that did not answer is told, and so is where we stopped reading it" {
+    provide { Computer } { provide { std.sys.Clock.Test, std.sys.Dns.Memory, BadSite.Mem, core.sources.Settings.Of([]) } { provide { Line.BadSeo } {
+        std.sys.DnsTable.set("badseo.example", ["93.184.216.34"])
+        let site = "https://badseo.example"
+        set_html("/", good_page("Harbor Coffee, roasted slowly", "Coffee from our own roastery, sent to your door the day after it leaves the oven.", "Home", "${words("home", 60)} <a href=\"/gone\">Old</a>", ""))
+        set_resp("/robots.txt", MockResp { body: "Sitemap: $site/index.xml" })
+        set_resp("/index.xml", map_of("sitemapindex", ["/one.xml", "/two.xml"]))
+        set_resp("/one.xml", map_of("urlset", ["/", "/gone"]))
+        set_resp("/two.xml", MockResp { status: 502 })
+        let part = ten_pages()
+        let faults = core.seo.find_faults(part)
+        assert part.listed is .Some(l) && l.len() == 2 && part.unread.len() == 1 && part.unread[0].why == "We could not read a part of your sitemap (502)" && part.stopped is .None
+        assert !faults.any({ f => f.id == "wrong-in-sitemap" || f.id == "no-sitemap" }) && faults.any({ f => f.id == "dead-link" })
+        set_resp("/two.xml", map_of("urlset", ["/"]))
+        assert core.seo.find_faults(ten_pages()).any({ f => f.id == "wrong-in-sitemap" })
+
+        // The one that robots.txt names is not asked for again when it does not answer.
+        set_resp("/robots.txt", MockResp { body: "Sitemap: $site/sitemap.xml" })
+        set_resp("/sitemap.xml", MockResp { status: 500 })
+        let before = BadSite.asked().len()
+        assert ten_pages().unread.len() == 1 && [a.clone() for a in BadSite.asked().slice(before, BadSite.asked().len()) if a == "/sitemap.xml"].len() == 1
+
+        set_resp("/sitemap.xml", map_of("sitemapindex", ["/part-$i.xml" for i in 1..=25u64]))
+        for i in 1..=25u64 { set_resp("/part-$i.xml", map_of("urlset", ["/"])) }
+        assert ten_pages().stopped == .Some("Your sitemap has 26 files, and only the first 20 were opened")
+        set_resp("/sitemap.xml", map_of("urlset", ["/gone?n=$i" for i in 0..5_000u64]))
+        assert ten_pages().stopped == .Some("It read 10 addresses, and 4992 more were waiting")
+        set_resp("/sitemap.xml", map_of("urlset", ["/gone?n=$i" for i in 0..5_001u64]))
+        let full = ten_pages()
+        assert full.listed is .Some(l) && l.len() == 5_000 && full.stopped == .Some("It read 10 addresses, and 4992 more were waiting. Your sitemap lists more than 5000 addresses, and the rest was not looked at")
     } } }
 }
 

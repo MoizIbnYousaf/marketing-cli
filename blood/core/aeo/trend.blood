@@ -1,25 +1,30 @@
-/// Statistically honest matched-cell period-over-period AEO trend calculation with a 90% coverage gate.
+/// Whether anything can be said about the change between two checks, and what was left out of it. What is put beside what
+/// is decided in [[pairs]], and whether something moved in [[change_of]]. Here stands only how much has to be there: at
+/// least 5 pairs, and 90% of what both checks could have answered.
 ///
 /// Ported from OpenSEO (`aiVisibilityTrend.ts`, MIT, Copyright (c) 2026 Ben Senescu). See THIRD_PARTY_NOTICES.md.
 namespace core.aeo
 
-/// Minimum fraction of shared non-branded statistical cells that must succeed in both runs before headline deltas are reported.
+/// The part of the questions that has to be answered in both checks before a change is told.
 pub const MIN_TREND_COVERAGE: f64 = 0.90
 
-/// Honest classification of a period-over-period AEO comparison.
+/// What can be said about two checks. It is the first that fits: no earlier check, no answers, another country, too few,
+/// incomplete, comparable.
 @derive(std.Json, Copy, Eq, std.Show)
 @std.Json(rename_all: "snake_case")
 pub enum TrendStatus {
-    /// Coverage >= 90% over matched non-branded cells; headline deltas are statistically honest.
+    /// Enough stands side by side, and [[change_of]] says what moved.
     Comparable
-    /// Coverage < 90%; headline deltas are strictly suppressed to avoid misleading partial-run swings.
+    /// Under 90% of the questions could be put side by side, so no change is told.
     Incomplete
-    /// Market country or planned question/engine scope changed between runs; headline deltas are suppressed.
+    /// The checks were asked from two countries.
     ScopeChanged
-    /// Only one run has usable observations; no prior baseline exists.
+    /// There is no earlier check with answers.
     NoPrevious
-    /// No answered non-branded cells exist in the current run.
+    /// This check has no answers that count.
     NoData
+    /// Fewer than 5 pairs of answers can be put side by side, whatever the difference.
+    TooFew
 }
 
 @derive(std.Json, Copy, Eq)
@@ -28,7 +33,14 @@ pub struct MetricDelta {
     pub before: f64
     pub now: f64
     pub delta: f64
+    /// The verdict, from [[change_of]] and from nothing else. `delta` is only for display.
+    pub is: Direction = .TooFew
+    /// How many pairs it rests on.
+    pub of: u64 = 0
 }
+/// What could not be put side by side, and why: one of [[LEFT_OUT]].
+@derive(std.Json, Eq)
+pub struct Dropped { pub why: str, pub cells: u64 }
 
 @derive(std.Json, Eq)
 @std.Json(rename_all: "camelCase")
@@ -47,255 +59,99 @@ pub struct TrendReport {
     pub status: TrendStatus
     pub current_run_id: Option<str>
     pub previous_run_id: Option<str>
+    /// The questions this check asked on the engines that answered in both checks.
     pub expected_cells: u64
     pub current_cells: u64
     pub previous_cells: u64
+    /// How many of them stand side by side.
     pub matched_cells: u64
     pub coverage: f64
-    /// Populated ONLY when `status == .Comparable`, strictly `.None` otherwise.
+    /// Only when `status` is `.Comparable`. `cited` is left out without a site, and `recommended` until enough is read.
     pub named: Option<MetricDelta>
     pub cited: Option<MetricDelta>
     pub recommended: Option<MetricDelta>
     pub engines: Vec<EngineTrend>
     pub say: str
-}
-
-/// Aggregated rates for one statistical cell `(question_id, engine)` within a single run.
-priv struct CellStats {
-    question_id: str
-    question_text: str
-    engine: core.sources.Engine
-    answered: u64
-    named_rate: f64
-    cited_rate: f64
-    recommended_rate: Option<f64>
-}
-
-priv struct RunCells {
-    /// All planned non-branded `(question_id, engine)` cell keys -> question text.
-    expected: std.BTreeMap<str, str>
-    /// Observed non-branded cells (having >= 1 `.Answered` row, ignoring failed/empty answers).
-    observed: std.BTreeMap<str, CellStats>
-}
-
-priv fn cell_key(question_id: str, engine: core.sources.Engine) -> str { "${id_of(engine)}/$question_id" }
-
-priv fn collect_cells(run: Run, s: Setup, aside: Asides) -> RunCells needs { ground.text.Icu } {
-    let expected: std.BTreeMap<str, str> = std.BTreeMap.new()
-    for ask in run.asks {
-        let .Some(k) = key_of(ask) else { continue }
-        let .Some(words) = run.questions.lookup(k.question) else { continue }
-        if aside.of(words) is .Some(_) { continue }
-        let ck = cell_key(k.question, k.engine)
-        if !expected.contains(ck) { expected.insert(ck, words) }
-    }
-
-    let grouped: std.BTreeMap<str, Vec<Row>> = std.BTreeMap.new()
-    for r in run.rows() {
-        let .Some(words) = run.questions.lookup(r.key.question) else { continue }
-        if aside.of(words) is .Some(_) { continue }
-        let ck = cell_key(r.key.question, r.key.engine)
-        if !expected.contains(ck) { expected.insert(ck.clone(), words) }
-        if r.answer.state != .Answered { continue }
-        let list = grouped.get_cloned(ck) ?? []
-        list.push(r.clone())
-        grouped.insert(ck, list)
-    }
-
-    let observed: std.BTreeMap<str, CellStats> = std.BTreeMap.new()
-    for ck in grouped.keys_cloned() {
-        let rows = grouped.get_cloned(ck) ?? []
-        if rows.is_empty() { continue }
-        let (named, cited, judged, rec): (u64, u64, u64, u64) = (0, 0, 0, 0)
-        for r in rows {
-            if r.answer.names_brand(s.brand.name) { named += 1 }
-            if s.brand.domain != "" && r.answer.cites(s.brand.domain) { cited += 1 }
-            if r.answer.judged is .Some(_) {
-                judged += 1
-                if r.answer.recommends(s.brand.name) { rec += 1 }
-            }
-        }
-        let n = rows.len().to_f64()
-        let first = rows[0].key
-        let q_text = run.questions.lookup(first.question) ?? ""
-        observed.insert(ck.clone(), CellStats {
-            question_id: first.question.clone()
-            question_text: q_text
-            engine: first.engine
-            answered: rows.len()
-            named_rate: named.to_f64() / n
-            cited_rate: cited.to_f64() / n
-            recommended_rate: if judged == rows.len() { .Some(rec.to_f64() / n) } else { .None }
-        })
-    }
-    RunCells { expected, observed }
+    @std.Json(omit_empty) pub dropped: Vec<Dropped> = []
 }
 
 priv fn round4(x: f64) -> f64 { round_to(x, 10_000.0) }
-priv fn metric_delta(before: f64, now: f64) -> MetricDelta {
-    let (b, n) = (round4(before), round4(now))
-    MetricDelta { before: b, now: n, delta: round4(n - b) }
+priv fn share_of(p: Part) -> f64 { if p.of == 0 { 0.0 } else { round4(p.n.to_f64() / p.of.to_f64()) } }
+/// `.None` for a change that nobody can tell.
+priv fn MetricDelta.of_change(c: Change) -> Option<MetricDelta> {
+    if c.way == .TooFew { return .None }
+    let (before, now) = (share_of(c.before), share_of(c.now))
+    .Some(.{ before, now, delta: round4(now - before), is: c.way, of: c.now.of })
 }
-priv fn pct_text(x: f64) -> str { "${round_to(x * 100.0, 10.0)}" }
 
-/// Exact integer check for `num / den >= 0.90` avoiding binary floating-point rounding near 0.9.
+/// `num / den >= 0.90` in whole numbers, so that 9 of 10 is never a little less.
 priv fn meets_coverage_gate(num: u64, den: u64) -> bool { den > 0 && num * 10 >= den * 9 }
 
-/// Compares `current` against an optional `previous` run on matched non-branded `(question_id, engine)` cells,
-/// enforcing the 90% coverage gate.
-pub fn compare_runs_trend(previous: Option<Run>, current: Run, s: Setup) -> TrendReport needs { ground.text.Icu } {
-    let aside = asides(s)
-    let cur = collect_cells(current, s, aside)
-    let cur_expected = cur.expected.len()
-    let cur_observed = cur.observed.len()
-
-    if cur_observed == 0 {
-        return TrendReport {
-            status: .NoData
-            current_run_id: .Some(current.id.clone())
-            previous_run_id: if previous is .Some(p) { .Some(p.id.clone()) } else { .None }
-            expected_cells: cur_expected, current_cells: 0, previous_cells: 0, matched_cells: 0, coverage: 0.0
-            named: .None, cited: .None, recommended: .None, engines: []
-            say: "No answered non-branded cells in ${current.id}"
-        }
-    }
-
-    let .Some(prev_run) = previous else {
-        let cov = if cur_expected > 0 { round4(cur_observed.to_f64() / cur_expected.to_f64()) } else { 0.0 }
-        return TrendReport {
-            status: .NoPrevious
-            current_run_id: .Some(current.id.clone())
-            previous_run_id: .None
-            expected_cells: cur_expected, current_cells: cur_observed, previous_cells: 0, matched_cells: 0, coverage: cov
-            named: .None, cited: .None, recommended: .None, engines: []
-            say: "No earlier check to compare against ${current.id}"
-        }
-    }
-
-    let prev = collect_cells(prev_run, s, aside)
-    let prev_expected = prev.expected.len()
-    let prev_observed = prev.observed.len()
-
-    if prev_observed == 0 {
-        return TrendReport {
-            status: .NoPrevious
-            current_run_id: .Some(current.id.clone())
-            previous_run_id: .Some(prev_run.id.clone())
-            expected_cells: cur_expected, current_cells: cur_observed, previous_cells: 0, matched_cells: 0, coverage: 0.0
-            named: .None, cited: .None, recommended: .None, engines: []
-            say: "Previous check ${prev_run.id} has no answered non-branded cells"
-        }
-    }
-
-    // Scope check: country mismatch or zero/insufficient overlap in planned non-branded cells.
-    let country_changed = prev_run.country != "" && current.country != "" && prev_run.country != current.country
-    let common_expected: Vec<str> = []
-    for ck in cur.expected.keys_cloned() {
-        if prev.expected.get_cloned(ck) is .Some(pw) && cur.expected.get_cloned(ck) == .Some(pw) {
-            common_expected.push(ck.clone())
-        }
-    }
-    let max_expected = std.num.max(prev_expected, cur_expected)
-    let scope_changed = country_changed || common_expected.is_empty() || common_expected.len() * 2 < max_expected
-
-    if scope_changed {
-        let cov = if max_expected > 0 { round4(common_expected.len().to_f64() / max_expected.to_f64()) } else { 0.0 }
-        return TrendReport {
-            status: .ScopeChanged
-            current_run_id: .Some(current.id.clone())
-            previous_run_id: .Some(prev_run.id.clone())
-            expected_cells: max_expected, current_cells: cur_observed, previous_cells: prev_observed, matched_cells: 0, coverage: cov
-            named: .None, cited: .None, recommended: .None, engines: []
-            say: if country_changed { "Country changed (${prev_run.country} to ${current.country}); headline deltas suppressed" }
-                 else { "Question or engine scope changed between ${prev_run.id} and ${current.id}; headline deltas suppressed" }
-        }
-    }
-
-    // Match observed cells present in BOTH runs (identical question wording and engine).
-    let matched: Vec<(CellStats, CellStats)> = []
-    for ck in common_expected {
-        if prev.observed.get_cloned(ck) is .Some(p) && cur.observed.get_cloned(ck) is .Some(c) && p.question_text == c.question_text {
-            matched.push((p, c))
-        }
-    }
-
-    let denom = common_expected.len()
-    let matched_cov = matched.len().to_f64() / denom.to_f64()
-    let cur_cov = cur_observed.to_f64() / cur_expected.to_f64()
-    let prev_cov = prev_observed.to_f64() / prev_expected.to_f64()
-    let effective_cov = round4(std.f64.min(matched_cov, std.f64.min(cur_cov, prev_cov)))
-    let is_comparable = meets_coverage_gate(matched.len(), denom) && meets_coverage_gate(cur_observed, cur_expected) && meets_coverage_gate(prev_observed, prev_expected)
-
-    // Per-engine matched breakdown.
-    let engines: Vec<EngineTrend> = []
-    for engine in ENGINES {
-        let prefix = "${id_of(engine)}/"
-        let exp_e: u64 = 0
-        for ck in common_expected { if ck.starts_with(prefix) { exp_e += 1 } }
-        if exp_e == 0 { continue }
-        let m_e: Vec<(CellStats, CellStats)> = [pair.clone() for pair in matched if pair.1.engine == engine]
-        let cov_e = round4(m_e.len().to_f64() / exp_e.to_f64())
-        let (e_named, e_cited): (Option<MetricDelta>, Option<MetricDelta>) = if is_comparable && !m_e.is_empty() {
-            let (bn, nn, bc, nc): (f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0)
-            for (p, c) in m_e { bn += p.named_rate; nn += c.named_rate; bc += p.cited_rate; nc += c.cited_rate }
-            let k = m_e.len().to_f64()
-            (.Some(metric_delta(bn / k, nn / k)), .Some(metric_delta(bc / k, nc / k)))
-        } else { (.None, .None) }
-        engines.push(EngineTrend { engine, matched_cells: m_e.len(), expected_cells: exp_e, coverage: cov_e, named: e_named, cited: e_cited })
-    }
-
-    if !is_comparable {
-        return TrendReport {
-            status: .Incomplete
-            current_run_id: .Some(current.id.clone())
-            previous_run_id: .Some(prev_run.id.clone())
-            expected_cells: denom, current_cells: cur_observed, previous_cells: prev_observed, matched_cells: matched.len(), coverage: effective_cov
-            named: .None, cited: .None, recommended: .None, engines
-            say: "Incomplete coverage (${matched.len()} of $denom matched cells, ${pct_text(effective_cov)}% < 90%); headline deltas suppressed"
-        }
-    }
-
-    let (b_named, n_named, b_cited, n_cited, b_rec, n_rec): (f64, f64, f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-    let rec_cells: u64 = 0
-    for (p, c) in matched {
-        b_named += p.named_rate
-        n_named += c.named_rate
-        b_cited += p.cited_rate
-        n_cited += c.cited_rate
-        if p.recommended_rate is .Some(pr) && c.recommended_rate is .Some(cr) {
-            b_rec += pr
-            n_rec += cr
-            rec_cells += 1
-        }
-    }
-    let count = matched.len().to_f64()
-    let named_delta = metric_delta(b_named / count, n_named / count)
-    let cited_delta = metric_delta(b_cited / count, n_cited / count)
-    let rec_delta: Option<MetricDelta> = if rec_cells > 0 && meets_coverage_gate(rec_cells, denom) {
-        .Some(metric_delta(b_rec / rec_cells.to_f64(), n_rec / rec_cells.to_f64()))
-    } else { .None }
-
-    TrendReport {
-        status: .Comparable
-        current_run_id: .Some(current.id.clone())
-        previous_run_id: .Some(prev_run.id.clone())
-        expected_cells: denom, current_cells: cur_observed, previous_cells: prev_observed, matched_cells: matched.len(), coverage: effective_cov
-        named: .Some(named_delta), cited: .Some(cited_delta), recommended: rec_delta, engines
-        say: "Comparable across ${matched.len()} of $denom matched cells (${pct_text(effective_cov)}% coverage)"
-    }
+/// "Left out: 3 with other words, 2 asked in another way", or nothing.
+priv fn left_out_says(dropped: [Dropped]) -> str {
+    let out: Vec<str> = []
+    for d in dropped { for (why, says) in LEFT_OUT { if why == d.why { out.push("${d.cells} $says") } } }
+    if out.is_empty() { "" } else { ". Left out: ${std.text.join(out, ", ")}" }
 }
 
-/// Computes the matched-cell period-over-period trend for the latest run against the immediately preceding run.
+/// What may be told about `current` beside `previous`. `found` is what [[pairs]] says about the two.
+priv fn trend_from(previous: Option<Run>, current: Run, found: Paired, s: Setup) -> TrendReport needs { ground.text.Icu } {
+    let (n, of) = (found.all.len(), found.cells_in_all())
+    let out = TrendReport {
+        status: .Comparable, current_run_id: .Some(current.id.clone()), previous_run_id: if previous is .Some(p) { .Some(p.id.clone()) } else { .None }
+        expected_cells: of, current_cells: found.answered, previous_cells: found.answered_before, matched_cells: n, coverage: if of == 0 { 0.0 } else { round4(n.to_f64() / of.to_f64()) }
+        named: .None, cited: .None, recommended: .None, engines: [], say: "$n of $of answers stand side by side${left_out_says(found.dropped)}", dropped: found.dropped.clone()
+    }
+    if previous is .None || found.answered_before == 0 || found.answered == 0 {
+        let is_first = previous is .None || found.answered_before == 0 && found.answered > 0
+        out.status = if is_first { .NoPrevious } else { .NoData }
+        out.expected_cells = found.asked
+        out.say = if is_first { "There is no earlier check to compare with" } else { "No engine has answered in this check" }
+        return out
+    }
+    if found.countries is .Some((from, to)) {
+        out.status = .ScopeChanged
+        out.say = "The earlier check was asked from $from and this one from $to, so they are not compared"
+        return out
+    }
+    if n < FEWEST {
+        out.status = .TooFew
+        out.say = "Only ${core.say.count(n, "answer", "answers")} can be put side by side, which is too few to say anything${left_out_says(found.dropped)}"
+        return out
+    }
+    let may_tell = meets_coverage_gate(n, of)
+    for (engine, asked) in found.cells {
+        let on_it: Vec<Pair> = [p.clone() for p in found.all if p.engine == engine]
+        out.engines.push(.{
+            engine, matched_cells: on_it.len(), expected_cells: asked, coverage: round4(on_it.len().to_f64() / asked.to_f64())
+            named: MetricDelta.of_change(named_in(on_it, s.brand.name, may_tell)), cited: MetricDelta.of_change(cited_in(on_it, s.brand.domain, may_tell))
+        })
+    }
+    if !may_tell {
+        out.status = .Incomplete
+        out.say = "Only $n of $of answers can be put side by side. Under 90% no change is told${left_out_says(found.dropped)}"
+        return out
+    }
+    out.named = MetricDelta.of_change(named_in(found.all, s.brand.name, true))
+    out.cited = MetricDelta.of_change(cited_in(found.all, s.brand.domain, true))
+    out.recommended = MetricDelta.of_change(recommended_in(found, s.brand.name, true))
+    out
+}
+
+/// `current` beside one earlier check, whichever it is.
+pub fn compare_runs_trend(previous: Option<Run>, current: Run, s: Setup) -> TrendReport needs { ground.text.Icu } {
+    let none = Run { id: "", questions: Map.new(), asks: [], answers: Map.new() }
+    trend_from(previous, current, pairs(previous ?? none, current, asides(s), followed_as(s.everyone())), s)
+}
+
+/// The last check beside the same earlier one as [[compare]].
 pub fn trend_of(runs: [Run], s: Setup) -> TrendReport needs { ground.text.Icu } {
     if runs.is_empty() {
-        return TrendReport {
-            status: .NoData, current_run_id: .None, previous_run_id: .None
-            expected_cells: 0, current_cells: 0, previous_cells: 0, matched_cells: 0, coverage: 0.0
-            named: .None, cited: .None, recommended: .None, engines: []
-            say: "No checks recorded yet"
+        return .{
+            status: .NoData, current_run_id: .None, previous_run_id: .None, expected_cells: 0, current_cells: 0, previous_cells: 0, matched_cells: 0, coverage: 0.0
+            named: .None, cited: .None, recommended: .None, engines: [], say: "There are no checks yet"
         }
     }
-    let current = runs[runs.len() - 1].clone()
-    let previous: Option<Run> = if runs.len() >= 2 { .Some(runs[runs.len() - 2].clone()) } else { .None }
-    compare_runs_trend(previous, current, s)
+    let current = runs[runs.len() - 1]
+    if beside(runs, s) is .Some((i, found)) { trend_from(.Some(runs[i].clone()), current, found, s) } else { compare_runs_trend(.None, current, s) }
 }

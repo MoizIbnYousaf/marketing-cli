@@ -27,7 +27,22 @@ pub struct Aeo {
     trend: Option<AeoTrendView> = .None
     fanout: Vec<AeoFanoutRow> = []
     ownership: Option<AeoOwnershipView> = .None
-    claude_auto: bool = false
+    /// What else can be done today that needs no paid source.
+    also: Vec<AeoNext> = []
+    /// The sites the answers rest on, and the answers that name a competitor and not the person.
+    sources: Vec<AeoSource> = []
+    gaps: Vec<AeoGap> = []
+    /// Questions that were asked once before the yes. One look each, and never counted.
+    tries: Vec<AeoTry> = []
+    /// What the person may want to change about the questions before the yes. None of it is wrong.
+    notes: Vec<str> = []
+}
+/// `say`: who is named, whether the engine looked on the web, and what it cites. `question`: the id.
+@derive(std.Json)
+pub struct AeoTry { question: Option<str> = .None, engine: str, say: str }
+pub fn Aeo.tried(now: Aeo, id: str) -> Option<str> {
+    for t in now.tries { if t.question == .Some(id.clone()) { return .Some("Tried once on ${engine_name(t.engine)}. ${t.say}") } }
+    .None
 }
 
 @derive(std.Json)
@@ -38,6 +53,12 @@ pub struct AeoTrendView {
     named_delta: Option<f64> = .None
     cited_delta: Option<f64> = .None
     recommended_delta: Option<f64> = .None
+    /// How many pairs of answers it rests on, and what each change is: "up", "down", "noise" or "too few".
+    of: Option<u64> = .None
+    named_is: Option<str> = .None
+    cited_is: Option<str> = .None
+    recommended_is: Option<str> = .None
+    say: Option<str> = .None
 }
 
 @derive(std.Json)
@@ -55,6 +76,15 @@ pub struct AeoOwnershipView {
     gap_count: u64 = 0
 }
 
+/// `owner` is "own", "competitor" or "other". `kind` is nothing when nobody knows what kind of site it is.
+@derive(std.Json)
+pub struct AeoSource { domain: str, owner: str, name: Option<str> = .None, kind: Option<str> = .None, answers: Count, engines: Vec<AeoSourceEngine> = [], pages: Vec<str> = [] }
+@derive(std.Json)
+pub struct AeoSourceEngine { engine: str, answers: Count }
+/// `question` is the id, and `text` its words.
+@derive(std.Json)
+pub struct AeoGap { question: str, text: str, engine: str, named: Vec<str> = [], cited: Vec<str> = [] }
+
 @derive(std.Json)
 pub struct Program { agreed: Option<Agreed> = .None, proposed: Option<Proposed> = .None, weekly: bool = false }
 @derive(std.Json)
@@ -71,9 +101,12 @@ pub struct Question { id: str, text: str, stage: str, buyer: str }
 pub struct LastCheck { on: str, asks: f64, left: f64, look: Option<Seen> = .None }
 /// Whether AI can open the site, and who is named on the pages it cites.
 @derive(std.Json)
-pub struct Seen { readers: Vec<Reader>, pages: Vec<SeenPage> }
+pub struct Seen { readers: Vec<Reader>, pages: Vec<SeenPage>, own: Vec<OwnPage> = [], site_moved: Option<str> = .None }
 @derive(std.Json)
-pub struct Reader { agent: str, of: str, does: str, state: str, say: str }
+pub struct Reader { agent: str, of: str, does: str, state: str, say: str, paths: Vec<str> = [], differs: Option<str> = .None }
+/// A page of the person that answers cite. `state` is "open", "gone" or "unread".
+@derive(std.Json)
+pub struct OwnPage { url: str, state: str, status: u16 = 0, moved_to: Option<str> = .None, noindex: bool = false, no_snippet: bool = false, names_you: Option<bool> = .None, say: str }
 @derive(std.Json)
 pub struct SeenPage { url: str, read: bool, names: Vec<str> }
 
@@ -81,9 +114,27 @@ pub struct SeenPage { url: str, read: bool, names: Vec<str> }
 @derive(Copy, std.Json)
 pub struct Count { n: f64, of: f64, low: Option<f64> = .None, high: Option<f64> = .None }
 @derive(std.Json)
-pub struct Standing { name: str, named: Count, cited: Count, recommended: Count, place: Option<f64> = .None }
+pub struct Standing {
+    name: str
+    named: Count
+    cited: Count
+    recommended: Count
+    place: Option<f64> = .None
+    /// Nothing until every counted answer is read: recommended before anybody else, and its part of all recommendations.
+    first: Option<Count> = .None
+    picks: Option<Count> = .None
+}
 @derive(std.Json)
-pub struct EngineStanding { engine: str, named: Count, cited: Count, recommended: Count }
+pub struct EngineStanding { engine: str, named: Count, cited: Count, recommended: Count, ways: Vec<str> = [], searched: Option<Searched> = .None }
+/// In how many answers it looked on the web. `unknown`: those that do not say.
+@derive(Copy, std.Json)
+pub struct Searched { n: f64, of: f64, unknown: f64 = 0.0 }
+/// The same answers by the kind of question or by the buyer.
+@derive(std.Json)
+pub struct Split { key: str, answers: f64, named: Count, cited: Count, recommended: Count }
+/// What an answer says for naming the person and picking somebody else.
+@derive(std.Json)
+pub struct PassedOver { key: str, engine: str, question: str, says: str }
 @derive(std.Json)
 pub struct Score {
     /// The answers that count, and those that somebody has read.
@@ -96,6 +147,13 @@ pub struct Score {
     repeated: Repeated
     pages: Vec<CitedPage>
     questions: Vec<QuestionScore>
+    /// Every counted answer is read. Until then nobody is named as the one that is picked.
+    all_read: bool = false
+    repeats: f64 = 0.0
+    nobody: Option<Count> = .None
+    by_stage: Vec<Split> = []
+    by_buyer: Vec<Split> = []
+    passed: Vec<PassedOver> = []
 }
 @derive(std.Json)
 pub struct Stranger { name: str, answers: f64, questions: f64 }
@@ -106,12 +164,21 @@ pub struct Repeated { of: f64, mixed: f64 }
 pub struct CitedPage { url: str, title: Option<str>, answers: f64, yours: bool, competitor: Option<str> }
 @derive(std.Json)
 pub struct QuestionScore { id: str, text: str, stage: str, buyer: str, cells: Vec<Cell> }
-/// What one engine did with a question. `recommended` is nothing until its answers are read.
+/// What one engine did with a question. `recommended` is nothing until its answers are read. Not `asked`: nobody put the
+/// question to it, so it gave no answer that says anything.
 @derive(std.Json)
-pub struct Cell { engine: str, answers: f64, named: f64, recommended: Option<f64>, others: Vec<str> }
+pub struct Cell { engine: str, answers: f64, named: f64, recommended: Option<f64>, others: Vec<str>, asked: bool = true }
 
 @derive(std.Json)
-pub struct Comparison { days: f64, named: Change, cited: Change, recommended: Change, engines: Vec<EngineChange> }
+pub struct Comparison {
+    days: f64
+    named: Change
+    cited: Change
+    recommended: Change
+    engines: Vec<EngineChange>
+    /// A line for each engine that answers with another model than before.
+    models: Vec<str> = []
+}
 /// `is` is "up", "down", "noise" or "too few".
 @derive(std.Json)
 pub struct Change { before: Count, is: str }
@@ -121,7 +188,7 @@ pub struct EngineChange { engine: str, named: Change }
 @derive(std.Json)
 pub struct Fix {
     @std.Json(rename_all: "camelCase") id: str
-    /// "wrong", "closed", "page", "yours" or "missing".
+    /// "wrong", "closed", "page", "low", "yours", "missing" or "maybe".
     kind: str
     name: str
     why: str
@@ -132,7 +199,8 @@ pub struct Fix {
     in_plan: Option<str> = .None
 }
 @derive(std.Json)
-pub struct AeoNext { step: str, say: str, @std.Json(rename: "do") does: str = "" }
+pub struct AeoNext { step: str, say: str, @std.Json(rename: "do") does: str = "", command: str = "", who: str = "" }
+pub fn AeoNext.is_to_paste(one: AeoNext) -> bool { one.command.starts_with("mktg aeo paste ") }
 /// Why something was not asked.
 @derive(std.Json)
 pub struct Stop { engines: Vec<str>, say: str, fix: Option<str>, link: Option<str> }
@@ -155,9 +223,14 @@ pub struct Reply {
     /// Nothing when the words are on another computer.
     text: Option<str>
     fan_out_queries: Vec<str> = []
+    /// Whether it looked on the web. Nothing when it does not say.
+    searched: Option<bool> = .None
+    /// What answered, and its model. Nothing when nobody wrote it down.
+    surface: Option<str> = .None
+    model: Option<str> = .None
 }
 @derive(std.Json)
-pub struct Judged { recommended: Vec<Name>, wrong: Vec<Wrong> }
+pub struct Judged { recommended: Vec<Name>, wrong: Vec<Wrong>, passed_over: Option<str> = .None }
 @derive(std.Json)
 pub struct Wrong { says: str, truth: str, from: Option<str> }
 @derive(std.Json)
@@ -166,9 +239,14 @@ pub struct Cited { url: str, title: Option<str> }
 @derive(std.Json)
 pub struct Name { name: str, at: f64 = 0.0 }
 
-/// What asking every question once would cost, before anybody is asked.
+/// What asking every question once would cost, before anybody is asked. `yes` is what a press agrees to.
 @derive(Eq)
-pub struct PriceList { say: str, engines: Vec<EnginePrice> }
+pub struct PriceList { say: str, engines: Vec<EnginePrice>, yes: PriceYes = .{} }
+/// The check the price is for, and the most for each source. A press sends them back, so nothing dearer is asked.
+@derive(Eq)
+pub struct PriceYes { check: str = "", most: Vec<SourceMost> = [] }
+@derive(Eq)
+pub struct SourceMost { source: str, most: f64 }
 /// `can` is false when nobody here can ask this engine, and `say` why.
 @derive(Eq)
 pub struct EnginePrice { name: str, answers: f64, can: bool, say: str }
@@ -184,12 +262,14 @@ pub enum Asking {
 /// What a press here decides.
 @derive(Eq)
 pub enum AeoDo {
+    /// A page about all of this, to show to others. It is kept in Made.
+    Report
     /// Yes to the questions that wait, but for these.
     Agree { without: Vec<str> }
     /// What it would cost to ask. Nothing is done.
     Price
     /// Asks the engines, for the price that was shown.
-    Ask { price: str }
+    Ask { price: str, yes: PriceYes }
     Look
     Save { engine: str, question: str, text: str }
     Weekly { is_on: bool }
@@ -237,11 +317,21 @@ pub fn Studio.aeo_did(mut s: Studio, what: AeoDo, word: Word) {
     if word is .Said { what: said } { s.tell(ended(said), .None, false) }
     if !word.is_kept() { return }
     match what {
+        .Report => if word is .Data { body } { s.tell("The report is in Made.", .Some(made_there(body)), false) }
         .Agree { .. } => for id in s.left_out() { let _ = s.opened.remove(without(id)) }
         .Follow { name, .. } => { let _ = s.typed.remove(RIVAL_FIELD); let _ = s.typed.remove(stranger_field(name)); let _ = s.opened.remove(stranger_field(name)) }
         .Save { question, .. } => { let _ = s.typed.remove(paste_field(question)) }
         _ => ()
     }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ReportMade { id: Option<str> = .None }
+/// Opens the report, or the page where it stands when its name did not come back.
+priv fn made_there(body: str) -> Press {
+    let id = if (try std.json.decode<ReportMade>(body)).ok() is .Some(made) { made.id ?? "" } else { "" }
+    if id == "" { Press { name: "Open Made", msg: .Go { to: "/made" } } } else { Press { name: "Open it", msg: .Go { to: "/made/$id" } } }
 }
 
 pub const RIVAL_FIELD: str = "aeo-follow"
@@ -276,11 +366,22 @@ pub fn Studio.left_out(s: Studio) -> Vec<str> {
 
 const ENGINES: [(str, str); 7] = [
     ("chatgpt", "ChatGPT"), ("gemini", "Gemini"), ("google-ai-overview", "Google AI Overviews"), ("google-ai-mode", "Google AI Mode")
-    ("copilot", "Copilot"), ("claude", "Claude"), ("perplexity", "Perplexity")
+    ("copilot", "Copilot Search in Bing"), ("claude", "Claude"), ("perplexity", "Perplexity")
 ]
 pub fn engine_name(id: str) -> str {
     for (known, name) in ENGINES { if known == id { return name.clone() } }
     capital(id)
+}
+/// Somebody who asks Claude Code alone hears from Claude Code, and not from the Claude of a browser.
+pub fn EngineStanding.called(e: EngineStanding) -> str { if e.ways.len() == 1 && e.ways[0] == "claude-code" { "Claude Code" } else { engine_name(e.engine) } }
+pub fn Aeo.called(now: Aeo, engine: str) -> str {
+    if now.score is .Some(score) { for e in score.engines { if e.engine == engine { return e.called() } } }
+    engine_name(engine)
+}
+pub fn Searched.says(s: Searched) -> str {
+    let unknown = if s.unknown > 0.0 { "not known for ${much(s.unknown)}" } else { "" }
+    if s.of == 0.0 { return "Nobody knows whether it looked on the web" }
+    "Looked on the web in ${much(s.n)} of ${of_many(s.of, "answer", "answers")}${if unknown == "" { "" } else { ", $unknown" }}"
 }
 pub fn engine_names(ids: Vec<str>) -> str { list([engine_name(id) for id in ids]) }
 
@@ -299,12 +400,30 @@ pub fn Count.part(c: Count) -> str { "${much(c.n)} of ${much(c.of)}" }
 /// "Harbor Coffee, United States. ChatGPT and Perplexity".
 pub fn Agreed.about(a: Agreed) -> str { "${a.brand.name}, ${country_name(a.country)}. ${engine_names(a.engines)}" }
 
+/// An older check says of every answer whether it recommends them, and of nobody else. Reading again adds nothing.
+pub fn Score.is_older(s: Score) -> bool { !s.all_read && s.counted > 0.0 && s.you.recommended.of >= s.counted }
+
+/// Until every answer is read, a name that is picked often may only have been read first.
 pub fn Aeo.headline(now: Aeo) -> str {
     let .Some(score) = now.score else { return "Nobody has asked AI about you yet" }
-    if score.counted == 0.0 { "Nobody has asked AI about you yet" }
-        else if score.you.recommended.of > 0.0 { "AI recommends you in ${score.you.recommended.part()} answers" }
-        else { "AI names you in ${score.you.named.part()} answers" }
+    if score.counted == 0.0 { return "Nobody has asked AI about you yet" }
+    if score.all_read { return "AI recommends you in ${score.you.recommended.part()} answers" }
+    if score.is_older() { return "AI recommends you in ${score.you.recommended.part()} answers. Whom else it recommends is not known." }
+    "AI names you in ${score.you.named.part()} answers. ${much(score.you.recommended.of)} of ${much(score.counted)} are read, so nobody knows yet whom it recommends."
 }
+
+/// What can be done now without a paid source. Once somebody has answered, a report can always be made.
+pub fn Aeo.free_today(now: Aeo) -> Vec<AeoNext> {
+    let out = now.also.clone()
+    let has_answers = if now.score is .Some(score) { score.counted > 0.0 } else { false }
+    if has_answers && !out.any({ one => one.is_report() }) { out.push(AeoNext { step: "wait", say: "Make a page about this that you can show to others.", command: REPORT }) }
+    out
+}
+const REPORT: str = "mktg aeo report"
+pub fn AeoNext.is_report(one: AeoNext) -> bool { one.command.starts_with(REPORT) }
+
+/// Claude needs nobody to paste its answers, as far as the price list says so.
+pub fn Studio.claude_runs_alone(s: Studio) -> bool { if s.asking is .Known { list } { list.engines.any({ e => e.can && e.name == engine_name("claude") }) } else { false } }
 
 /// Wrong where buyers see it today. The rest could win an answer.
 pub fn Fix.is_wrong(f: Fix) -> bool { f.kind == "wrong" || f.kind == "closed" }
@@ -314,9 +433,11 @@ pub fn Cell.mark(c: Cell) -> Heard {
 }
 pub fn Heard.says(m: Heard) -> str { match m { .Picked => "recommends you", .Named => "names you", .Absent => "does not name you", .Nothing => "gave no answer" } }
 
+pub fn Cell.says(c: Cell) -> str { if c.asked { c.mark().says() } else { "was not asked" } }
+
 /// Whom the engines pick when they are asked this, three at most.
 pub fn QuestionScore.picks(q: QuestionScore, brand: str) -> str {
-    if q.cells.all({ c => c.recommended is .None }) { return if q.cells.any({ c => c.answers > 0.0 }) { "Not read yet" } else { "No answer" } }
+    if q.cells.all({ c => c.recommended is .None }) { return if q.cells.any({ c => c.answers > 0.0 }) { "Not read yet" } else if q.cells.any({ c => c.asked }) || q.cells.is_empty() { "No answer" } else { "Not asked yet" } }
     let names: Vec<str> = if q.cells.any({ c => (c.recommended ?? 0.0) > 0.0 }) { [brand.clone()] } else { [] }
     for c in q.cells { for name in c.others { if names.len() < 3 && !names.contains(name) { names.push(name.clone()) } } }
     if names.len() > 0 { list(names) } else { "Nobody is picked" }
@@ -331,45 +452,44 @@ pub fn CitedPage.whose(p: CitedPage, seen: Option<Seen>, brand: str) -> str {
     if !look.pages[at].read { "" } else if look.pages[at].names.contains(brand) { "Names you" } else { "Not you" }
 }
 
-/// True only when matched-cell coverage passed the 90% gate and scope stayed unchanged.
-pub fn AeoTrendView.is_comparable(t: AeoTrendView) -> bool { t.status == "comparable" }
-
-/// Matched-cell coverage as an integer percentage 0..=100.
-pub fn AeoTrendView.coverage_pct(t: AeoTrendView) -> u64 {
-    let c = if std.f64.is_finite(t.coverage) { std.f64.clamp(t.coverage, 0.0, 1.0) } else { 0.0 }
-    std.f64.round(c * 100.0).to_u64()
-}
-
-/// Formats a fraction delta (-1.0..=1.0) as signed percentage points, such as "+12%" or "-4.5%".
+/// A change in points of a hundred: "+12 points", "-4.5 points".
 pub fn format_trend_delta(delta: f64) -> str {
-    let pct = if std.f64.is_finite(delta) { std.f64.clamp(delta * 100.0, -100.0, 100.0) } else { 0.0 }
-    let rounded_tenth = std.f64.round(pct * 10.0) / 10.0
-    if rounded_tenth > 0.0 { "+${number(rounded_tenth)}%" }
-    else if rounded_tenth < 0.0 { "${number(rounded_tenth)}%" }
-    else { "0%" }
+    let all = if std.f64.is_finite(delta) { std.f64.clamp(delta * 100.0, -100.0, 100.0) } else { 0.0 }
+    let points = std.f64.round(all * 10.0) / 10.0
+    "${if points > 0.0 { "+" } else { "" }}${number(points)} ${if std.f64.abs(points) == 1.0 { "point" } else { "points" }}"
 }
 
-/// Primary headline delta (recommended first, then named, then cited), ONLY when comparable.
-pub fn AeoTrendView.headline_delta(t: AeoTrendView) -> Option<f64> {
-    if !t.is_comparable() { return .None }
-    if t.recommended_delta is .Some(d) && std.f64.is_finite(d) { return .Some(d) }
-    if t.named_delta is .Some(d) && std.f64.is_finite(d) { return .Some(d) }
-    if t.cited_delta is .Some(d) && std.f64.is_finite(d) { return .Some(d) }
-    .None
+/// What changed since the check before, and whether that is "up", "down" or neither. The comparison has judged it, and the
+/// points beside it prove nothing by themselves. Empty when there is nothing to compare with, or nobody has judged.
+pub fn Aeo.changes(now: Aeo) -> Vec<(str, str)> {
+    let .Some(tr) = now.trend else { return [] }
+    match tr.status {
+        "comparable" => ()
+        "too_few" | "incomplete" => return [("Too few to compare", "")]
+        "scope_changed" => return [("Not compared with the check before", "")]
+        _ => return []
+    }
+    let then = now.comparison
+    let judged: Vec<(str, Option<str>, Option<f64>)> = [
+        ("Recommended", if tr.recommended_is is .None && then is .Some(c) { .Some(c.recommended.is.clone()) } else { tr.recommended_is.clone() }, tr.recommended_delta)
+        ("Named", if tr.named_is is .None && then is .Some(c) { .Some(c.named.is.clone()) } else { tr.named_is.clone() }, tr.named_delta)
+        ("Linked to", if tr.cited_is is .None && then is .Some(c) { .Some(c.cited.is.clone()) } else { tr.cited_is.clone() }, tr.cited_delta)
+    ]
+    let (out, is_judged, is_noise): (Vec<(str, str)>, bool, bool) = ([], false, false)
+    for (name, verdict, delta) in judged {
+        let .Some(is) = verdict else { continue }
+        is_judged = true
+        if is == "up" || is == "down" { out.push(("$name ${if delta is .Some(d) { format_trend_delta(d) } else { is.clone() }}", is.clone())) }
+            else if is != "too few" { is_noise = true }
+    }
+    if !is_judged || out.len() > 0 { return out }
+    [(if is_noise { "No clear change" } else { "Too few to compare" }, "")]
 }
-
-/// Honest status pill text for matched-cell AEO trend. Never exposes a delta when not comparable.
-pub fn AeoTrendView.pill_text(t: AeoTrendView) -> str {
-    if t.is_comparable() {
-        if t.headline_delta() is .Some(d) { return format_trend_delta(d) }
-        return "0%"
-    }
-    match t.status {
-        "incomplete" => "Incomplete (<90% coverage)"
-        "scope_changed" => "Scope changed"
-        "no_previous" => "First baseline"
-        _ => ""
-    }
+/// What that rests on, or why there is nothing to compare.
+pub fn AeoTrendView.rests_on(t: AeoTrendView) -> str {
+    if t.say is .Some(say) && say != "" { return ended(say) }
+    let n = many(t.of ?? t.matched_cells, "answer")
+    match t.status { "comparable" => "$n stand side by side.", "scope_changed" => "It was asked from another country.", _ => "Only $n can be put side by side." }
 }
 
 /// Total categorized citations across Own, Competitor, and Other sources.

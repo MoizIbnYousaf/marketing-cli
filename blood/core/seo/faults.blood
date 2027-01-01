@@ -12,7 +12,7 @@ pub fn Level.rank(l: Level) -> u64 { match l { .Stops => 0, .Hurts => 1, .Tidy =
 
 pub struct Known { pub id: str, pub level: Level, pub what: str, pub why: str, pub fix: str }
 
-pub const FAULTS: [Known; 38] = [
+pub const FAULTS: [Known; 39] = [
     .{
         id: "site-closed", level: .Stops, what: "robots.txt tells search engines to stay away"
         why: "Google does not read a site that is closed, so nobody can find it there."
@@ -149,6 +149,11 @@ pub const FAULTS: [Known; 38] = [
         fix: "Fix the JSON syntax inside the <script type=\"application/ld+json\"> block so it parses as a JSON object or array."
     }
     .{
+        id: "not-quotable", level: .Hurts, what: "Pages that may not be quoted"
+        why: "They tell Google not to show any text of the page, and that keeps them out of its AI answers too."
+        fix: "Take nosnippet or max-snippet:0 off every page that should be quoted."
+    }
+    .{
         id: "hreflang-no-return", level: .Hurts, what: "Pages with non-reciprocal hreflang links"
         why: "Search engines ignore hreflang annotations unless the linked language version points back to this page."
         fix: "Add a matching return <link rel=\"alternate\" hreflang=\"...\"> pointing back to this page on each linked target."
@@ -189,9 +194,9 @@ pub const FAULTS: [Known; 38] = [
         fix: "Let your framework or hosting make sitemap.xml, and name it in robots.txt."
     }
     .{
-        id: "no-llms-txt", level: .Tidy, what: "There is no /llms.txt file"
-        why: "An /llms.txt file gives AI assistants a concise, plain-text map of your key pages and documentation."
-        fix: "Publish a concise Markdown summary at /llms.txt served as HTTP 200 text/plain or text/markdown."
+        id: "unread-file", level: .Tidy, what: "Files about the site that did not answer"
+        why: "A file that does not answer is not a missing one, so nothing is said here about what is in it."
+        fix: "Open the address in a browser. If it opens there, let visitors that are not a browser read it. If it does not, look in the log of your hosting. Then check again."
     }
     .{
         id: "invalid-llms-txt", level: .Tidy, what: "/llms.txt did not return plain text or markdown"
@@ -208,5 +213,6 @@ priv fn place_of(id: str) -> u64 {
     for i in 0..FAULTS.len() { if FAULTS[i].id == id { return i } }
     FAULTS.len()
 }
+pub fn is_known(id: str) -> bool { place_of(id) < FAULTS.len() }
 /// An id that nobody described stops the program. A test looks each one up.
 pub fn known(id: str) -> Known { FAULTS[place_of(id)].clone() }

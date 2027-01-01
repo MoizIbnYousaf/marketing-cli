@@ -179,3 +179,64 @@ test "city/region localization preserves national KD/intent, overlays local Ads 
         }
     }
 }
+
+test "what one source gave is kept when the other one fails, and the list says that it is a part" {
+    provide { IdeaComputer } { provide { IdeaGate.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("ideas-half")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/shop"
+        provide { core.Place.At(root, tmp.path()), core.sources.Settings.Of([DFS_KEY]), Line.IdeaStub } {
+            core.sources.set_limit("dataforseo", .Some(2.0), .{ by_person: true })?
+            let _ = change(root, .{ site: .Some("harbor.example"), country: .Some("US") }, false)?
+            let broken = "{\"status_code\":20000,\"tasks\":[{\"status_code\":50000,\"status_message\":\"Internal Error.\",\"cost\":0}]}"
+
+            // The first question fails, and the second one is still asked. Two rows are few, and that buys nothing more.
+            IdeaGate.push("keyword_suggestions/live", broken)
+            IdeaGate.push("keyword_ideas/live", labs_ok("${kw_item("specialty espresso", 800, 30, "commercial", "1.8")},${kw_item("single origin roast", 600, 22, "informational", "0.9")}"))
+            let .Got(half) = find_ideas(root, "coffee beans")? else { assert false; return }
+            let urls = [c.url.clone() for c in IdeaGate.calls()]
+            assert half.len() == 2 && urls.len() == 2 && urls[1].contains("keyword_ideas/live") && !urls.any({ u => u.contains("related_keywords") })
+            assert half.all({ i => i.partial is .Some(p) && p.starts_with("keyword suggestions, because ") })
+            // The list that is kept says it too, and nothing else does.
+            let note = partial_notes(open_ideas(root, [])?)
+            assert note.len() == 1 && note[0].starts_with("For \"coffee beans\" only a part of the answers came. Missing: keyword suggestions")
+
+            // The other way round.
+            IdeaGate.push("keyword_suggestions/live", labs_ok(kw_item("decaf beans", 90, 20, "commercial", "1.2")))
+            IdeaGate.push("keyword_ideas/live", broken)
+            let .Got(other) = find_ideas(root, "decaf")? else { assert false; return }
+            assert other.len() == 1 && other[0].partial is .Some(p) && p.starts_with("keyword ideas, because ") && IdeaGate.calls().len() == 4
+
+            // Looked for again, only the half that failed is asked and paid for. Then the words are whole.
+            IdeaGate.push("keyword_suggestions/live", labs_ok("${kw_item("coffee beans fresh", 900, 20, "commercial", "1.2")},${kw_item("coffee beans organic", 700, 25, "commercial", "1.4")},${kw_item("coffee beans light roast", 500, 15, "commercial", "1.1")}"))
+            let .Got(whole) = find_ideas(root, "coffee beans")? else { assert false; return }
+            assert whole.len() == 5 && whole.all({ i => i.partial is .None }) && IdeaGate.calls().len() == 5
+            let kept = partial_notes(open_ideas(root, [])?)
+            assert kept.len() == 1 && kept[0].starts_with("For \"decaf\"")
+
+            // Nobody gave anything and one of them failed: that is a failure, and not "nothing found".
+            IdeaGate.push("keyword_suggestions/live", broken)
+            let .No(no) = find_ideas(root, "cold brew")? else { assert false; return }
+            assert no.why == .Failed
+        }
+    } }
+}
+
+test "ideas stop at the limit, and the second question is not asked" {
+    provide { IdeaComputer } { provide { IdeaGate.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("ideas-limit")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/shop"
+        provide { core.Place.At(root, tmp.path()), core.sources.Settings.Of([DFS_KEY]), Line.IdeaStub } {
+            let _ = change(root, .{ site: .Some("harbor.example"), country: .Some("US") }, false)?
+            let .No(no) = find_ideas(root, "coffee beans")? else { assert false; return }
+            assert no.why == .Limit && IdeaGate.calls().is_empty()
+        }
+    } }
+}
+
+test "a list of ideas from an older version is whole" {
+    let old = "{\"words\":\"coffee club\",\"volume\":10,\"difficulty\":null,\"intent\":null,\"from\":\"coffee\",\"at\":\"2026-01-01T10:00:00.000Z\",\"source\":\"treg\"}"
+    let .Some(i) = ground.js.decoded<Idea>(old) else { assert false; return }
+    assert i.partial is .None && partial_notes([i.clone()]).is_empty() && !ground.js.compact(ground.js.of(i)).contains("partial")
+}

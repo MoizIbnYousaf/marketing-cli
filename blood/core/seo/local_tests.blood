@@ -33,13 +33,14 @@ test "spherical NxN geo-grid math generates exact symmetric coordinates for 3x3,
 }
 
 test "local_grid_zoom matches OpenSEO viewport formula and 7-band classifier covers all boundaries" {
-    // Equator (cos=1), radius=5 -> edge=10 -> floor(log2(2404.5)) = 11
-    assert local_grid_zoom(0.0, 5.0) == 11
-    assert local_grid_zoom_for_edge(0.0, 10.0) == 11
-    // Lat 60 (cos=0.5), radius=5 -> edge=10 -> floor(log2(1202.25)) = 10
-    assert local_grid_zoom(60.0, 5.0) == 10
-    // Austin lat 30.2672, radius=1 -> edge=2 -> floor(log2(24045 * 0.8637 / 2)) = floor(log2(10383.8)) = 13
-    assert local_grid_zoom(30.2672, 1.0) == 13
+    // The radius is the way from the centre to the outer column, and that is what OpenSEO puts in.
+    // Equator (cos=1), radius=5 -> floor(log2(4809)) = 12
+    assert local_grid_zoom(0.0, 5.0) == 12
+    assert local_grid_zoom_for_edge(0.0, 5.0) == 12
+    // Lat 60 (cos=0.5), radius=5 -> floor(log2(2404.5)) = 11
+    assert local_grid_zoom(60.0, 5.0) == 11
+    // Austin lat 30.2672, radius=1 -> floor(log2(24045 * 0.8637)) = floor(log2(20767.6)) = 14
+    assert local_grid_zoom(30.2672, 1.0) == 14
     // Clamping to [4, 18]
     assert local_grid_zoom(0.0, 5000.0) == 4
     assert local_grid_zoom(0.0, 0.005) == 18
@@ -73,7 +74,7 @@ test "DataForSEO Google Maps SERP parser skips paid ads, enforces depth=20, comp
     }
     let coords = generate_local_grid(cfg)?
     // 9 points: 3 points in top 3 (ranks 1, 2, 3), 2 points ranked 6 and 12, 4 points unranked
-    let point_items: Vec<(LocalGridCoord, Vec<LocalMapsItem>)> = []
+    let answers: Vec<LocalPointAnswer> = []
     let ranks: [Option<u64>; 9] = [.Some(1), .Some(2), .Some(3), .Some(6), .Some(12), .None, .None, .None, .None]
     for i in 0..9u64 {
         let list: Vec<LocalMapsItem> = [LocalMapsItem { rank: 1, title: "Rival Roasters", place_id: .Some("pid_rival") }]
@@ -83,15 +84,15 @@ test "DataForSEO Google Maps SERP parser skips paid ads, enforces depth=20, comp
                 LocalMapsItem { rank: if r == 1 { 2 } else { 1 }, title: "Rival Roasters", place_id: .Some("pid_rival") }
             ]
         }
-        point_items.push((coords[i], list))
+        answers.push(.{ coord: coords[i], state: LOCAL_ANSWERED.clone(), items: list })
     }
 
-    let scan = build_local_grid_scan(cfg, "2026-01-20T12:00:00.000Z", point_items)?
+    let scan = build_local_grid_scan(cfg, "2026-01-20T12:00:00.000Z", answers)?
     assert scan.zoom == local_grid_zoom(30.2672, 2.0) && scan.depth == 20
     assert scan.businesses.len() == 2
     assert scan.summary.total_points == 9 && scan.summary.found == 5 && scan.summary.top3 == 3
     // SoLV = 3/9 * 100 = 33.3%; avg found = (1+2+3+6+12)/5 = 4.8; avg all = (24 + 4*21)/9 = 108/9 = 12.0
-    assert scan.summary.top3_percent == 33.3 && scan.summary.average_rank == .Some(4.8) && scan.summary.average_rank_all == 12.0
+    assert scan.summary.top3_percent == .Some(33.3) && scan.summary.average_rank == .Some(4.8) && scan.summary.average_rank_all == .Some(12.0)
     assert scan.summary.bands.lookup("1-3") == .Some(3) && scan.summary.bands.lookup("6-7") == .Some(1) && scan.summary.bands.lookup("11-15") == .Some(1) && scan.summary.bands.lookup("21+") == .Some(4)
 
     // Persistence under .seo/local/
@@ -108,7 +109,7 @@ test "DataForSEO Google Maps SERP parser skips paid ads, enforces depth=20, comp
         let rel = save_local_grid_scan(root, scan, false)?
         assert rel.starts_with(".seo/local/scans/austin-coffee-") && core.disk.exists("$root/$rel")
         let latest = latest_local_grid_scan(root, "austin-coffee")?
-        assert latest is .Some(s) && s.summary.top3_percent == 33.3 && s.businesses.len() == 2
+        assert latest is .Some(s) && s.summary.top3_percent == .Some(33.3) && s.businesses.len() == 2
         assert list_local_grid_scans(root, "austin-coffee")?.len() == 1
 
         // Path traversal grid id refused
@@ -127,8 +128,133 @@ test "run_local_grid_scan executes against DataForSEO Maps via stubbed core.call
             let rank = if i == 4 { 1u64 } else { 4u64 }
             core.calls.Desk.says(core.calls.made(200, [("content-type", "application/json")], "{\"status_code\":20000,\"tasks\":[{\"status_code\":20000,\"result\":[{\"items\":[{\"type\":\"maps_search\",\"rank_group\":$rank,\"title\":\"Harbor Coffee\",\"place_id\":\"pid_harbor\"}]}]}]}"))
         }
-        let scan = run_local_grid_scan(cfg, std.Redacted.new<str>("user@harbor.example:dfs_secret_pass"), .None)?
+        let came = run_local_grid_scan(cfg, std.Redacted.new<str>("user@harbor.example:dfs_secret_pass"), .None)?
+        let .Some(scan) = came.scan else { assert false; return }
         assert scan.points.len() == 9 && scan.points[4].rank == .Some(1) && scan.summary.top3 == 1 && scan.summary.found == 9
         assert core.calls.Desk.asked().len() == 9 && core.calls.Desk.asked()[0].contains("/v3/serp/google/maps/live/advanced")
     } }
+}
+
+fn a_grid(id: str) -> LocalGridConfig {
+    LocalGridConfig { id: id.clone(), keyword: "coffee", business_name: "Harbor Coffee", place_id: .Some("pid_harbor"), center_lat: 30.2672, center_lng: -97.7431, grid_size: 3, radius_km: 2.0 }
+}
+fn maps_says(body: str) needs { core.calls.Desk } { core.calls.Desk.says(core.calls.made(200, [("content-type", "application/json")], body)) }
+fn maps_ranks(rank: u64, cost: str) needs { core.calls.Desk } {
+    maps_says("{\"status_code\":20000,\"tasks\":[{\"status_code\":20000,\"cost\":$cost,\"result\":[{\"items\":[{\"type\":\"maps_search\",\"rank_group\":$rank,\"title\":\"Harbor Coffee\",\"place_id\":\"pid_harbor\"}]}]}]}")
+}
+const DFS_PASS: str = "user@harbor.example:dfs_secret_pass"
+
+test "a point that failed is not a business that is missing, and the points that were paid for are kept" {
+    provide { AnalyticsTestEnv } { provide { core.calls.Line.Made } {
+        // Nine points: two in the top 3, one at place 8, two where Google has nobody, three that DataForSEO could not
+        // answer inside an answer that is fine by HTTP, and one that broke on the way and may have been paid for.
+        maps_ranks(1, "0.002")
+        maps_ranks(3, "0.002")
+        maps_ranks(8, "0.002")
+        for _ in 0..2u64 { maps_says("{\"status_code\":20000,\"tasks\":[{\"status_code\":40102,\"status_message\":\"No Search Results.\",\"cost\":0.002,\"result\":null}]}") }
+        for _ in 0..2u64 { maps_says("{\"status_code\":20000,\"tasks\":[{\"status_code\":40202,\"status_message\":\"Rate limit\",\"cost\":0,\"result\":null}]}") }
+        maps_says("{\"status_code\":20000,\"tasks\":[{\"status_code\":20000,\"cost\":0.002,\"result\":null}]}")
+        core.calls.Desk.says(core.calls.made(502, [("content-type", "text/html")], "<html>bad gateway</html>"))
+
+        let came = run_local_grid_scan(a_grid("half"), std.Redacted.new<str>(DFS_PASS.clone()), .None)?
+        let .Some(scan) = came.scan else { assert false; return }
+        assert core.calls.Desk.asked().len() == 9 && scan.points.len() == 9
+        assert [p.state.clone() for p in scan.points] == ["answered", "answered", "answered", "empty", "empty", "failed", "failed", "failed", "failed"]
+        assert scan.points[5].band == LOCAL_NOT_READ && scan.points[5].say is .Some(w) && w.contains("slow down")
+        assert scan.points[3].band == "21+" && scan.points[3].say is .None
+        let sum = scan.summary
+        assert sum.total_points == 9 && sum.not_read == 4 && sum.found == 3 && sum.top3 == 2
+        // Of the five that were read: 2 of 5, and (1 + 3 + 8 + 21 + 21) / 5.
+        assert sum.top3_percent == .Some(40.0) && sum.average_rank_all == .Some(10.8) && sum.bands.lookup("21+") == .Some(2)
+        assert sum.says() == "SoLV 40.0%, found 3 of 5, 4 of 9 points not read"
+        // What was charged, and the ceiling for the one that did not say.
+        assert came.cost == core.money.clean(6.0 * 0.002 + LOCAL_POINT_MOST) && scan.cost == .Some(came.cost) && came.trouble is .None
+    } }
+}
+
+test "a local scan stops asking when the key or the money is refused, or when nothing answers" {
+    provide { AnalyticsTestEnv } { provide { core.calls.Line.Made } {
+        maps_ranks(2, "0.002")
+        maps_says("{\"status_code\":20000,\"tasks\":[{\"status_code\":40210,\"status_message\":\"Insufficient Funds.\",\"cost\":0,\"result\":null}]}")
+        let came = run_local_grid_scan(a_grid("broke"), std.Redacted.new<str>(DFS_PASS.clone()), .None)?
+        let .Some(scan) = came.scan else { assert false; return }
+        assert core.calls.Desk.asked().len() == 2 && scan.summary.not_read == 8 && scan.summary.top3_percent == .Some(100.0) && came.cost == 0.002
+        assert scan.points[8].say is .Some(w) && w.starts_with("Not asked. ") && w.contains("no money left")
+    } }
+    // Nobody is reached: three are enough, nothing was read, and nothing was paid.
+    provide { AnalyticsTestEnv } { provide { core.calls.Line.Made } {
+        let none = run_local_grid_scan(a_grid("cut"), std.Redacted.new<str>(DFS_PASS.clone()), .None)?
+        assert none.scan is .None && none.cost == 0.0 && core.calls.Desk.asked().len() == 3
+        assert none.trouble is .Some(r) && r.code == "UPSTREAM_FAILED" && r.exit == 5 && r.message.contains("No point of the grid could be read")
+
+        // It went out and nothing came back: each of the three may have been paid for.
+        core.calls.Desk.fails_with("no answer")
+        let lost = run_local_grid_scan(a_grid("lost"), std.Redacted.new<str>(DFS_PASS.clone()), .None)?
+        assert lost.scan is .None && lost.cost == core.money.clean(3.0 * LOCAL_POINT_MOST) && core.calls.Desk.asked().len() == 6
+    } }
+}
+
+fn a_point(coord: LocalGridCoord, rank: Option<u64>) -> LocalPointAnswer {
+    .{ coord, state: LOCAL_ANSWERED.clone(), items: if rank is .Some(r) { [LocalMapsItem { rank: r, title: "Harbor Coffee", place_id: .Some("pid_harbor") }] } else { [LocalMapsItem { rank: 1, title: "Rival Roasters" }] } }
+}
+
+test "two local scans are compared only over the points that both read, and only with the same map width" {
+    provide { Computer } {
+        let cfg = a_grid("twice")
+        let coords = generate_local_grid(cfg)?
+        let (one, two): (Vec<LocalPointAnswer>, Vec<LocalPointAnswer>) = ([], [])
+        for i in 0..9u64 { one.push(a_point(coords[i], .Some(4))); two.push(a_point(coords[i], if i < 2 { .Some(2) } else if i == 2 { .None } else { .Some(4) })) }
+        one[1] = .{ coord: coords[1], state: LOCAL_FAILED.clone(), say: .Some("DataForSEO did not answer in time") }
+        let before = build_local_grid_scan(cfg, "2026-01-20T12:00:00.000Z", one)?
+        let now = build_local_grid_scan(cfg, "2026-01-27T12:00:00.000Z", two)?
+        let c = now.change_since(before)
+        assert c.comparable && c.points == 8 && c.up == 1 && c.down == 1 && c.top3 == 1 && c.top3_before == 0
+        assert c.say.contains("of 8 points") && c.say.contains("Only the points that both scans read are compared")
+
+        let wide = before.clone()
+        wide.zoom = now.zoom - 1
+        let w = now.change_since(wide)
+        assert !w.comparable && w.points == 0 && w.say.contains("another map width")
+        let other = before.clone()
+        other.config.keyword = "tea"
+        assert !now.change_since(other).comparable && now.change_since(other).say.contains("set up differently")
+    }
+}
+
+test "a local scan of an older version is read, and a point without any business on it is unknown there" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("seo-local-old")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let grid = "{\"id\":\"old\",\"keyword\":\"coffee\",\"businessName\":\"Harbor Coffee\",\"centerLat\":30.2672,\"centerLng\":-97.7431,\"gridSize\":3,\"radiusKm\":2.0,\"languageCode\":\"en\"}"
+        let rival = "{\"rank\":1,\"businessKey\":\"name:rival\",\"title\":\"Rival\"}"
+        let points = "{\"index\":0,\"row\":0,\"col\":0,\"lat\":30.2,\"lng\":-97.7,\"rank\":2,\"band\":\"1-3\",\"competitors\":[$rival]},{\"index\":1,\"row\":0,\"col\":1,\"lat\":30.2,\"lng\":-97.6,\"rank\":null,\"band\":\"21+\",\"competitors\":[$rival]},{\"index\":2,\"row\":0,\"col\":2,\"lat\":30.2,\"lng\":-97.5,\"rank\":null,\"band\":\"21+\",\"competitors\":[]}"
+        ground.files.write_whole("$root/.seo/local/scans/old-2026-01-20T12-00-00-000.json", "{\"version\":1,\"id\":\"old\",\"at\":\"2026-01-20T12:00:00.000Z\",\"config\":$grid,\"zoom\":12,\"depth\":20,\"points\":[$points],\"businesses\":[],\"summary\":{\"totalPoints\":3,\"found\":1,\"top3\":1,\"top3Percent\":33.3,\"averageRank\":2,\"averageRankAll\":14.67,\"bands\":{\"1-3\":1,\"21+\":2}}}")?
+        let .Some(scan) = latest_local_grid_scan(root, "old")? else { assert false; return }
+        assert scan.zoom == 12 && scan.cost is .None
+        assert scan.summary.not_read == 1 && scan.summary.top3_percent == .Some(50.0) && scan.points[2].band == LOCAL_NOT_READ && scan.points[1].band == "21+"
+        // A grid whose name starts the same is another grid.
+        ground.files.write_whole("$root/.seo/local/scans/old-town-2026-01-21T12-00-00-000.json", "{}")?
+        assert list_local_grid_scans(root, "old")?.len() == 1 && local_grid_change(root, "old")? is .None
+    }
+}
+
+test "with an id of Google the name of a business does not count, and ads are never a place" {
+    let cfg = a_grid("branch")
+    assert cfg.is_ours(.Some("pid_harbor"), .None, "Another name") && !cfg.is_ours(.Some("pid_second"), .None, "Harbor Coffee") && !cfg.is_ours(.None, .None, "Harbor Coffee")
+    let named = cfg.clone()
+    named.place_id = .None
+    assert named.is_ours(.Some("pid_second"), .None, " harbor COFFEE ") && !named.is_ours(.None, .None, "Harbor Tea")
+    let both = cfg.clone()
+    both.cid = .Some("42")
+    assert both.is_ours(.None, .Some("42"), "x") && both.is_ours(.Some("pid_harbor"), .Some("7"), "x") && !both.is_ours(.Some("pid_second"), .Some("7"), "Harbor Coffee")
+
+    // Two ads at the top, one of them with the type of a listing. Nobody says `rank_group`.
+    let items = parse_dataforseo_maps_serp(ground.js.or_null("{\"tasks\":[{\"result\":[{\"items\":[{\"type\":\"maps_paid_item\",\"rank_absolute\":1,\"title\":\"Ad one\"},{\"type\":\"maps_search\",\"is_paid\":true,\"rank_group\":1,\"rank_absolute\":2,\"title\":\"Ad two\"},{\"type\":\"maps_search\",\"rank_absolute\":3,\"title\":\"Harbor Coffee\",\"place_id\":\"pid_second\"},{\"type\":\"maps_search\",\"is_paid\":false,\"rank_absolute\":4,\"title\":\"Harbor Coffee\",\"place_id\":\"pid_harbor\"}]}]}]}"))
+    assert [i.rank for i in items] == [1u64, 2] && items[0].title == "Harbor Coffee"
+    provide { Computer } {
+        let coords = generate_local_grid(cfg)?
+        let scan = build_local_grid_scan(cfg, "2026-01-20T12:00:00.000Z", [.{ coord: coords[0], state: LOCAL_ANSWERED.clone(), items: items }])?
+        assert scan.points[0].rank == .Some(2)
+    }
 }

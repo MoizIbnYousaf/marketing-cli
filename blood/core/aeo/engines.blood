@@ -3,24 +3,41 @@ namespace core.aeo
 
 /// In the order they are shown.
 pub const ENGINES: [core.sources.Engine; 7] = [.ChatGpt, .Gemini, .AiOverview, .AiMode, .Copilot, .Claude, .Perplexity]
-/// Which sources to ask, the first one first. DataForSEO directly answers Claude and Perplexity when connected.
+/// Which sources to ask, the first one first. treg asks all seven engines, Firecrawl the five that are not Claude or
+/// Perplexity, and the person's own DataForSEO key only those two.
 pub const ASK_FROM: [core.sources.Id; 3] = [.Treg, .Firecrawl, .DataForSeo]
 
 pub fn id_of(e: core.sources.Engine) -> str { ground.text.without_start(e.question(), "ai/") }
 pub fn engine_names() -> str { std.text.join([id_of(e) for e in ENGINES], ", ") }
 pub fn name_of(e: core.sources.Engine) -> str {
     match e {
-        .ChatGpt => "ChatGPT", .Gemini => "Gemini", .AiOverview => "Google AI Overviews", .AiMode => "Google AI Mode", .Copilot => "Copilot", .Claude => "Claude"
+        .ChatGpt => "ChatGPT", .Gemini => "Gemini", .AiOverview => "Google AI Overviews", .AiMode => "Google AI Mode", .Copilot => "Copilot Search in Bing", .Claude => "Claude"
         .Perplexity => "Perplexity"
     }
 }
 /// How to get an answer when no source can be paid for it.
 pub fn by_hand(e: core.sources.Engine) -> str {
     match e {
-        .AiOverview => "Search for it in a private window, and save the answer above the results with its links"
-        .Claude => "Ask it from an empty folder in a new session, so nothing about this project is in the answer"
-        _ => "Ask it in a new chat that remembers nothing about you, and save the whole answer with its links"
+        .AiOverview => "Search for it on Google in a private window, and take the answer above the results with its links"
+        .AiMode => "Ask it in Google's AI Mode in a private window, so nothing it knows about you is in the answer"
+        // The paid source reads the same place.
+        .Copilot => "Search for it on bing.com in a private window and open the Copilot answer"
+        _ => "Open a new temporary chat for each question, so nothing it knows about you is in the answer"
     }
+}
+/// Where a person finds it: "in the app", or a page to search on.
+priv fn where_to_ask(e: core.sources.Engine) -> str { match e { .AiOverview | .AiMode => "on Google", .Copilot => "on Bing", _ => "in the app" } }
+
+/// The countries Claude can search the web from. Every other engine takes any country here. From OpenSEO's
+/// `prompt-search-countries.ts` (MIT, Copyright (c) 2026 Ben Senescu, see THIRD_PARTY_NOTICES.md), which read it in the
+/// documents of DataForSEO on 2026-09-30.
+const CLAUDE_SEARCHES_FROM: [str; 36] = [
+    "AR", "AT", "AU", "BE", "BR", "CA", "CH", "CL", "CN", "DE", "DK", "ES", "FI", "FR", "GB", "HK", "ID", "IN"
+    "IT", "JP", "KR", "MX", "MY", "NL", "NO", "NZ", "PH", "PL", "PT", "RU", "SA", "SE", "TR", "TW", "US", "ZA"
+]
+/// Why a source cannot ask this engine for somebody in that country. It is known before anything is paid.
+priv fn cannot_ask_from(e: core.sources.Engine, country: str) -> Option<str> needs { ground.text.Icu } {
+    if e == .Claude && country != "" && !CLAUDE_SEARCHES_FROM.any({ c => c == country }) { .Some("Claude cannot search from ${ground.text.country(country)}") } else { .None }
 }
 
 /// The engine somebody means, however they write it: also by its names in OpenSEO and in folders of 0.10.0.

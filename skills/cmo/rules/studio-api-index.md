@@ -39,6 +39,8 @@ After work outside Studio, in this order:
 
 The addresses from before (`/api/activity/log`, `/api/navigate` and the rest) keep working and do the same.
 
+`seo.report` makes the page to read in `made/`: `{"about":"all"}` (also without it) for Search and AI answers together, `{"about":"ai"}` for AI answers alone, which needs at least one answer. Here it is `mktg seo report` and `mktg aeo report`.
+
 More reads, beside the pages: `GET /api/schema`, `GET /api/cmo` (who has the role), `GET /api/seo/status`, `GET /api/plan/next`, `GET /api/plan`, `GET /api/compete`, `GET /api/compete/scan`, `GET /api/post-results`. `accounts` among the pages says what this computer can post to, what fits there and every option a version may have.
 
 ## What Needs Their Yes

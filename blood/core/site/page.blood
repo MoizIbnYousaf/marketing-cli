@@ -15,6 +15,10 @@ pub struct Page {
     pub canonical_header: Option<str> = .None
     /// It asks search engines to leave it out.
     pub hidden: bool = false
+    /// The words by which it asks Google to show none of its text, such as nosnippet. Google's AI answers leave it out then.
+    pub unquoted: Option<str> = .None
+    /// Passages that it marks as not to be quoted. That is a choice, and no fault.
+    pub kept_back: u64 = 0
     /// Levels in the order they come: 1, 2, 2, 3.
     pub headings: Vec<u64> = []
     pub words: u64 = 0
@@ -80,16 +84,15 @@ pub fn read(html: str, address: str, headers: Vec<(str, str)>) -> Page needs { g
             }
             .Close { name } => {
                 if OWN_LINE.contains(" $name ") { text.push(" ") }
-                let from: Option<u64> = .None
-                for i in 0..unseen.len() { if unseen[i] == name { from = .Some(i) } }
-                if from is .Some(n) { unseen.truncate(n) }
+                leave(mut unseen, name)
             }
             .Open { name, given, closed } => {
                 if OWN_LINE.contains(" $name ") { text.push(" ") }
                 last = name.clone()
+                if keeps_back(name, given) { page.kept_back += 1 }
                 let script_type = if name == "script" { std.text.ascii_lower_str(core.site.html.said(given, "type")) } else { "" }
                 is_facts = name == "script" && script_type == "application/ld+json"
-                if UNSEEN.contains(" $name ") && !(name == "svg" && closed) && unseen.len() < DEEPEST { unseen.push(name.clone()) }
+                enter(mut unseen, name, closed)
                 if name == "app-root" || ["root", "app", "__next", "__nuxt", "svelte"].any({ i => i == core.site.html.said(given, "id") }) { for_app = true }
                 match name {
                     "script" => {
@@ -157,7 +160,8 @@ pub fn read(html: str, address: str, headers: Vec<(str, str)>) -> Page needs { g
     let seen = core.site.html.one_line(core.site.html.decode(text))
     page.words = core.site.html.count_words(seen)
     page.text = ground.hash.sha256(std.bytes.of_str(seen))[0..16].clone()
-    page.hidden = robots.any({ r => asks_to_hide(r) })
+    page.hidden = to_hide(robots) is .Some(_)
+    page.unquoted = not_to_quote(robots)
     let from_html: Option<str> = if canonical is .Some(c) { core.site.address.whole_from(c, base) } else { .None }
     let from_header: Option<str> = if in_headers(headers) is .Some(c) { core.site.address.whole_from(c, base) } else { .None }
     page.canonical_html = from_html.clone()
@@ -197,22 +201,63 @@ priv fn types_in(v: std.json.Value, deep: u64, mut out: Vec<str>) {
     for n in names { if !out.contains(n) { out.push(n.clone()) } }
     if v.get_view("@graph") is .Some(g) { types_in(g.to_owned(), deep + 1, mut out) }
 }
-/// Whether one such line asks Google to leave the page out. It can also speak to one other reader: "otherbot: noindex".
-priv fn asks_to_hide(robots: str) -> bool {
-    let to = "googlebot"
+priv fn enter(mut unseen: Vec<str>, name: str, closed: bool) { if UNSEEN.contains(" $name ") && !(name == "svg" && closed) && unseen.len() < DEEPEST { unseen.push(name.clone()) } }
+priv fn leave(mut unseen: Vec<str>, name: str) {
+    let from: Option<u64> = .None
+    for i in 0..unseen.len() { if unseen[i] == name { from = .Some(i) } }
+    if from is .Some(n) { unseen.truncate(n) }
+}
+
+/// The words of a page, whole, and what it asks of Google, for whoever needs no more of it. `hidden` and `unquoted` are
+/// the words that ask for it, or `.None`.
+pub struct Glance { pub title: str, pub text: str, pub hidden: Option<str>, pub unquoted: Option<str>, pub kept_back: u64 }
+pub fn glance(html: str, headers: Vec<(str, str)>) -> Glance {
+    let robots = [value.clone() for (name, value) in headers if name == "x-robots-tag"]
+    let (title, text, last, unseen, kept_back): (str, str, str, Vec<str>, u64) = ("", "", "", [], 0)
+    let p = core.site.html.pieces(html)
+    while p.next() is .Some(piece) {
+        match piece {
+            .Text { text: words } => { if unseen.is_empty() { text.push(words) } else if last == "title" && title == "" { title = core.site.html.one_line(core.site.html.decode(words)) } }
+            .Close { name } => { if OWN_LINE.contains(" $name ") { text.push(" ") } ; leave(mut unseen, name) }
+            .Open { name, given, closed } => {
+                if OWN_LINE.contains(" $name ") { text.push(" ") }
+                last = name.clone()
+                if keeps_back(name, given) { kept_back += 1 }
+                enter(mut unseen, name, closed)
+                if name == "meta" && std.text.ascii_lower_str(core.site.html.said(given, "name")) is "robots" | "googlebot" { robots.push(core.site.html.said(given, "content")) }
+            }
+        }
+    }
+    .{ title, text: core.site.html.one_line(core.site.html.decode(text)), hidden: to_hide(robots), unquoted: not_to_quote(robots), kept_back }
+}
+/// Google heeds the mark on these three only.
+priv fn keeps_back(name: str, given: [(str, str)]) -> bool { name is "div" | "span" | "section" && core.site.html.has(given, "data-nosnippet") }
+
+/// What one line of rules asks of Google, each in small letters and without spaces. It can also speak to one other
+/// reader: "otherbot: noindex".
+priv fn for_google(robots: str) -> Vec<str> {
+    let (to, out): (str, Vec<str>) = ("googlebot", [])
     for part in robots.split(",") {
         let word = std.text.ascii_lower_str(ground.text.trim(part))
         if ground.text.place(word, ":") is .Some(colon) {
             let name = ground.text.trim(word[0..colon].clone())
             // These have a value of their own, so "max-image-preview: none" hides nothing.
-            if ["max-snippet", "max-image-preview", "max-video-preview", "unavailable_after"].any({ n => n == name }) { continue }
-            to = name
-            word = ground.text.trim(word[colon + 1..word.len()].clone())
+            if !["max-snippet", "max-image-preview", "max-video-preview", "unavailable_after"].any({ n => n == name }) {
+                to = name
+                word = ground.text.trim(word[colon + 1..word.len()].clone())
+            }
         }
-        if to == "googlebot" && (word == "noindex" || word == "none") { return true }
+        if to == "googlebot" { out.push(word.replace(" ", "")) }
     }
-    false
+    out
 }
+priv fn asked_for(robots: Vec<str>, words: [str]) -> Option<str> {
+    for line in robots { for asked in for_google(line) { if words.any({ w => w == asked }) { return .Some(asked.clone()) } } }
+    .None
+}
+priv fn to_hide(robots: Vec<str>) -> Option<str> { asked_for(robots, ["noindex", "none"]) }
+/// "max-snippet:50" lets Google show some of it.
+priv fn not_to_quote(robots: Vec<str>) -> Option<str> { asked_for(robots, ["nosnippet", "max-snippet:0"]) }
 
 /// The text of a page in the letters it was written with. `kind` is what the server calls it, as in "text/html;
 /// charset=windows-1251". Older pages say it at their top, or nobody does.

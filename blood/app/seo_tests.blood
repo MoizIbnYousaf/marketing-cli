@@ -87,8 +87,9 @@ pub layer OnTheShelf: Shelf, Hand {
                 .Aeo { what: does } => match does {
                     .Agree { without } => k.agreed = .Some(without.clone())
                     .Price => return .Some(.Priced { list: PriceList { say: "Up to 87 cents", engines: [EnginePrice { name: "ChatGPT", answers: 29.0, can: true, say: "" }] } })
-                    .Ask { price } => k.paid.push(price.clone())
+                    .Ask { price, .. } => k.paid.push(price.clone())
                     .Look => k.looks += 1
+                    .Report => return .Some(.Data { body: "{\"path\":\"made/ai-report-1/index.html\",\"id\":\"ai-report-1\",\"bytes\":9,\"madeUrl\":\"/made/ai-report-1\"}" })
                     .Save { engine, question, text } => k.saved.push((engine.clone(), question.clone(), text.clone()))
                     .Weekly { is_on } => k.weekly = is_on
                     .Follow { name, domain } => k.rivals.push((name.clone(), domain.clone()))
@@ -120,6 +121,9 @@ test "a place says how it moved, and who is there instead" {
     let at = "2026-12-22T10:43:32.265Z"
     let p = Followed { words: "a", place: .None, page: .None, sites: ["b.example"], line: [PlaceThen { place: .Some(8.0) }, PlaceThen { place: .None }], change: "out", at }
     assert p.moved() == "Dropped out" && p.where_to() == "First is b.example"
+    let say = "An AI Overview answers this search and does not cite you"
+    assert Followed { overview: .Some(.{ shown: true }), overview_say: say.clone(), ..p.clone() }.where_to() == "First is b.example. $say"
+    assert Followed { overview: .Some(.{ shown: false }), overview_say: "An AI Overview was not seen in this answer", ..p.clone() }.where_to() == "First is b.example"
     assert Followed { change: "first", ..p.clone() }.moved() == "First look" && Followed { change: "same", ..p.clone() }.moved() == "No change"
     assert Followed { change: "down", line: [PlaceThen { place: .Some(8.0) }, PlaceThen { place: .Some(11.0) }], ..p.clone() }.moved() == "Down 3"
     assert Followed { line: [], sites: [], change: "in", ..p.clone() }.moved() == "New here" && Followed { line: [], sites: [], ..p.clone() }.where_to() == ""
@@ -353,10 +357,12 @@ test "Search draws for any answer, section and width" {
             let pin_band = ["1-3", "4-5", "6-7", "8-10", "11-15", "16-20", "21+", odd.clone()][t.pick(8)].clone()
             all.pages = [SeoPageRow { url: odd.clone(), status: [0u16, 200, 301, 404, 500][t.pick(5)], title: odd.clone(), words: t.pick(2000), ttfb_ms: t.pick(4000), depth: if t.pick(2) == 0 { .None } else { .Some(t.pick(8)) }, indexable: t.pick(2) == 0, schema_types: [odd.clone()], missing_alt: t.pick(5), out_links: t.pick(20), lcp_ms: some, cls: some, js_gap: t.pick(2) == 0 } for _ in 0..t.pick(4)]
             all.regressions = [SeoRegressionRow { kind: reg_kind.clone(), severity: reg_sev.clone(), summary: odd.clone(), count: t.pick(50) } for _ in 0..t.pick(3)]
-            all.opportunities = [SeoOpportunityRow { url: odd.clone(), query: odd.clone(), position: much, impressions: much, business_value: much, score: t.pick(120) } for _ in 0..t.pick(4)]
+            all.opportunities = [SeoOpportunityRow { url: odd.clone(), query: odd.clone(), position: much, impressions: much, business_value: if t.pick(3) == 0 { .None } else { .Some(much) }, business_say: if t.pick(2) == 0 { "" } else { odd.clone() }, score: t.pick(120) } for _ in 0..t.pick(4)]
+            all.idea_notes = [odd.clone() for _ in 0..t.pick(5)]
+            all.opportunity_notes = [odd.clone() for _ in 0..t.pick(4)]
             all.cannibal = [SeoCannibalRow { query: odd.clone(), primary_url: odd.clone(), competing_count: t.pick(10), split_impressions: much, action: odd.clone() } for _ in 0..t.pick(4)]
             all.alerts = [SeoAlertRow { kind: alert_kind.clone(), state: alert_state.clone(), delta_pct: much, summary: odd.clone() } for _ in 0..t.pick(3)]
-            all.local = if t.pick(3) == 0 { .None } else { .Some(SeoLocalGridView { keyword: odd.clone(), grid_size: [0u64, 3, 5, 7, 12][t.pick(5)], top3_percent: much, average_rank: some, found: t.pick(30), total: t.pick(49), points: [SeoLocalPointView { row: t.pick(7), col: t.pick(7), rank: if t.pick(2) == 0 { .None } else { .Some(t.pick(25)) }, band: pin_band.clone(), top_competitor: if t.pick(2) == 0 { .None } else { .Some(odd.clone()) } } for _ in 0..t.pick(6)] }) }
+            all.local = if t.pick(3) == 0 { .None } else { .Some(SeoLocalGridView { keyword: odd.clone(), grid_size: [0u64, 3, 5, 7, 12][t.pick(5)], top3_percent: if t.pick(3) == 0 { .None } else { .Some(much) }, average_rank: some, found: t.pick(30), total: t.pick(49), not_read: t.pick(60), change: if t.pick(2) == 0 { .None } else { .Some(odd.clone()) }, points: [SeoLocalPointView { row: t.pick(7), col: t.pick(7), rank: if t.pick(2) == 0 { .None } else { .Some(t.pick(25)) }, band: pin_band.clone(), top_competitor: if t.pick(2) == 0 { .None } else { .Some(odd.clone()) }, read: t.pick(4) != 0 } for _ in 0..t.pick(6)] }) }
             all.indexnow = if t.pick(3) == 0 { .None } else { .Some(SeoIndexNowView { configured: t.pick(2) == 0, verified: t.pick(2) == 0, host: odd.clone(), submitted_count: t.pick(500) }) }
             all.research_count = t.pick(20)
             s.seo = .Some(all)
@@ -393,8 +399,10 @@ const SEO_V013_RICH: str = """
 ],
 "opportunities":[
   {"url":"https://harbor.example/beans","query":"single origin coffee beans","position":6.4,"impressions":4200,"business_value":850.0,"score":88},
-  {"url":"https://harbor.example/cold-brew","query":"cold brew concentrate","position":11.2,"impressions":1900,"business_value":320.0,"score":62}
+  {"url":"https://harbor.example/cold-brew","query":"cold brew concentrate","position":11.2,"impressions":1900,"business_value":0.08,"business_say":"key event rate 8.0%","score":62}
 ],
+"idea_notes":["For \\"coffee beans\\" only a part of the answers came. Missing: keyword ideas."],
+"opportunity_notes":["Google Analytics 4 rejected credentials (HTTP 401): expired."],
 "cannibal":[
   {"query":"coffee subscription","primary_url":"https://harbor.example/subscribe","competing_count":2,"split_impressions":1450,"action":"Consolidate /blog/coffee-sub into /subscribe with a 301 redirect"}
 ],
@@ -484,7 +492,7 @@ test "Searches tab renders hysteresis alerts, search opportunities, and keyword 
         for w in [320.0f32, 480.0, 899.0, 1280.0] { assert drawn(s, w) == 1 }
         let said = all_said(s, 1280.0)
         assert said.contains("Decline -32.5%") && said.contains("Win +41%")
-        assert said.contains("Search opportunities") && said.contains("single origin coffee beans") && said.contains("88") && said.contains("Value 850")
+        assert said.contains("Search opportunities") && said.contains("single origin coffee beans") && said.contains("88") && said.contains("Value 850") && said.contains("Key event rate 8.0%") && said.contains("Google Analytics 4 rejected credentials (HTTP 401): expired.") && said.contains("only a part of the answers came")
         assert said.contains("Keyword cannibalization") && said.contains("coffee subscription") && said.contains("2 competing URLs") && said.contains("1,450 split impr")
     }
 }

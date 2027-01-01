@@ -1,11 +1,67 @@
-/// The readers that AI assistants send to a site before they answer, by the names that robots.txt speaks to.
+/// The readers that AI sends to a site, by the names that robots.txt speaks to. The only list of them: AI answers and the
+/// Notebook both read it. Each row was looked up in `page`, where its maker describes it, on 2026-12-31. A reader that its
+/// maker does not describe has no row.
 namespace core.site.readers
 
-/// Each assistant with the readers it answers with. Those of Google and Bing are search engines first, and firewalls
-/// know them by their address.
-const ANSWERERS: [(str, [str; 2]); 3] = [("ChatGPT", ["OAI-SearchBot", "ChatGPT-User"]), ("Claude", ["Claude-SearchBot", "Claude-User"]), ("Perplexity", ["PerplexityBot", "Perplexity-User"])]
+pub struct Who {
+    pub agent: str
+    /// Whose it is, by the name that people know.
+    pub of: str
+    /// Whose answers it reads for, of the engines that are asked here.
+    pub engines: Vec<core.sources.Engine> = []
+    /// It collects text to learn from. Closing the site to it is a choice.
+    pub trains: bool = false
+    /// Where its maker describes it.
+    pub page: str
+    /// The address it gives of itself when it visits. `.None`: only a word in robots.txt, never a visitor.
+    pub link: Option<str>
+    /// It opens a page because a person asked, and its maker says that robots.txt may not hold it back.
+    pub for_person: bool = false
+    /// Its maker publishes its addresses, so a firewall can know the real one, and a refusal of ours says nothing.
+    pub by_address: bool = false
+}
+
+const OPENAI: str = "https://developers.openai.com/api/docs/bots"
+const ANTHROPIC: str = "https://support.claude.com/en/articles/8896518-does-anthropic-crawl-data-from-the-web-and-how-can-site-owners-block-the-crawler"
+const PERPLEXITY: str = "https://docs.perplexity.ai/docs/resources/perplexity-crawlers"
+const GOOGLE: str = "https://developers.google.com/crawling/docs/crawlers-fetchers/google-common-crawlers"
+const META: str = "https://developers.facebook.com/docs/sharing/webmasters/web-crawlers"
+const MISTRAL: str = "https://docs.mistral.ai/robots"
+const AMAZON: str = "https://developer.amazon.com/amazonbot"
+
+/// Those that read for an answer first, and then those that collect text to learn from.
+pub fn all() -> Vec<Who> {
+    [
+        .{ agent: "OAI-SearchBot", of: "ChatGPT", engines: [.ChatGpt], page: OPENAI, link: .Some("https://openai.com/searchbot"), by_address: true }
+        .{ agent: "ChatGPT-User", of: "ChatGPT", engines: [.ChatGpt], page: OPENAI, link: .Some("https://openai.com/bot"), for_person: true, by_address: true }
+        .{ agent: "Claude-SearchBot", of: "Claude", engines: [.Claude], page: ANTHROPIC, link: .Some("https://support.anthropic.com"), by_address: true }
+        .{ agent: "Claude-User", of: "Claude", engines: [.Claude], page: ANTHROPIC, link: .Some("https://support.anthropic.com"), by_address: true }
+        .{ agent: "PerplexityBot", of: "Perplexity", engines: [.Perplexity], page: PERPLEXITY, link: .Some("https://perplexity.ai/perplexitybot"), by_address: true }
+        .{ agent: "Perplexity-User", of: "Perplexity", engines: [.Perplexity], page: PERPLEXITY, link: .Some("https://perplexity.ai/perplexity-user"), for_person: true, by_address: true }
+        .{ agent: "Googlebot", of: "Google and its AI answers", engines: [.Gemini, .AiOverview, .AiMode], page: GOOGLE, link: .Some("http://www.google.com/bot.html"), by_address: true }
+        .{ agent: "Bingbot", of: "Copilot and Bing", engines: [.Copilot], page: "https://www.bing.com/webmasters/help/which-crawlers-does-bing-use-8c184ec0", link: .Some("http://www.bing.com/bingbot.htm"), by_address: true }
+        .{ agent: "meta-webindexer", of: "Meta AI", page: META, link: .Some(META) }
+        .{ agent: "meta-externalfetcher", of: "Meta AI", page: META, link: .Some(META), for_person: true }
+        .{ agent: "DuckAssistBot", of: "DuckDuckGo", page: "https://duckduckgo.com/duckassistbot.html", link: .Some("http://duckduckgo.com/duckassistbot.html"), by_address: true }
+        .{ agent: "MistralAI-User", of: "Mistral", page: MISTRAL, link: .Some(MISTRAL), by_address: true }
+        .{ agent: "MistralAI-Index", of: "Mistral", page: MISTRAL, link: .Some(MISTRAL), by_address: true }
+        .{ agent: "Amzn-SearchBot", of: "Amazon", page: AMAZON, link: .Some(AMAZON), by_address: true }
+        .{ agent: "Amzn-User", of: "Amazon", page: AMAZON, link: .Some(AMAZON), for_person: true, by_address: true }
+        .{ agent: "GPTBot", of: "OpenAI", trains: true, page: OPENAI, link: .Some("https://openai.com/gptbot"), by_address: true }
+        .{ agent: "ClaudeBot", of: "Anthropic", trains: true, page: ANTHROPIC, link: .Some("https://support.anthropic.com"), by_address: true }
+        .{ agent: "meta-externalagent", of: "Meta", trains: true, page: META, link: .Some(META) }
+        .{ agent: "MistralAI-Training", of: "Mistral", trains: true, page: MISTRAL, link: .Some(MISTRAL) }
+        .{ agent: "Amazonbot", of: "Amazon", trains: true, page: AMAZON, link: .Some(AMAZON), by_address: true }
+        .{ agent: "Google-Extended", of: "Gemini", trains: true, page: "https://developers.google.com/crawling/docs/google-extended", link: .None }
+        .{ agent: "Applebot-Extended", of: "Apple", trains: true, page: "https://support.apple.com/en-us/119829", link: .None }
+    ]
+}
+
+/// The assistants that the Notebook names. The readers of Google and Bing are search engines first.
+const ASSISTANTS: [str; 3] = ["ChatGPT", "Claude", "Perplexity"]
 
 /// The assistants that may not open this address with any of their readers.
 pub fn kept_out(robots: core.site.rules.Robots, address: str) -> Vec<str> {
-    [name.clone() for (name, readers) in ANSWERERS if !readers.any({ r => robots.lets(r, address) })]
+    let readers = all()
+    [name.clone() for name in ASSISTANTS if !readers.any({ r => r.of == name && !r.trains && robots.lets(r.agent, address) })]
 }

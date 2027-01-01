@@ -1,15 +1,34 @@
 namespace core.seo
 
-test "all 38 fault ids are registered and known(id) resolves every one without panicking" {
-    assert FAULTS.len() == 38
+test "all 39 fault ids are registered and known(id) resolves every one without panicking" {
+    assert FAULTS.len() == 39
     let seen: std.BTreeSet<str> = std.BTreeSet.new()
     for f in FAULTS {
         assert seen.insert(f.id.clone())
         assert known(f.id).id == f.id
         assert f.what != "" && f.why != "" && f.fix != ""
     }
-    for added in ["invalid-json-ld", "hreflang-no-return", "no-llms-txt", "invalid-llms-txt"] {
-        assert known(added).id == added
+    for added in ["invalid-json-ld", "hreflang-no-return", "invalid-llms-txt", "not-quotable", "unread-file"] {
+        assert known(added).id == added && is_known(added)
+    }
+    assert !is_known("no-llms-txt")
+}
+
+/// What stands in the finding about a page with `tag` in its head that came with `headers`.
+fn not_quotable(tag: str, headers: Vec<(str, str)>) -> Vec<str> needs { ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, std.os.Libc } {
+    let at = "https://harbor.example/"
+    let page = core.site.page.read(html("Harbor Coffee, roasted slowly", "Beans").replace("</head>", "$tag</head>"), at, headers)
+    let seen = core.site.walk.Seen { address: at.clone(), status: 200, ms: 20, moved_to: .None, refused: false, say: .None, page: .Some(page), clicks: .Some(0) }
+    [f.more.clone() ?? "" for f in find_faults(.{ start: at, seen: [seen], robots: .None, listed: .Some([]), closed: [], stopped: .None }) if f.id == "not-quotable"]
+}
+
+test "a page that may not be quoted is told, and a short quote is no fault" {
+    provide { Computer, ground.cmem.CMemory } {
+        let none: Vec<(str, str)> = []
+        for (tag, word) in [("<meta name=\"robots\" content=\"index, nosnippet\">", "nosnippet"), ("<meta name=\"googlebot\" content=\"max-snippet: 0\">", "max-snippet:0")] { assert not_quotable(tag, none) == [word.clone()] }
+        assert not_quotable("", [("x-robots-tag", "nosnippet")]) == ["nosnippet"]
+        for tag in ["", "<meta name=\"robots\" content=\"max-snippet:50\">", "<meta name=\"robots\" content=\"max-image-preview:none\">", "<meta name=\"otherbot\" content=\"nosnippet\">", "<meta name=\"robots\" content=\"noindex, nosnippet\">"] { assert not_quotable(tag, none).is_empty() }
+        assert not_quotable("", [("x-robots-tag", "otherbot: nosnippet")]).is_empty()
     }
 }
 
@@ -104,4 +123,17 @@ test "reciprocal hreflang skips uncrawled external targets, accepts canonical tr
         assert !findings.any({ f => f.id == "hreflang-no-return" && f.address == "https://harbor.example/fr" })
         assert findings.any({ f => f.id == "hreflang-no-return" && f.address == "https://harbor.example/es" })
     }
+}
+
+fn checked_with(ids: [str]) -> Health {
+    let faults = [Fault { id: id.clone(), level: "tidy", what: "", why: "", fix: "", pages: [.{ address: "https://harbor.example/", more: .None, leads_to: .None }] } for id in ids]
+    .{ site: "https://harbor.example/", at: "2026-12-31T10:00:00Z", read: 1, fine: 1, faults, stopped: .None, closed: 0, before: .None }
+}
+
+test "a file that does not answer has repaired nothing, and neither has a fault that is none any more" {
+    let before = checked_with(["no-sitemap", "no-alt", "no-llms-txt"])
+    assert gone(before, checked_with([])) == 2
+    assert gone(before, checked_with(["unread-file"])) == 1
+    // The other way round it is not new: the time before could not see it.
+    assert gone(checked_with(["no-sitemap"]), checked_with(["unread-file"])) == 0
 }

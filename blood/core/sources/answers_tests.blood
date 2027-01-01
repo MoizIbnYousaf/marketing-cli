@@ -62,12 +62,11 @@ test "claude live payload enables forced web search, parses responses with fan_o
     }
 }
 
-test "explicit web_search false triggers GPT-5 single auto-retry helper only for ChatGPT" {
+test "a second try is for ChatGPT alone, and is kept only when it looked on the web" {
     provide { std.os.Libc, ground.text.Icu } {
         let no_search = of("{\"result\":{\"markdown\":\"Unsearched draft.\",\"web_search\":false}}")
         let .Some(parsed) = core.ai_answers.read(.ChatGpt, no_search) else { assert false; return }
         assert parsed.searched == .Some(false)
-        assert core.ai_answers.should_retry_chatgpt_response(no_search)
         assert core.ai_answers.needs_web_search_retry(.ChatGpt, parsed, true)
         assert !core.ai_answers.needs_web_search_retry(.Claude, parsed, true)
         assert !core.ai_answers.needs_web_search_retry(.ChatGpt, parsed, false)
@@ -83,12 +82,27 @@ test "explicit web_search false triggers GPT-5 single auto-retry helper only for
         })
         assert tries == 2 && retried is .Some(a) && a.text == "Fresh searched answer" && a.searched == .Some(true) && a.fan_out_queries == ["fresh beans"]
 
-        // Does not retry past 1 retry even if retry also has web_search=false.
+        // Asked once more and not again. The second did not look either, so the first one stands.
         let tries2: u64 = 0
-        let _ = core.ai_answers.with_chatgpt_web_search_retry(.ChatGpt, true, { _ =>
+        let first = core.ai_answers.with_chatgpt_web_search_retry(.ChatGpt, true, { n =>
             tries2 += 1
-            .Some(core.ai_answers.Answer { text: "Still no search", sources: [], searched: .Some(false) })
+            .Some(core.ai_answers.Answer { text: "Answer $n", sources: [], searched: .Some(false) })
         })
-        assert tries2 == 2
+        assert tries2 == 2 && first is .Some(kept) && kept.text == "Answer 0"
+    }
+}
+
+test "an answer says what gave it, and its model only in its own words" {
+    provide { std.os.Libc, ground.text.Icu } {
+        // DataForSEO repeats the address and the model that was asked for. Only the result says which one answered.
+        let claude = "{\"status_code\":20000,\"tasks\":[{\"path\":[\"v3\",\"ai_optimization\",\"claude\",\"llm_responses\",\"live\"],\"data\":{\"model_name\":\"claude-sonnet-4-5\"},\"result\":[{\"model_name\":\"claude-sonnet-4-5-20250929\",\"items\":[{\"sections\":[{\"text\":\"Harbor Coffee\"}]}]}]}]}"
+        assert core.ai_answers.read(.Claude, of(claude)) is .Some(a) && a.surface == .Some(core.ai_answers.CLAUDE_PATH) && a.model == .Some("claude-sonnet-4-5-20250929")
+        assert core.ai_answers.read(.Claude, of(claude.replace("\"model_name\":\"claude-sonnet-4-5-20250929\",", ""))) is .Some(b) && b.model is .None
+        // cloro names neither. Who asked signs the answer, and the first one who does knows best.
+        let plain = of("{\"result\":{\"markdown\":\"Harbor Coffee\"}}")
+        assert core.ai_answers.read(.ChatGpt, plain) is .Some(c) && c.surface is .None && c.model is .None
+        let signed = core.ai_answers.signed(core.ai_answers.signed(plain, "cloro.chatgpt"), "ask ChatGPT")
+        assert core.ai_answers.read(.ChatGpt, signed) is .Some(d) && d.surface == .Some("cloro.chatgpt") && d.text == "Harbor Coffee"
+        assert core.ai_answers.signed(.Null, "cloro.chatgpt") is .Null
     }
 }

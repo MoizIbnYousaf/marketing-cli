@@ -12,34 +12,40 @@ priv fn Now.area_step(n: Now, next: Next) -> Option<core.areas.AreaStep> {
     let ask = match next.step {
         .Questions => "Write the questions your buyers ask AI, for you to check?"
         .Check => "Are these ${core.say.count(how_many(n.program.proposed), "question", "questions")} right?"
-        .Ask => "Ask the AI engines your ${core.say.count(how_many(n.program.agreed), "question", "questions")}?"
-        .Read => "Read the ${core.say.count(n.unread, "new answer", "new answers")}?"
+        .Ask => if next.who == "person" && n.program.agreed is .Some(s) && n.by_hand(s) is .Some(p) { "Ask ${name_of(p.engine)} ${p.in_words()} and paste the answers?" } else { "Ask the AI engines your ${core.say.count(how_many(n.program.agreed), "question", "questions")}?" }
+        .Read => if next.who == "person" { "Read ${core.say.count(n.away, "answer", "answers")} on the computer that has the words?" } else { "Read the ${core.say.count(n.unread - n.away, "new answer", "new answers")}?" }
         .Look => "Look at the pages behind the answers?"
         .Fix => if n.free_fix() is .Some(f) { core.proposals.ask_to_plan(f.name) } else { return .None }
         .Wait => return .None
     }
     .Some(.{
         how: if next.step == .Check { "aeo.agree" } else { next.bare() }, ask, why: next.say.clone(), who: next.who.clone()
-        cost: if next.step == .Ask { .Some(ASKING_COSTS) } else { .None }
+        cost: if next.step == .Ask && next.who == "cmo" { .Some(ASKING_COSTS) } else { .None }
     })
 }
 
 priv fn part(n: u64, of: u64) -> str { "$n of $of" }
 
-/// Beside an earlier check only the answers that both have are counted, or two different things would be compared.
-priv fn Now.numbers(n: Now) -> Vec<core.areas.AreaNumber> {
+/// Beside an earlier check only the answers that both have are counted, or two different things would be compared. Where
+/// the comparison tells nothing, there is no number before, and this is the one of the whole check.
+fn Now.numbers(n: Now) -> Vec<core.areas.AreaNumber> {
     let (.Some(last), .Some(score)) = (n.last.clone(), n.score.clone()) else { return [] }
     let has_site = n.program.agreed is .Some(s) && s.brand.domain != ""
     let out: Vec<core.areas.AreaNumber> = []
     for (name, key) in [("Answers that recommend you", "recommended"), ("Answers that name you", "named"), ("Answers that cite your site", "cited")] {
         let count = match key { "recommended" => score.you.recommended, "named" => score.you.named, _ => score.you.cited }
-        let (value, before) = (Part { n: count.n, of: count.of }, std.json.Value.Null)
+        let (value, before, change_is): (Part, std.json.Value, Option<core.areas.Change>) = (.{ n: count.n, of: count.of }, .Null, .None)
         if n.comparison is .Some(c) {
             let change = match key { "recommended" => c.recommended, "named" => c.named, _ => c.cited }
-            if change.before.of > 0 { value = change.now; before = ground.js.of(part(change.before.n, change.before.of)) }
+            if change.way != .TooFew {
+                value = change.now
+                before = ground.js.of(part(change.before.n, change.before.of))
+                // A difference that chance explains is none.
+                change_is = .Some(match change.way { .Up => .Up, .Down => .Down, _ => .Same })
+            }
         }
-        if value.of == 0 || (key == "cited" && !has_site) { continue }
-        out.push(.{ id: "aeo.$key", name: name.clone(), value: ground.js.of(part(value.n, value.of)), before, at: last.day() })
+        if value.of == 0 || (key == "cited" && !has_site) || (key == "recommended" && !score.knows_you()) { continue }
+        out.push(.{ id: "aeo.$key", name: name.clone(), value: ground.js.of(part(value.n, value.of)), before, at: last.day(), change: change_is })
     }
     out
 }
@@ -48,6 +54,11 @@ priv fn Now.stands(n: Now, next: Next) -> str {
     let .Some(score) = n.score else { return n.not_asked(next) }
     if score.answered == 0 { return n.not_asked(next) }
     let you = score.you
+    // Before every answer is read nobody can say how often it recommends the business, and 0 would be a guess.
+    if !score.knows_you() {
+        let read = "${part(score.read, score.answered)} answers are read."
+        return if you.named.of > 0 { "AI names you in ${part(you.named.n, you.named.of)} answers. $read" } else { read }
+    }
     let out: Vec<str> = [if you.recommended.of > 0 { "AI recommends you in ${part(you.recommended.n, you.recommended.of)} answers and names you in ${part(you.named.n, you.named.of)}." } else { "AI names you in ${part(you.named.n, you.named.of)} answers." }]
     if score.competitors.get_view(0) is .Some(first) && first.recommended.n > you.recommended.n { out.push("${first.name} is recommended in ${first.recommended.n}.") }
     if n.comparison is .Some(c) && (c.named.moved() || c.cited.moved() || c.recommended.moved()) { out.push("${c.say}.") }
@@ -55,20 +66,20 @@ priv fn Now.stands(n: Now, next: Next) -> str {
 }
 priv fn Now.not_asked(n: Now, next: Next) -> str { if n.program.agreed is .Some(_) || n.program.proposed is .Some(_) { next.say.clone() } else { "Nobody has asked AI about you yet." } }
 
-pub fn area(root: str) -> core.areas.Area needs { Reads } fails { core.Refusal } {
-    let n = now(root)?
-    let next = n.next()
-    // What AI gets wrong, and a site it cannot open, are wrong where buyers see them. One fix at a time, these too.
-    let wrong: Option<Fix> = .None
-    if n.planned is .None { for f in n.fixes { if wrong is .None && f.kind is .Wrong | .Closed && f.in_plan is .None { wrong = .Some(f.clone()) } } }
+pub fn area(root: str) -> core.areas.Area needs { Reads, std.sys.Env } fails { core.Refusal } {
+    let n = now_here(root)?
+    // What is urgent comes first, and the step that goes on beside it second.
+    let (next, wrong) = (n.usual(), n.urgent())
     let last: Option<str> = if n.last is .Some(r) { .Some(r.day()) } else { .None }
     let is_old = last is .Some(day) && next.who == "cmo" && core.days.between(day, n.today) > OLD_DAYS
     let nothing = n.program.agreed is .None && n.program.proposed is .None
     let steps: Vec<core.areas.AreaStep> = []
     if wrong is .Some(f) { steps.push(core.areas.for_cmo("mktg aeo fixes --json", core.proposals.ask_to_plan(f.name), f.why)) }
     // Without the brand there is nothing to make questions from, and the brand has its own step.
-    if is_old {
-        steps.push(.{ how: "mktg aeo ask --dry-run --json", ask: "Ask the AI engines the same questions again?", why: "The last check was on ${last ?? ""}", who: "cmo", cost: .Some(ASKING_COSTS) })
+    if is_old && n.program.agreed is .Some(s) && n.last is .Some(run) {
+        let again = n.ask_again(s, run)
+        if again.who == "person" { if n.area_step(again) is .Some(step) { steps.push(step) } }
+        else { steps.push(.{ how: again.bare(), ask: "Ask the AI engines the same questions again?", why: "The last check was on ${core.days.short(run.day())}", who: "cmo", cost: .Some(ASKING_COSTS) }) }
     } else if !(nothing && n.files.is_empty()) && !(wrong is .Some(_) && next.step == .Fix) && n.area_step(next) is .Some(step) { steps.push(step) }
     .{
         area: "aeo"

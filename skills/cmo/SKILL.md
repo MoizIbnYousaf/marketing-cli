@@ -111,6 +111,8 @@ Nothing you learn stays in one part. When you find what is on the left, do what 
 - **What only they know**: the goal, their hours and money, what customers told them, proof.
 - **Before you replace** a `brand/` file that somebody filled in.
 
+**Give before you ask for a setup.** Before you ask for a key, an export or a list of answers, hand over one useful thing you found for free, in the same reply: the exact words or lines, where they go, and why. `also` in `mktg aeo --json` and `meanwhile` in `mktg seo overview --json` name one. It costs nothing, changes nothing and goes out to nobody.
+
 Ask one thing at a time and say what you would do. Never ask what a file or the brief already says, which skill to use, or whether you may look.
 
 ## Rules that hold in every step

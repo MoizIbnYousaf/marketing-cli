@@ -1,0 +1,223 @@
+/// The readers of AI, the pages behind the answers, and the fixes.
+namespace core.aeo
+
+const OLDER_LOOK: str = r#"{"at":"2026-12-01T10:00:00Z","readers":[{"agent":"OAI-SearchBot","of":"ChatGPT","engines":["chatgpt"],"does":"answers","state":"open","say":"robots.txt lets it in, and so does the site"}],"pages":[{"url":"https://review.example/beans","read":true,"names":["Roast Lane"],"updated":null}]}"#
+
+test "a look of an older version says nothing about what nobody looked at, and is written back as it was" {
+    let older = std.json.decode<Look>(OLDER_LOOK)?
+    assert older.own.is_empty() && older.site_moved is .None && older.readers[0].paths.is_empty() && older.readers[0].differs is .None
+    assert std.json.encode(older) == OLDER_LOOK
+    // A page that could not be read is not one that leaves the business out.
+    let unread = OwnPage { url: "https://harbor.example/pricing", state: "unread", status: 0, noindex: false, no_snippet: false, say: "The site did not answer" }
+    older.own.push(unread)
+    older.site_moved = .Some("https://harbor.test/")
+    older.readers[0].paths = ["/pricing"]
+    let text = std.json.encode(older)
+    assert !text.contains("names_you") && !text.contains("moved_to")
+    let back = std.json.decode<Look>(text)?
+    assert back.own[0].state == "unread" && back.own[0].names_you is .None && back.site_moved == .Some("https://harbor.test/") && back.readers[0].paths == ["/pricing"]
+}
+
+// --- The fixes. The example check stands in `readers_tests.blood`.
+
+fn made_of(run: Run, s: Setup, look: Look) -> Vec<Fix> needs { Computer } { fixes_of(score_of(run, s), .Some(look.clone()), s, .{ version: 1, said_goal: .None, goal: .None, business: .None, readings: [], focus: .None, moves: [], plan: .None, saved_on: .None }, "2026-12-31") }
+fn looks(pages: Vec<CitedPage> = [], own: Vec<OwnPage> = [], readers: Vec<Reader> = []) -> Look { .{ at: "2026-12-31T10:00:00Z", readers: readers.clone(), pages: pages.clone(), own: own.clone() } }
+fn on_page(url: str, names: [str]) -> CitedPage { .{ url: url.clone(), read: true, names: names.to_vec(), updated: .None } }
+fn mine(url: str, state: str = "open", status: u16 = 200, names_you: Option<bool> = .Some(true)) -> OwnPage { .{ url: url.clone(), state: state.clone(), status, noindex: false, no_snippet: false, names_you, say: "" } }
+fn read_as(a: Answer, recommended: [str]) -> Answer { .{ judged: .Some(.{ on: "2026-12-31", recommended: [.{ name: recommended[i].clone(), at: i } for i in 0..recommended.len()], wrong: [] }), ..a.clone() } }
+fn the_fix(all: Vec<Fix>, id: str) -> Fix { for f in all { if f.id == id { return f.clone() } } ; Fix { id: "", kind: .Maybe, name: "", skill: "", why: "", how: "", who: "", questions: [], evidence: [] } }
+
+test "no fix sends the person to a competitor's page" {
+    provide { Computer } {
+        let s = harbor()
+        let (theirs, blog) = ("https://roast.example/blog/best", "https://blog.example/best")
+        let a = cites([theirs.clone(), blog.clone()], ["Roast Lane"])
+        let false_fact = Judged { on: "2026-12-31", recommended: [], wrong: [.{ says: "It closed down", truth: "We are open", from: .Some(theirs.clone()) }] }
+        let run = a_check(s, [("chatgpt/q1-1", .{ judged: .Some(false_fact), ..a.clone() }), ("chatgpt/q2-1", a)])
+        // They were followed only after the look, so their page is still in it.
+        let all = made_of(run, s, looks([on_page(theirs, ["Roast Lane"]), on_page(blog, ["Roast Lane"])]))
+        assert the_fix(all, "page/$blog").kind == .Page && !all.any({ f => f.id.contains(theirs) || f.how.contains("roast.example") })
+        let wrong = the_fix(all, "wrong/we-are-open")
+        assert wrong.who == "cmo" && wrong.how.contains("on your own page") && wrong.why.contains("The mistake comes from roast.example")
+    }
+}
+
+test "a gone page counts every question it is behind" {
+    provide { Computer } {
+        let (s, page) = (harbor(), on_site("/pricing"))
+        let run = a_check(s, [
+            ("chatgpt/q1-1", read_as(cites([page.clone()], ["Harbor Coffee"]), ["Harbor Coffee"]))
+            ("chatgpt/q2-1", cites([page.clone()], ["Roast Lane"])), ("chatgpt/q3-1", cites([page.clone()]))
+        ])
+        let all = made_of(run, s, looks([], [mine(HOME), mine(page, "gone", 404, .None)]))
+        let gone = the_fix(all, "gone/$page")
+        assert gone.kind == .Yours && gone.name == "Bring back /pricing" && gone.why == "AI cites this page in 3 of 3 answers, and it answers 404." && gone.who == "cmo"
+        // Also the one where they are picked today. 3 for the one that matters most, 2, and 1 for one who only learns.
+        assert gone.questions == ["q1", "q2", "q3"] && gone.worth == 6 && all[0].id == gone.id
+        assert the_fix(all, "yours/$page").id == ""
+        // Nothing is said about a page that nobody could read.
+        let unread = made_of(run, s, looks([], [mine(HOME), mine(page, "unread", 503, .None)]))
+        assert the_fix(unread, "gone/$page").id == "" && the_fix(unread, "yours/$page").questions == ["q2", "q3"]
+    }
+}
+
+test "a page that does not name the brand is another fix than one that loses" {
+    provide { Computer } {
+        let (s, page, other) = (harbor(), on_site("/pricing"), on_site("/club"))
+        let run = a_check(s, [("chatgpt/q1-1", cites([page.clone()], ["Roast Lane"])), ("chatgpt/q2-1", cites([other.clone()], ["Roast Lane"]))])
+        let all = made_of(run, s, looks([], [mine(HOME), mine(page, "open", 200, .Some(false)), mine(other, "open", 200, .None)]))
+        let unnamed = the_fix(all, "unnamed/$page")
+        assert unnamed.name == "Say on /pricing who you are" && unnamed.how == "Name Harbor Coffee in the first lines, with what it is and for whom" && unnamed.questions == ["q1"]
+        // Too little text to tell is no reason to say that it does not name them.
+        assert the_fix(all, "yours/$page").id == "" && the_fix(all, "yours/$other").questions == ["q2"] && the_fix(all, "unnamed/$other").id == ""
+    }
+}
+
+test "a page that may not be quoted is the person's to open, and says what was found" {
+    provide { Computer } {
+        let (s, page) = (harbor(), on_site("/pricing"))
+        let run = a_check(s, [("chatgpt/q1-1", read_as(cites([page.clone()], ["Harbor Coffee"]), ["Harbor Coffee"]))])
+        let own = mine(page)
+        own.no_snippet = true
+        own.say = "It opens. It asks search engines to quote nothing of it (max-snippet:0)"
+        let quote = the_fix(made_of(run, s, looks([], [mine(HOME), own.clone()])), "quote/$page")
+        assert quote.who == "person" && quote.name == "Let search engines quote /pricing" && quote.how == "Take max-snippet:0 off the page, if it may be quoted"
+        own.noindex = true
+        own.say = ""
+        assert the_fix(made_of(run, s, looks([], [mine(HOME), own])), "quote/$page").how.starts_with("Take noindex and nosnippet off the page")
+    }
+}
+
+test "the answer's own words stand in the reason, and the page that is cited instead beside ours" {
+    provide { Computer } {
+        let (s, page, blog, theirs) = (harbor(), on_site("/pricing"), "https://blog.example/best", "https://roast.example/club")
+        let run = a_check(s, [
+            ("chatgpt/q1-1", cites([blog.clone(), page.clone()], ["Roast Lane"])), ("chatgpt/q2-1", cites([theirs.clone(), page.clone()], ["Roast Lane"]))
+            ("claude/q2-1", cites([theirs.clone()], ["Roast Lane"])), ("claude/q1-1", cites([theirs.clone()]))
+        ])
+        let score = score_of(run, s)
+        score.passed = [
+            .{ key: "chatgpt/q1-1", engine: .ChatGpt, question: "q1", says: "Harbor Coffee is small" }, .{ key: "chatgpt/q2-1", engine: .ChatGpt, question: "q2", says: "Roast Lane ships faster" }
+            .{ key: "claude/q2-1", engine: .Claude, question: "q2", says: "a third one" }
+        ]
+        let found = read_and_passed_over(.Some(looks([], [mine(HOME), mine(page)])), score, s)
+        assert found.len() == 1 && found[0].fix.why.ends_with(" Answers say why. $MACHINE_WROTE \"Harbor Coffee is small\" and \"Roast Lane ships faster\".")
+        assert found[0].fix.evidence == [page, theirs]
+    }
+}
+
+test "maybe comes after what is sure and is never broken for the CMO" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-maybe")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let n = says_yes(root)?
+        for i in 2..=6 { pasted(root, "q$i", "Pick Roast Lane")? }
+        let .Some(run) = now(root)?.last else { assert false; return }
+        let .Some(s) = n.program.agreed else { assert false; return }
+        let refused: Vec<Reader> = [Reader { agent: agent.clone(), of: "ChatGPT", engines: [.ChatGpt], does: .Answers, state: .Unsure, say: "$TURNED_AWAY, and our address is not theirs. Look in the firewall log for $agent" } for agent in ["OAI-SearchBot", "ChatGPT-User"]]
+        let _ = change_run(root, run, false, { mut r => r.look = .Some(looks([], [], refused)) })?
+        let then = now(root)?
+        let maybe = then.fixes[then.fixes.len() - 1].clone()
+        assert maybe.id == "maybe/chatgpt" && maybe.kind == .Maybe && maybe.worth == 5 && maybe.questions.len() == 5 && maybe.who == "person" && maybe.name.starts_with("Check whether ChatGPT can open")
+        assert maybe.how == "Look in the firewall or hosting log for OAI-SearchBot and ChatGPT-User. If they were turned away, let them through"
+        assert then.fixes.len() > 1 && then.fixes[0].kind != .Maybe && !(area(root)?.state is .Broken)
+        // One that gets in, or an answer that cites the site, and there is nothing to look at.
+        let score = score_of(run, s)
+        let one_in = refused.clone()
+        one_in[1].state = .Open
+        assert perhaps_turned_away(looks([], [], one_in), score, s).is_empty() && perhaps_turned_away(looks([], [], refused), score, s).len() == 1
+        for c in mut score.questions[1].cells { c.cited = 1 }
+        assert perhaps_turned_away(looks([], [], refused), score, s).is_empty()
+    }
+}
+
+test "a missing page has one question as its title" {
+    provide { Computer } {
+        let s = harbor([Question { id: "q4", text: "Who sells beans near me?", stage: .Find, buyer: "home brewer" }])
+        let run = a_check(s, [("chatgpt/q1-1", cites([], ["Roast Lane"])), ("chatgpt/q4-1", cites([])), ("chatgpt/q3-1", cites([]))])
+        let all = made_of(run, s, looks())
+        let find = the_fix(all, "missing/find/home-brewer")
+        assert find.how == "Make one page that helps to choose, with this question as its title and the answer in the first lines: \"Where do I buy good beans?\". Add another question as a heading only when the page really answers it: \"Who sells beans near me?\". Write it for this buyer: home brewer. Say for whom it is not, and treat the other options fairly. Follow the addresses the site has already"
+        assert !the_fix(all, "missing/learn/office-manager").how.contains("Add another question")
+    }
+}
+
+test "a page that names a competitor first is a fix of its own, and never a rank" {
+    provide { Computer } {
+        let (s, page) = (harbor(), "https://blog.example/best")
+        let passed_over = read_as(cites([page.clone()], ["Roast Lane", "Harbor Coffee"]), ["Roast Lane"])
+        let run = a_check(s, [("chatgpt/q1-1", passed_over.clone()), ("chatgpt/q2-1", passed_over.clone())])
+        let own = [mine(HOME)].to_vec()
+        let after = looks([on_page(page, ["Roast Lane", "Harbor Coffee"])], own)
+        let low = the_fix(made_of(run, s, after), "low/$page")
+        assert low.kind == .Low && low.why.starts_with("Harbor Coffee stands after Roast Lane on this page.") && low.how.starts_with("Open the page first and look at its order") && low.questions == ["q1", "q2"]
+        assert !low.why.contains("rank") && !low.why.contains("2nd") && low.ready is .Some(_)
+        // Before them, on a competitor's own page, or in a look that did not keep the order: nothing.
+        for look in [looks([on_page(page, ["Harbor Coffee", "Roast Lane"])], own), looks([on_page(page, ["Roast Lane", "Harbor Coffee"])])] { assert the_fix(made_of(run, s, look), "low/$page").id == "" }
+        // One question is too few, one that recommends them is no loss, and an answer that nobody read says neither.
+        let few = a_check(s, [("chatgpt/q1-1", passed_over.clone())])
+        let picked = a_check(s, [("chatgpt/q1-1", passed_over.clone()), ("chatgpt/q2-1", read_as(passed_over, ["Harbor Coffee"]))])
+        let not_read = a_check(s, [("chatgpt/q1-1", passed_over.clone()), ("chatgpt/q2-1", cites([page.clone()], ["Roast Lane"]))])
+        for other in [few, picked, not_read] { assert the_fix(made_of(other, s, after), "low/$page").id == "" }
+    }
+}
+
+test "an answer from memory read no page, so no page is made or got on for it" {
+    provide { Computer } {
+        let (s, page) = (harbor(), "https://blog.example/best")
+        let memory = Answer { searched: .Some(false), ..cites([page.clone()], ["Roast Lane"]) }
+        let run = a_check(s, [("chatgpt/q1-1", memory.clone()), ("chatgpt/q2-1", memory.clone()), ("chatgpt/q3-1", Answer { searched: .Some(false), ..cites([]) })])
+        let look = looks([on_page(page, ["Roast Lane"])], [mine(HOME)])
+        assert made_of(run, s, look).is_empty()
+        let n = checked(score_of(run, s))
+        n.fixes = []
+        n.last = .Some(Run { look: .Some(look.clone()), ..run.clone() })
+        assert n.why_no_fixes() is .Some(why) && why.starts_with("Every answer came from memory")
+        // One that looked, or does not say, counts, and only its question could move.
+        let mixed = a_check(s, [("chatgpt/q1-1", memory.clone()), ("claude/q2-1", cites([page.clone()], ["Roast Lane"])), ("chatgpt/q2-1", memory.clone())])
+        let all = made_of(mixed, s, look)
+        let on = the_fix(all, "page/$page")
+        assert on.questions == ["q2"] && on.why.starts_with("AI rests 1 of 1 answer on this page, such as for \"Which coffee club") && !all.any({ f => f.questions.contains("q1") })
+        // Another answer that looked and cites something else is one of those it is out of. An answer to a question that names the business is none.
+        let more = a_check(s, [("claude/q1-1", cites([])), ("claude/q2-1", cites([page.clone()], ["Roast Lane"])), ("chatgpt/q3-1", memory.clone())])
+        assert the_fix(made_of(more, s, look), "page/$page").why.starts_with("AI rests 1 of 2 answers on this page")
+        // The same question, answered on the web by another engine that cites something else.
+        let apart = a_check(s, [("chatgpt/q1-1", memory.clone()), ("claude/q1-1", cites([])), ("claude/q2-1", cites([page.clone()], ["Roast Lane"]))])
+        assert the_fix(made_of(apart, s, look), "page/$page").questions == ["q2"] && score_of(apart, s).pages[0].memory_only == ["q1"]
+    }
+}
+
+test "a page of ours that answers only know from memory was read by nobody" {
+    provide { Computer } {
+        let (s, page) = (harbor(), on_site("/pricing"))
+        let memory = Answer { searched: .Some(false), ..read_as(cites([page.clone()], ["Roast Lane"]), ["Roast Lane"]) }
+        let gone = looks([], [mine(HOME), mine(page, "gone", 404, .None)])
+        let all = a_check(s, [("chatgpt/q1-1", memory.clone()), ("chatgpt/q2-1", memory.clone())])
+        for look in [looks([], [mine(HOME), mine(page)]), gone.clone()] { assert made_of(all, s, look).is_empty() }
+        // Two of three say that they did not look. Only the third read it, and only its question could move.
+        let mixed = a_check(s, [("chatgpt/q1-1", memory.clone()), ("chatgpt/q2-1", memory.clone()), ("claude/q3-1", read_as(cites([page.clone()], ["Roast Lane"]), ["Roast Lane"]))])
+        assert the_fix(made_of(mixed, s, looks([], [mine(HOME), mine(page)])), "yours/$page").why.starts_with("AI reads this page for 1 question, such as \"How long do beans stay fresh?\"")
+        let back = the_fix(made_of(mixed, s, gone), "gone/$page")
+        assert back.why == "AI cites this page in 1 of 1 answer, and it answers 404." && back.questions == ["q3"]
+        // A reader that is shut out did not change an answer from memory either.
+        let closed = looks([], [mine(HOME)], [.{ agent: "OAI-SearchBot", of: "ChatGPT", engines: [.ChatGpt], does: .Answers, state: .Closed, say: "robots.txt says no" }])
+        assert made_of(mixed, s, closed).find({ f => f.kind == .Closed }) is .Some(door) && door.questions.is_empty()
+    }
+}
+
+test "an answer that names the business and that nobody has read is no loss, and nobody is said to be picked" {
+    provide { Computer } {
+        let (s, page) = (harbor(), on_site("/pricing"))
+        // The first one may well recommend them. The second does not name them, so it cannot.
+        let run = a_check(s, [("chatgpt/q1-1", cites([page.clone()], ["Harbor Coffee", "Roast Lane"])), ("chatgpt/q2-1", cites([page.clone()], ["Roast Lane"])), ("chatgpt/q3-1", cites([]))])
+        let all = made_of(run, s, looks([], [mine(HOME)]))
+        let yours = the_fix(all, "yours/$page")
+        assert yours.questions == ["q2"] && yours.why.ends_with("and names Roast Lane.") && !all.any({ f => f.questions.contains("q1") || f.why.contains("pick") })
+        assert the_fix(all, "missing/learn/office-manager").why.ends_with("They name none of your competitors.")
+        // Once they are read, it is said whom they pick.
+        let known = a_check(s, [("chatgpt/q1-1", read_as(cites([page.clone()], ["Harbor Coffee", "Roast Lane"]), ["Roast Lane"])), ("chatgpt/q3-1", read_as(cites([]), []))])
+        let then = made_of(known, s, looks([], [mine(HOME)]))
+        assert the_fix(then, "yours/$page").why.ends_with("and picks Roast Lane.") && the_fix(then, "missing/learn/office-manager").why.ends_with("They pick nobody yet, so the place is free.")
+    }
+}

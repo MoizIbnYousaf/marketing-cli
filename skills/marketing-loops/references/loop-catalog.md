@@ -83,7 +83,7 @@ Loops are grouped by function. Naming follows the "The X loop" convention.
 - **Purpose**: Catch wrong claims AI assistants make about the product and fix the pages they're drawn from, before buyers act on them.
 - **Skills used**: `ai-seo`, `positioning-angles`, `direct-response-copy`, `startup-launcher`
 - **Loop body**:
-  1. Ask the questions of the stage `check` again with `mktg aeo ask`: price, plans, limits, what it works with.
+  1. Ask the `check` questions again with `mktg aeo ask`: price, plans, limits, what it works with. Read the last whole check too: wrong facts stand in answers to other questions as well.
   2. Read each answer against `brand/` and save what is wrong with `mktg aeo read --input`, in the answer's own words.
   3. `mktg aeo fixes --json` groups what is wrong by fact and names the page each came from.
   4. Stage the fix at the source, starting with pages you own: state the fact plainly, date it, and remove the old version. For third-party sources, stage a correction request.
@@ -98,7 +98,7 @@ Loops are grouped by function. Naming follows the "The X loop" convention.
 - **Purpose**: Track which vendor coding agents install when users ask for a task in your category, and fix what loses or stalls those runs.
 - **Skills used**: `ai-seo` (how it asks and counts), `seo-content`
 - **Loop body**:
-  1. Run the task panel (20–50 tasks across stacks, phrased without naming vendors) in clean environments on each agent tracked, 3+ runs per task.
+  1. After the person has heard the number of runs and said yes, run 3 to 5 tasks that name no vendor in clean environments on each agent tracked, 3+ runs per task. How: `references/developer-tools.md` of `ai-seo`.
   2. Record per run: vendor chosen, whether it reached a working result, where it stalled, which docs it fetched.
   3. Turn findings into work: a stall is a product or docs fix; a lost stack is a gap in task pages, migration guides, or agent setup for that stack.
 - **Self-check**: Is the shift consistent across runs and agents, or one sample? A model release can move every stack at once; compare against the previous release's baseline.

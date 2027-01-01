@@ -1,0 +1,93 @@
+/// What became of the business's own pages that AI cites, and who stands first on the pages of others. The made web
+/// stands in `readers_tests.blood`.
+namespace core.aeo
+
+fn own_of(look: OwnLook, url: str) -> OwnPage { for p in look.own { if p.url == url { return p.clone() } } ; OwnPage.new(url, "nobody looked", 0, "") }
+fn on_site(path: str) -> str { "https://harbor.example$path" }
+
+test "only 404 and 410 are gone" {
+    provide { Computer } { provide { std.sys.Clock.Test, AnyName, Town.Made, core.sources.Settings.Of([]) } { provide { Line.Town } {
+        page_says(HOME, a_page("Harbor Coffee"))
+        let paths: Vec<str> = []
+        for status in [404u16, 410, 400, 500, 503] {
+            paths.push(on_site("/$status"))
+            page_says(on_site("/$status"), "not today", status)
+        }
+        let s = harbor()
+        let look = looked_at(a_check(s, [("chatgpt/q1-1", cites(paths))]), s)
+        for status in [404u16, 410] { let p = own_of(look, on_site("/$status")); assert p.state == "gone" && p.status == status }
+        for status in [400u16, 500, 503] { let p = own_of(look, on_site("/$status")); assert p.state == "unread" && p.status == status && p.names_you is .None && p.say == "It answers $status" }
+        // A page that sends people to one that is gone is gone too.
+        Town.clear()
+        page_says(HOME, a_page("Harbor Coffee"))
+        sends_to(on_site("/old"), on_site("/older"))
+        assert own_of(looked_at(a_check(s, [("chatgpt/q1-1", cites([on_site("/old")]))]), s), on_site("/old")).state == "gone"
+    } } }
+}
+
+test "a refused, slow or broken own page is unread" {
+    provide { Computer } { provide { std.sys.Clock.Test, AnyName, Town.Made, core.sources.Settings.Of([]) } { provide { Line.Town } {
+        page_says("https://harbor.example/robots.txt", "User-agent: mktg-health\nDisallow: /members\n")
+        page_says(HOME, a_page("Harbor Coffee"))
+        page_says(on_site("/refused"), "no", 403)
+        page_says(on_site("/slow"), "", 0)
+        page_says(on_site("/members"), a_page("Harbor Coffee"))
+        sends_to(on_site("/away"), "https://other.example/")
+        page_says("https://other.example/", a_page("Somebody else"))
+        let s = harbor()
+        let all = [on_site(p) for p in ["/refused", "/slow", "/members", "/away"]]
+        let look = looked_at(a_check(s, [("chatgpt/q1-1", cites(all))]), s)
+        for (path, why) in [("/refused", "turned our own request away (403)"), ("/slow", "did not answer in 20 seconds"), ("/members", "robots.txt does not let our own check in"), ("/away", "sends people to other.example")] {
+            let p = own_of(look, on_site(path))
+            assert p.state == "unread" && p.say.contains(why) && !p.noindex && !p.no_snippet && p.names_you is .None
+        }
+        // What robots.txt closes to us is never asked for.
+        assert !Town.asked().any({ a => a.contains("/members") })
+    } } }
+}
+
+test "a redirect inside the site is open with its new address" {
+    provide { Computer } { provide { std.sys.Clock.Test, AnyName, Town.Made, core.sources.Settings.Of([]) } { provide { Line.Town } {
+        page_says(HOME, a_page("Harbor Coffee"))
+        sends_to(on_site("/prices"), on_site("/pricing"))
+        page_says(on_site("/pricing"), a_page("Harbor Coffee"))
+        page_says(on_site("/quiet"), a_page("Harbor Coffee").replace("<p>", "<p data-nosnippet>a</p><div data-nosnippet>b</div><span data-nosnippet>c</span><p>"), 200, "", [("x-robots-tag", "max-snippet:0")])
+        page_says(on_site("/hidden"), a_page("Nobody").replace("<title>", "<meta name=\"robots\" content=\"noindex\"><title>"))
+        let s = harbor()
+        let look = looked_at(a_check(s, [("chatgpt/q1-1", cites([on_site("/prices"), on_site("/quiet"), on_site("/hidden")]))]), s)
+        let moved = own_of(look, on_site("/prices"))
+        assert moved.state == "open" && moved.moved_to == .Some(on_site("/pricing")) && moved.names_you == .Some(true)
+        let quiet = own_of(look, on_site("/quiet"))
+        assert quiet.no_snippet && !quiet.noindex && quiet.say.contains("(max-snippet:0)") && quiet.say.contains("It marks 2 passages as not to be quoted")
+        let hidden = own_of(look, on_site("/hidden"))
+        assert hidden.noindex && !hidden.no_snippet && hidden.names_you == .Some(false) && hidden.say.contains("It does not name Harbor Coffee")
+        // The home page is always among them, first.
+        assert look.own[0].url == HOME && look.own[0].moved_to is .None && look.own.len() == 4
+    } } }
+}
+
+test "a page that needs a browser does not say who is missing" {
+    provide { Computer } { provide { std.sys.Clock.Test, AnyName, Town.Made, core.sources.Settings.Of([]) } { provide { Line.Town } {
+        page_says(HOME, "<html><head><title>Beans</title></head><body><div id=\"root\"></div><script src=\"/app.js\"></script></body></html>")
+        let long = "<p>${"Beans and more beans. ".repeat(200)} Harbor Coffee roasts them.</p>"
+        page_says(on_site("/long"), "<html><body>$long</body></html>")
+        let s = harbor()
+        let look = looked_at(a_check(s, [("chatgpt/q1-1", cites([on_site("/long")]))]), s)
+        assert look.own[0].state == "open" && look.own[0].names_you is .None && look.own[0].say.contains("too few words to say more")
+        // A name far down in one long paragraph is a name on the page.
+        assert own_of(look, on_site("/long")).names_you == .Some(true)
+        // Without a site there is nothing to look at.
+        s.brand.domain = ""
+        assert looked_at(a_check(s, []), s).own.is_empty()
+    } } }
+}
+
+test "the names on a page of somebody else keep its order, also for one that is only linked" {
+    provide { Computer, std.tasks.Tasks = std.tasks.PoolTasks } { provide { std.sys.Clock.Test, AnyName, Town.Made, core.sources.Settings.Of([]) } { provide { Line.Town } {
+        let filler = "Good beans are fresh beans. ".repeat(40)
+        page_says("https://blog.example/linked", "<html><body><p>$filler</p><p>First <a href=\"https://harbor.example/\">this one</a>, and then Roast Lane.</p></body></html>")
+        page_says("https://blog.example/named", "<html><body><p>$filler</p><p>Roast Lane, and then Harbor Coffee.</p></body></html>")
+        let pages = look_at_pages(["https://blog.example/linked", "https://blog.example/named"], harbor().everyone())
+        assert pages[0].read && pages[0].names == ["Harbor Coffee", "Roast Lane"] && pages[1].names == ["Roast Lane", "Harbor Coffee"]
+    } } }
+}

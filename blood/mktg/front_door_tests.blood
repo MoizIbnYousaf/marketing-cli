@@ -117,6 +117,9 @@ test "all 10 domain and summary commands agree with core.areas.today with zero c
         assert core.shape.texts(nb.v, "help")[0] == want
         assert core.shape.said(core.shape.child(seo.v, "today"), "do") == want
         assert core.shape.said(core.shape.child(aeo.v, "next"), "command") == want
+        // The next step comes from another area. What can be done for nothing stands beside it, and is no second one.
+        assert core.shape.said(core.shape.child(aeo.v, "next"), "do") == "Run the command and do what it says" && core.shape.said(core.shape.child(aeo.v, "next"), "why") != ""
+        assert core.shape.said(core.shape.list(aeo.v, "also")[0], "command").starts_with("mktg aeo look")
         assert core.shape.said(core.shape.list(leads.v, "next")[0], "do") == want
         assert core.shape.said(core.shape.child(td.v, "next"), "command") == want
     }
@@ -213,6 +216,44 @@ test "P0: mktg seo local run enforces spend cap, core.yes, valid coords, and ign
             }
         }
         assert with_yes.exit == 0 && core.shape.said(with_yes.v, "id") == "g1"
+        // What DataForSEO charged is written down, and not the 0.036 that the yes was given for.
+        assert core.shape.number(with_yes.v, "cost") == .Some(0.018)
+        let months = ground.js.compact(core.shape.child(ground.js.or_null(core.disk.text_or_none("$at/home/.mktg/spending.json") ?? ""), "months"))
+        assert months.contains("0.018") && !months.contains("0.036")
+    }
+}
+
+/// Search Console with a key that is not valid any more, and GA4 that answers.
+layer Line.ConsoleShut: core.calls.Line {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        if r.url.contains("analyticsdata.googleapis.com") { .{ status: 200, headers: [], body: std.bytes.of_str("{\"rows\":[]}") } } else { .{ status: 401, headers: [], body: std.bytes.of_str("{\"error\":{\"message\":\"Token expired\"}}") } }
+    }
+}
+
+test "mktg seo opportunities and cannibal say which source failed, and fail only when nothing answered" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("seo-sources")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = tmp.path()
+        std.sys.Fs.make_dir_all("$at/shop")?
+        std.sys.Fs.make_dir_all("$at/home")?
+        let console = [("HOME", "$at/home"), ("PATH", "/usr/bin:/bin"), ("GSC_ACCESS_TOKEN", "made-up"), ("GSC_SITE_URL", "https://harbor.example/")]
+        let both = console.to_vec()
+        both.push(("GA4_ACCESS_TOKEN", "made-up"))
+        both.push(("GA4_PROPERTY_ID", "123456"))
+        // GA4 answers and Search Console does not: a warning, and the program went well.
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from(both)?), core.Stock.None, Line.ConsoleShut, core.calls.Kept, mktg.place.At(.Some(at.clone()), "$at/mktg", "", ""), std.sys.Dns.Cut } {
+            let half = match run(["seo", "opportunities", "--json"], "$at/shop") { .Say(p) => Said { v: ground.js.or_null(p.text), exit: p.exit }, _ => Said { v: .Null, exit: 255 } }
+            let sources = core.shape.list(half.v, "sources")
+            assert half.exit == 0 && sources.len() == 2 && core.shape.said(sources[0], "state") == "failed" && core.shape.said(sources[1], "state") == "ok"
+            assert core.shape.said(sources[0], "say").contains("rejected credentials (HTTP 401)")
+        }
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from(console.to_vec())?), core.Stock.None, Line.ConsoleShut, core.calls.Kept, mktg.place.At(.Some(at.clone()), "$at/mktg", "", ""), std.sys.Dns.Cut } {
+            for step in ["opportunities", "cannibal"] {
+                let none = match run(["seo", step.clone(), "--json"], "$at/shop") { .Say(p) => Said { v: ground.js.or_null(p.text), exit: p.exit }, _ => Said { v: .Null, exit: 255 } }
+                assert none.exit == 5 && none.code() == "AUTH_FAILED"
+            }
+        }
     }
 }
 
@@ -221,7 +262,7 @@ layer Line.SeoLocalStub: core.calls.Line {
         if !r.url.starts_with("https://api.dataforseo.com/") {
             fail .Refused { why: "unexpected host in ${r.url}" }
         }
-        .{ status: 200, headers: [], body: std.bytes.of_str("{\"tasks\":[{\"status_code\":20000,\"result\":[{\"items\":[{\"type\":\"maps_search\",\"rank_group\":1,\"title\":\"Harbor\"}]}]}]}") }
+        .{ status: 200, headers: [], body: std.bytes.of_str("{\"tasks\":[{\"status_code\":20000,\"cost\":0.002,\"result\":[{\"items\":[{\"type\":\"maps_search\",\"rank_group\":1,\"title\":\"Harbor\"}]}]}]}") }
     }
 }
 

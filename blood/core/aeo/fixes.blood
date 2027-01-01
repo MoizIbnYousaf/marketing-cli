@@ -1,13 +1,16 @@
-/// Why the others are picked, and one list of what to do about it. The first one could move the most valuable
-/// questions. It is worked out each time from the last check, so a fix that helped is gone after the next one.
+/// Why the others are picked, and one list of what to do about it. A wrong fact comes first, then a site that is closed to
+/// a reader, and then the fix that could move the most valuable questions. Every place that names what to do first takes
+/// it from this list. It is worked out each time from the last check, so a fix that helped is gone after the next one.
 namespace core.aeo
 
 /// Wrong: a false fact. Closed: a reader of AI cannot open the site. Page: one that names them and not the business.
-/// Yours: its page is read and they are picked. Missing: nothing of its own answers.
+/// Low: one that names them before the business. Yours: a page of its own that loses, or is gone, or may not be quoted.
+/// Missing: nothing of its own answers. Maybe: a reader of AI may be turned away, which is something to look at and not
+/// broken.
 @derive(std.Json, Copy, Eq)
 @std.Json(rename_all: "lowercase")
-pub enum FixKind { Wrong, Closed, Page, Yours, Missing }
-priv fn FixKind.word(k: FixKind) -> str { match k { .Wrong => "wrong", .Closed => "closed", .Page => "page", .Yours => "yours", .Missing => "missing" } }
+pub enum FixKind { Wrong, Closed, Page, Low, Yours, Missing, Maybe }
+priv fn FixKind.word(k: FixKind) -> str { match k { .Wrong => "wrong", .Closed => "closed", .Page => "page", .Low => "low", .Yours => "yours", .Missing => "missing", .Maybe => "maybe" } }
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
@@ -39,14 +42,20 @@ struct Found { fix: Fix, engines: Option<Vec<core.sources.Engine>> = .None }
 /// An answer shows a change two to four weeks after it is out.
 const AFTER: str = "4 weeks after it is out"
 const MOST_EVIDENCE: u64 = 6
+/// The answer's own words, in one reason.
+const MOST_SAID: u64 = 2
 priv fn worth_of(q: QuestionScore) -> u64 { if q.top { 3 } else if q.stage == .Learn { 1 } else { 2 } }
 
+/// Places where others write: the addresses, what kind of place it is, and how somebody gets on.
+const PLACES: [(str, str, str); 3] = [
+    (r"(?:^|\.)(?:reddit|quora|stackoverflow|stackexchange|news\.ycombinator|indiehackers)\.com$", "forum", "Answer there in your own name, say who you are, and help first")
+    (r"(?:^|\.)(?:g2|capterra|getapp|softwareadvice|trustradius|trustpilot|producthunt|alternativeto)\.(?:com|net)$", "review site", "Claim your free place there, fill it in, and ask real customers for a review")
+    (r"(?:^|\.)(?:youtube\.com|youtu\.be|vimeo\.com)$", "video", "Offer the maker something to show, or make your own video for the same question")
+]
+/// What kind of place it is, when its address says so.
+fn kind_of(host: str) -> Option<str> { for (pattern, kind, _) in PLACES { if ground.rx.of(pattern, "").test(host) { return .Some(kind.clone()) } } ; .None }
 priv fn how_to_get_on(host: str) -> str {
-    for (pattern, how) in [
-        (r"(?:^|\.)(?:reddit|quora|stackoverflow|stackexchange|news\.ycombinator|indiehackers)\.com$", "Answer there in your own name, say who you are, and help first")
-        (r"(?:^|\.)(?:g2|capterra|getapp|softwareadvice|trustradius|trustpilot|producthunt|alternativeto)\.(?:com|net)$", "Claim your free place there, fill it in, and ask real customers for a review")
-        (r"(?:^|\.)(?:youtube\.com|youtu\.be|vimeo\.com)$", "Offer the maker something to show, or make your own video for the same question")
-    ] { if ground.rx.of(pattern, "").test(host) { return how.clone() } }
+    for (pattern, _, how) in PLACES { if ground.rx.of(pattern, "").test(host) { return how.clone() } }
     "Write to whoever keeps the page: what it leaves out, why their readers want to know, and a link that proves it"
 }
 
@@ -64,7 +73,7 @@ priv fn push_group<V: std.Clone>(mut m: ground.by_name.ByName<Vec<V>>, move key:
     m.insert(move key, list)
 }
 
-priv fn wrong_facts(score: Score) -> Vec<Found> needs { ground.text.Icu } {
+priv fn wrong_facts(score: Score, s: Setup) -> Vec<Found> needs { ground.text.Icu } {
     let groups: ground.by_name.ByName<Vec<Wrong>> = ground.by_name.ByName.new()
     for w in score.wrong { push_group(mut groups, ground.text.lower(ground.text.trim(w.truth)), w.clone()) }
     let out: Vec<Found> = []
@@ -74,55 +83,143 @@ priv fn wrong_facts(score: Score) -> Vec<Found> needs { ground.text.Icu } {
         for w in same { if w.from is .Some(url) && !from.contains(url) { from.push(url.clone()) } }
         let page = from.get_cloned(0)
         let is_ours = page is .Some(url) && score.pages.any({ p => p.yours && p.url == url })
-        let comes = if page is .Some(_) { " It comes from ${in_a_row([host_of(url) for url in from])}." } else { " No page it cites says where that comes from." }
+        // Nobody asks a competitor to correct a page.
+        let can_ask = page is .Some(url) && !is_ours && !s.competitors.any({ c => c.domain != "" && is_on(url, c.domain) })
+        let comes = if page is .Some(_) { " The mistake comes from ${in_a_row([host_of(url) for url in from])}." } else { " Which page the mistake comes from is not known." }
         let evidence = [w.key.clone() for w in same]
         evidence.append_cloned(from)
         out.push(.{ fix: .{
-            id: "wrong/${slug(first.truth)}", kind: .Wrong, name: ground.text.first_units("Correct what AI says: ${first.truth}", 120), skill: "ai-seo"
-            why: "${core.say.count(same.len(), "answer says", "answers say")} \"${first.says}\". That is wrong: ${first.truth}.$comes"
-            how: if page is .Some(url) { if is_ours { "Correct $url" } else { "Say it plainly on your own site, and ask ${host_of(url)} to correct $url" } } else { "Say it plainly on your own page about this, in one sentence, with the date" }
-            who: if page is .Some(_) && !is_ours { "person" } else { "cmo" }, questions: once([w.question.clone() for w in same]), evidence
+            id: "wrong/${slug(first.truth)}", kind: .Wrong, name: ground.text.first_units("Get AI to say what is true: ${first.truth}", 120), skill: "ai-seo"
+            why: "${core.say.count(same.len(), "answer says", "answers say")} something wrong about this. What is true: ${first.truth}.$comes $MACHINE_WROTE ${in_marks(first.says, 200)}."
+            how: if page is .Some(url) && is_ours { "Correct $url" } else if page is .Some(url) && can_ask { "Say it plainly on your own site, and ask ${host_of(url)} to correct $url" } else { "Say it plainly on your own page about this, in one sentence, with the date" }
+            who: if can_ask { "person" } else { "cmo" }, questions: once([w.question.clone() for w in same]), evidence
         } })
     }
     out
 }
 
+/// Whether robots.txt can keep this reader out of the answers. An older look says it of more of them.
+priv fn heeds_rules(agent: str) -> bool { core.site.readers.all().any({ w => w.agent == agent && !w.trains && !w.for_person }) }
+priv fn Score.asked(score: Score, r: Reader) -> bool { r.does == .Answers && r.engines.any({ e => score.engines.any({ one => one.engine == e }) }) }
+/// The questions that these engines may have looked on the web for. Opening the site changes no other answer.
+priv fn Score.answered_on(score: Score, engines: Vec<core.sources.Engine>) -> Vec<str> { [q.id.clone() for q in score.questions if q.cells.any({ c => c.answers > c.from_memory && engines.contains(c.engine) })] }
+
+/// Only what robots.txt says is sure.
 priv fn closed_doors(look: Look, score: Score, s: Setup) -> Vec<Found> needs { ground.text.Icu } {
-    let (shut, engines, whys): (Vec<Reader>, Vec<core.sources.Engine>, Vec<str>) = ([], [], [])
+    let (shut, whole, engines): (Vec<Reader>, Vec<core.sources.Engine>, Vec<core.sources.Engine>) = ([], [], [])
     for r in look.readers {
-        if r.does != .Answers || !(r.state is .Closed | .Refused) || !r.engines.any({ e => score.engines.any({ one => one.engine == e }) }) { continue }
+        if r.state != .Closed || !score.asked(r) || !heeds_rules(r.agent) { continue }
         shut.push(r.clone())
-        whys.push("${r.shut_out()}.")
-        for e in r.engines { if !engines.contains(e) { engines.push(e) } }
+        for e in r.engines {
+            if !engines.contains(e) { engines.push(e) }
+            if r.paths.is_empty() && !whole.contains(e) { whole.push(e) }
+        }
     }
     if shut.is_empty() { return [] }
-    let in_robots = [r.agent.clone() for r in shut if r.state == .Closed]
-    let refused = [r.agent.clone() for r in shut if r.state == .Refused]
     let how: Vec<str> = []
-    if !in_robots.is_empty() { how.push("Open the site in robots.txt for ${in_a_row(in_robots)}") }
-    if !refused.is_empty() { how.push("Let ${in_a_row(refused)} through in the firewall or the hosting") }
-    let questions: Vec<str> = []
-    for q in score.questions { if q.cells.any({ c => c.answers > 0 && engines.contains(c.engine) }) { questions.push(q.id.clone()) } }
+    for what in once([if r.paths.is_empty() { "the site" } else { in_a_row(r.paths) } for r in shut]) {
+        let who = [r.agent.clone() for r in shut if (if r.paths.is_empty() { "the site" } else { in_a_row(r.paths) }) == what]
+        how.push("Open $what in robots.txt for ${in_a_row(who)}")
+    }
+    // Where only some pages are closed, it can change the answers that rest on them.
+    let questions = score.answered_on(whole)
+    let (home, answered) = ("https://${site_of(s.brand.domain)}/", score.answered_on(engines))
+    for cited in score.pages {
+        let .Some(p) = cited.rests() else { continue }
+        let name = called(p.url, home)
+        if p.yours && shut.any({ r => r.paths.contains(name) }) { for q in p.questions { if answered.contains(q) && !questions.contains(q) { questions.push(q.clone()) } } }
+    }
     [.{ fix: .{
-        id: "closed/readers", kind: .Closed, name: "Let ${in_a_row(once([r.of.clone() for r in shut]))} read ${host_of(s.brand.domain)}", skill: "ai-seo", why: std.text.join(once(whys), " ")
+        id: "closed/readers", kind: .Closed, name: "Let ${in_a_row(once([r.of.clone() for r in shut]))} read ${host_of(s.brand.domain)}", skill: "ai-seo", why: std.text.join(once(["${r.shut_out()}." for r in shut]), " ")
         how: std.text.join(how, ". "), who: "person", questions, evidence: [r.agent.clone() for r in shut]
     }, engines: .Some(engines) }]
+}
+
+/// Every reader of an engine was turned away when we knocked in its name, and the engine cites nothing of theirs.
+priv fn perhaps_turned_away(look: Look, score: Score, s: Setup) -> Vec<Found> needs { ground.text.Icu } {
+    let (out, site): (Vec<Found>, str) = ([], host_of(s.brand.domain))
+    for who in once([r.of.clone() for r in look.readers if score.asked(r)]) {
+        let readers = [r.clone() for r in look.readers if r.of == who && score.asked(r)]
+        if !readers.all({ r => r.was_turned_away() }) { continue }
+        let engines = [e.engine for e in score.engines if readers.any({ r => r.engines.contains(e.engine) })]
+        let questions = score.answered_on(engines)
+        if questions.is_empty() || score.questions.any({ q => q.cells.any({ c => c.cited > 0 && engines.contains(c.engine) }) }) { continue }
+        let agents = in_a_row([r.agent.clone() for r in readers])
+        out.push(.{ fix: .{
+            id: "maybe/${slug(who)}", kind: .Maybe, name: "Check whether $who can open $site", skill: "ai-seo"
+            why: "A request in the name of $agents was refused, and no answer of ${in_a_row([name_of(e) for e in engines])} cites your site. Our address is not theirs, so the real ones may still get in."
+            how: "Look in the firewall or hosting log for $agents. If they were turned away, let them through", who: "person", questions, evidence: [r.agent.clone() for r in readers]
+        }, engines: .Some(engines) })
+    }
+    out
+}
+
+/// Every answer to it says that it did not look on the web. A page changes nothing in such an answer.
+priv fn QuestionScore.is_from_memory(q: QuestionScore) -> bool { q.cells.any({ c => c.answers > 0 }) && q.cells.all({ c => c.from_memory == c.answers }) }
+/// The page with only the answers that may rest on it, and their questions. `.None` when none does.
+priv fn Page.rests(page: Page) -> Option<Page> {
+    if page.answers == page.from_memory { return .None }
+    .Some(Page { answers: page.answers - page.from_memory, questions: [id.clone() for id in page.questions if !page.memory_only.contains(id)], ..page.clone() })
+}
+/// "16 of 55 answers", of those that may rest on a page: to questions that do not name the business, and not from memory.
+priv fn Page.part_of(page: Page, score: Score) -> str {
+    let all: u64 = 0
+    for q in score.questions { if q.not_counted != .Some(.You) { for c in q.cells { all += c.answers - c.from_memory } } }
+    "${page.answers} of ${core.say.count(all, "answer", "answers")}"
+}
+/// By its title, which a stranger wrote, so it stands in marks. Without one, by its address.
+priv fn Page.called(page: Page) -> str { if page.title is .Some(t) { in_marks(t, 80) } else { path_of(page.url) } }
+priv fn such_as(score: Score, page: Page) -> str {
+    for q in score.questions { if q.id == page.questions[0] { return quoted(q) } }
+    "a question"
 }
 
 priv fn pages_without_you(look: Look, score: Score, s: Setup) -> Vec<Found> needs { ground.text.Icu } {
     let (out, us): (Vec<Found>, str) = ([], s.brand.name.clone())
     for p in look.pages {
-        if !p.read || p.names.contains(us) || p.names.is_empty() { continue }
-        for page in score.pages {
-            if page.url != p.url { continue }
+        if !p.read || p.names.contains(us) { continue }
+        let theirs = [n.clone() for n in p.names if s.competitors.any({ c => c.name == n })]
+        if theirs.is_empty() { continue }
+        for cited in score.pages {
+            // Nobody gets on a competitor's own page, also when they were followed after the look.
+            if cited.url != p.url || cited.owner != .Other || cited.competitor is .Some(_) { continue }
+            let .Some(page) = cited.rests() else { continue }
             let host = host_of(p.url)
-            let such = "a question"
-            for q in score.questions { if q.id == page.questions[0] { such = quoted(q) } }
-            let theirs = [n.clone() for n in p.names if s.competitors.any({ c => c.name == n })]
             out.push(.{ fix: .{
-                id: "page/${p.url}", kind: .Page, name: ground.text.first_units("Get on $host: ${page.title.clone() ?? path_of(p.url)}", 120), skill: "off-page-seo"
-                why: "AI rests ${core.say.count(page.answers, "answer", "answers")} on this page, such as for $such. It names ${in_a_row(theirs)} and not $us.${if p.updated is .Some(day) { " It was last changed on $day." } else { "" }}"
+                id: "page/${p.url}", kind: .Page, name: ground.text.first_units("Get on $host: ${page.called()}", 120), skill: "off-page-seo"
+                why: "AI rests ${page.part_of(score)} on this page, such as for ${such_as(score, page)}. It names ${in_a_row(theirs)} and not $us.${if p.updated is .Some(day) { " It was last changed on ${core.days.short(day)}." } else { "" }}"
                 how: how_to_get_on(host), who: "person", questions: page.questions.clone(), evidence: [p.url.clone()]
+            } })
+            break
+        }
+    }
+    out
+}
+
+/// A page that names a competitor first and the business after it. That is the order of the words on the page, which need
+/// not be a ranking, so it is never called a place.
+priv fn pages_with_you_after(look: Look, score: Score, s: Setup) -> Vec<Found> needs { ground.text.Icu } {
+    let (out, us): (Vec<Found>, str) = ([], s.brand.name.clone())
+    // An older look put the names that are only linked at the end, wherever they stood.
+    if s.brand.domain != "" && look.own.is_empty() { return [] }
+    for p in look.pages {
+        let (names, before): (Vec<str>, Option<str>) = (p.names.clone(), .None)
+        if !p.read || !names.contains(us) { continue }
+        for n in names { if n == us { break } ; if before is .None && s.competitors.any({ c => c.name == n }) { before = .Some(n.clone()) } }
+        let .Some(rival) = before else { continue }
+        for cited in score.pages {
+            if cited.url != p.url || cited.owner != .Other || cited.competitor is .Some(_) { continue }
+            let .Some(page) = cited.rests() else { continue }
+            if page.questions.len() < 2 { continue }
+            // Until every one of these answers is read, nobody knows whom they recommend.
+            let of = [q.clone() for q in score.questions if page.questions.contains(q.id)]
+            if !of.all({ q => q.cells.all({ c => c.answers == 0 || c.recommended == .Some(0) }) }) { continue }
+            let host = host_of(p.url)
+            out.push(.{ fix: .{
+                id: "low/${p.url}", kind: .Low, name: ground.text.first_units("Move up on $host: ${page.called()}", 120), skill: "off-page-seo"
+                why: "$us stands after $rival on this page. AI rests ${page.part_of(score)} on it, such as for ${such_as(score, page)}, and no answer to these ${page.questions.len()} questions recommends you."
+                how: "Open the page first and look at its order, which can be by the alphabet or by date. Only if it is a choice, write to whoever keeps it: what changed since, and a link that proves it"
+                who: "person", questions: page.questions.clone(), evidence: [p.url.clone()]
             } })
             break
         }
@@ -142,20 +239,102 @@ priv fn most_named(qs: Vec<QuestionScore>) -> Vec<str> {
     names.sort_by({ a, b => (times.lookup(b) ?? 0).cmp(times.lookup(a) ?? 0) })
     names.slice(0, std.num.min(3, names.len()))
 }
-priv fn is_picked(q: QuestionScore) -> bool { q.cells.any({ c => (c.recommended ?? 0) > 0 }) }
+/// They recommend the business, or they name it and nobody has read them yet, so they may.
+priv fn may_be_picked(q: QuestionScore) -> bool { q.cells.any({ c => if c.recommended is .Some(n) { n > 0 } else { c.named > 0 } }) }
+/// Whom they pick is known only when somebody has read them.
+priv fn are_read(qs: Vec<QuestionScore>) -> bool { qs.all({ q => q.cells.all({ c => c.answers == 0 || c.recommended is .Some(_) }) }) }
 
-priv fn read_and_passed_over(score: Score, s: Setup) -> Vec<Found> {
-    let lost = [q.clone() for q in score.questions if q.not_counted != .Some(.You) && !is_picked(q) && q.cells.any({ c => c.cited > 0 })]
+/// Everybody that is followed was looked for in every counted answer, so a name that is not there is not named.
+priv fn Score.looked_for_all(score: Score) -> bool { score.competitors.all({ c => c.named.of == score.counted }) }
+/// Whom the answers to these questions pick, or name while nobody has read them. "" when that is not known. `many`: how
+/// it is said of more than one.
+priv fn whom(score: Score, qs: Vec<QuestionScore>, many: bool) -> str {
+    let (others, read, s) = (most_named(qs), are_read(qs), if many { "" } else { "s" })
+    if !others.is_empty() { return "${if read { "pick" } else { "name" }}$s ${in_a_row(others)}" }
+    if read { return "pick$s nobody" }
+    if !score.looked_for_all() || qs.any({ q => q.cells.any({ c => c.unsaid.contains(NO_OTHERS) }) }) { "" } else { "name$s none of your competitors" }
+}
+/// Whether all these answers say this about themselves: who is named, or what they cite.
+priv fn QuestionScore.says(q: QuestionScore, what: str) -> bool { q.cells.all({ c => !c.unsaid.contains(what) }) }
+
+/// What the look found on this page of the business. `.None` when nobody looked.
+priv fn Look.own_of(look: Look, url: str) -> Option<OwnPage> {
+    for p in look.own { if p.url == url { return .Some(p.clone()) } }
+    for p in look.own { if core.site.address.same_page(p.url, url) { return .Some(p.clone()) } }
+    .None
+}
+priv fn titled(path: str) -> str { if path == "/" { "the home page" } else { path.clone() } }
+
+/// Pages of the business that answers rest on, and that are gone or may not be quoted. Of one that could not be read
+/// nothing is said.
+priv fn own_pages(look: Look, score: Score) -> Vec<Found> {
     let out: Vec<Found> = []
-    for p in score.pages {
-        let questions: Vec<QuestionScore> = [q.clone() for q in lost if p.yours && p.questions.contains(q.id)]
+    for cited in score.pages {
+        if !cited.yours { continue }
+        let .Some(p) = cited.rests() else { continue }
+        let .Some(own) = look.own_of(p.url) else { continue }
+        let (path, cites) = (titled(path_of(p.url)), "AI cites this page in ${p.part_of(score)}")
+        if own.state == "gone" {
+            out.push(.{ fix: .{
+                id: "gone/${p.url}", kind: .Yours, name: ground.text.first_units("Bring back $path", 120), skill: "seo-audit", why: "$cites, and it answers ${own.status}."
+                how: "Send $path to the closest page that is there, with a permanent redirect, or put the page back", who: "cmo", questions: p.questions.clone(), evidence: [p.url.clone()]
+            } })
+        } else if own.state == "open" && (own.noindex || own.no_snippet) {
+            let found: Vec<str> = []
+            if own.noindex { found.push("noindex") }
+            if own.no_snippet { found.push(if own.say.contains("max-snippet:0") { "max-snippet:0" } else { "nosnippet" }) }
+            out.push(.{ fix: .{
+                id: "quote/${p.url}", kind: .Yours, name: ground.text.first_units("Let search engines quote $path", 120), skill: "seo-audit"
+                why: "$cites, and it carries ${in_a_row(found)}. That tells search engines to show nothing of it, so Google leaves it out of its AI answers."
+                how: "Take ${in_a_row(found)} off the page, if it may be quoted", who: "person", questions: p.questions.clone(), evidence: [p.url.clone()]
+            } })
+        }
+    }
+    out
+}
+
+/// The page of somebody else that the answers to these questions rest on the most, to read beside ours.
+priv fn cited_instead(score: Score, questions: Vec<str>) -> Option<str> {
+    let (best, most): (Option<str>, u64) = (.None, 0)
+    // The pages come in the order of how much rests on them, so of two that are equal the first one stays.
+    for cited in score.pages {
+        let .Some(p) = cited.rests() else { continue }
+        let shared = p.questions.count({ q => questions.contains(q) })
+        if !p.yours && shared > most { best = .Some(p.url.clone()); most = shared }
+    }
+    best
+}
+
+priv fn read_and_passed_over(look: Option<Look>, score: Score, s: Setup) -> Vec<Found> {
+    let lost = [q.clone() for q in score.questions if q.not_counted != .Some(.You) && !may_be_picked(q) && q.says(NO_NAMES) && q.cells.any({ c => c.cited > 0 })]
+    let out: Vec<Found> = []
+    for cited in score.pages {
+        if !cited.yours { continue }
+        // An answer from memory knows the address, and did not read the page.
+        let .Some(p) = cited.rests() else { continue }
+        let questions: Vec<QuestionScore> = [q.clone() for q in lost if p.questions.contains(q.id)]
         if questions.is_empty() { continue }
-        let (others, path) = (most_named(questions), path_of(p.url))
+        let (ids, path) = ([q.id.clone() for q in questions], titled(path_of(p.url)))
+        let own: Option<OwnPage> = if look is .Some(l) { l.own_of(p.url) } else { .None }
+        // One that is gone answers nothing until it is back.
+        if own is .Some(o) && o.state == "gone" { continue }
+        let picks = whom(score, questions, false)
+        let why = "AI reads this page for ${core.say.count(questions.len(), "question", "questions")}, such as ${quoted(questions[0])}${if picks == "" { "" } else { ", and $picks" }}."
+        if own is .Some(o) && o.state == "open" && o.names_you == .Some(false) {
+            out.push(.{ fix: .{
+                id: "unnamed/${p.url}", kind: .Yours, name: ground.text.first_units("Say on $path who you are", 120), skill: "ai-seo", why: "$why The page does not name ${s.brand.name}."
+                how: "Name ${s.brand.name} in the first lines, with what it is and for whom", who: "cmo", questions: ids, evidence: [p.url.clone()]
+            } })
+            continue
+        }
+        let said: Vec<str> = [in_marks(one.says, 200) for one in score.passed if ids.contains(one.question)]
+        if !said.is_empty() { why.push(" Answers say why. $MACHINE_WROTE ${in_a_row(said.slice(0, std.num.min(MOST_SAID, said.len())))}.") }
+        let evidence = [p.url.clone()].to_vec()
+        if cited_instead(score, ids) is .Some(other) { evidence.push(other) }
         out.push(.{ fix: .{
-            id: "yours/${p.url}", kind: .Yours, name: ground.text.first_units("Make ${if path == "/" { "the home page" } else { path }} the answer for ${s.brand.name}", 120), skill: "ai-seo"
-            why: "AI reads this page for ${core.say.count(questions.len(), "question", "questions")}, such as ${quoted(questions[0])}, and ${if others.is_empty() { "picks nobody" } else { "picks ${in_a_row(others)}" }}."
+            id: "yours/${p.url}", kind: .Yours, name: ground.text.first_units("Make $path the answer for ${s.brand.name}", 120), skill: "ai-seo", why
             how: "Answer the question in the first lines: who it is for, what it costs, how it differs from the others, and one thing a reader can check"
-            who: "cmo", questions: [q.id.clone() for q in questions], evidence: [p.url.clone()]
+            who: "cmo", questions: ids, evidence
         } })
     }
     out
@@ -164,20 +343,20 @@ priv fn read_and_passed_over(score: Score, s: Setup) -> Vec<Found> {
 priv fn nothing_of_yours(score: Score) -> Vec<Found> needs { ground.text.Icu } {
     let groups: ground.by_name.ByName<Vec<QuestionScore>> = ground.by_name.ByName.new()
     for q in score.questions {
-        if q.not_counted != .Some(.You) && !is_picked(q) && q.cells.any({ c => c.answers > 0 }) && q.cells.all({ c => c.cited == 0 }) { push_group(mut groups, "${q.stage.name()}/${q.buyer}", q.clone()) }
+        if q.not_counted != .Some(.You) && !may_be_picked(q) && !q.is_from_memory() && q.says(NO_NAMES) && q.says(NO_SOURCES) && q.cells.any({ c => c.answers > 0 }) && q.cells.all({ c => c.cited == 0 }) { push_group(mut groups, "${q.stage.name()}/${q.buyer}", q.clone()) }
     }
     let out: Vec<Found> = []
     for group in groups.keys_view() {
         let questions = groups.lookup(group) ?? []
-        let (first, others, ids) = (questions[0].clone(), most_named(questions), [q.id.clone() for q in questions])
+        let (first, picks, ids) = (questions[0].clone(), whom(score, questions, true), [q.id.clone() for q in questions])
         let what = match first.stage { .Learn => "explains", .Find => "helps to choose", .Compare => "compares", .Check => "tells the facts" }
-        let shown: Vec<str> = []
-        for q in questions { if shown.len() < MOST_EVIDENCE { shown.push(quoted(q)) } }
-        let more = if questions.len() > 1 { ", or to ${core.say.count(questions.len() - 1, "more question", "more questions")} from the ${first.buyer}" } else { "" }
+        let shown = [quoted(questions[i]) for i in 1..std.num.min(MOST_EVIDENCE, questions.len())]
+        let also = if shown.is_empty() { "" } else { ". Add another question as a heading only when the page really answers it: ${std.text.join(shown, ", ")}" }
+        let more = if questions.len() > 1 { ", or to ${core.say.count(questions.len() - 1, "more question", "more questions")} of the same buyer" } else { "" }
         out.push(.{ fix: .{
             id: "missing/${first.stage.name()}/${slug(first.buyer)}", kind: .Missing, name: "Make a page that answers ${shortly(first)}", skill: "seo-content"
-            why: "No page of yours is behind the answers to it$more. ${if others.is_empty() { "They pick nobody yet, so the place is free." } else { "They name ${in_a_row(others)}." }}"
-            how: "Make a page that $what, for the ${first.buyer}. Its headings are the questions, with the answer in the first line under each: ${std.text.join(shown, ", ")}"
+            why: "No page of yours is behind the answers to it$more.${if picks == "" { "" } else if picks == "pick nobody" { " They pick nobody yet, so the place is free." } else { " They $picks." }}"
+            how: "Make one page that $what, with this question as its title and the answer in the first lines: ${quoted(first)}$also. Write it for this buyer: ${first.buyer}. Say for whom it is not, and treat the other options fairly. Follow the addresses the site has already"
             who: "cmo", questions: ids.clone(), evidence: ids
         } })
     }
@@ -205,25 +384,41 @@ priv fn sign_of(f: Found, score: Score, s: Setup) -> str {
         return "Answers that get this wrong go from ${keys.len()} of $all to none, $AFTER"
     }
     let n = f.fix.questions.len()
+    // No answer looked on the web yet, so none of them shows it. The next look does.
+    if n == 0 { return "The next look finds the site open to ${in_a_row(f.fix.evidence)}" }
     let what = "Answers that recommend ${s.brand.name} to ${if n == 1 { "this question" } else { "these $n questions" }}"
     if of == 0 { "$what are there, $AFTER" } else { "$what go from $from of $of to ${clearly_more(from, of)}, $AFTER" }
 }
 
-/// The fixes of the last check, the one worth the most first.
+/// What is wrong where buyers see it waits for nothing else. What only may be so comes after everything that is sure.
+priv fn FixKind.place(k: FixKind) -> u64 { match k { .Wrong => 0, .Closed => 1, .Maybe => 3, _ => 2 } }
+/// It is wrong now, where buyers see it, so it comes before asking, reading and everything else.
+fn FixKind.is_urgent(k: FixKind) -> bool { k.place() < 2 }
+
+/// The fixes of the last check: a wrong fact first, then a site that is closed to a reader, then the one that could move the
+/// most.
 pub fn fixes_of(score: Score, look: Option<Look>, s: Setup, g: core.growth.Growth, today: str) -> Vec<Fix> needs { ground.hash.CommonCrypto, ground.text.Icu } {
     // Of two that are worth the same, the one that takes less work comes first.
     let found: Vec<Found> = []
     if look is .Some(l) { found.append_move(closed_doors(l, score, s)) }
-    found.append_move(wrong_facts(score))
-    if look is .Some(l) { found.append_move(pages_without_you(l, score, s)) }
-    found.append_move(read_and_passed_over(score, s))
+    found.append_move(wrong_facts(score, s))
+    if look is .Some(l) {
+        found.append_move(own_pages(l, score))
+        found.append_move(pages_without_you(l, score, s))
+        found.append_move(pages_with_you_after(l, score, s))
+    }
+    found.append_move(read_and_passed_over(look, score, s))
     found.append_move(nothing_of_yours(score))
+    if look is .Some(l) { found.append_move(perhaps_turned_away(l, score, s)) }
     for one in mut found {
         let worth: u64 = 0
-        for q in score.questions { if one.fix.questions.contains(q.id) { worth += worth_of(q) } }
+        for q in score.questions { if one.fix.questions.contains(q.id) { worth += if one.fix.kind == .Maybe { 1 } else { worth_of(q) } } }
         one.fix.worth = worth
     }
-    found.sort_by({ a, b => if a.fix.worth == b.fix.worth { b.fix.questions.len().cmp(a.fix.questions.len()) } else { b.fix.worth.cmp(a.fix.worth) } })
+    found.sort_by({ a, b =>
+        let (x, y) = (a.fix.kind.place(), b.fix.kind.place())
+        if x != y { x.cmp(y) } else if a.fix.worth == b.fix.worth { b.fix.questions.len().cmp(a.fix.questions.len()) } else { b.fix.worth.cmp(a.fix.worth) }
+    })
     let out: Vec<Fix> = []
     for f in found {
         let fix = f.fix.clone()
@@ -234,7 +429,7 @@ pub fn fixes_of(score: Score, look: Option<Look>, s: Setup, g: core.growth.Growt
         fix.in_plan = core.proposals.state_in(g, id, url)
         fix.ready = .Some(core.proposals.ready_for(g, today, .{
             id, source: "aeo", title: fix.name.clone(), why: fix.why.clone(), url, ours: fix.how.clone()
-            takes: if fix.who == "cmo" { .Read } else if fix.kind == .Closed { .Setting } else { .Send }
+            takes: if fix.who == "cmo" { .Read } else if fix.kind is .Closed | .Maybe | .Yours { .Setting } else { .Send }
             sign: sign_of(f, score, s), stop: "The same questions get the same answers $AFTER"
         }))
         out.push(fix)

@@ -16,6 +16,8 @@ pub struct Table {
     pub rows: Vec<Vec<str>>
     /// Zero-based column indices to right-align with tabular numerals.
     pub numeric_cols: Vec<u64> = []
+    /// Shown without a click. The others are folded on a screen and stand in full on paper.
+    pub open: bool = false
 }
 
 @derive(std.Eq, std.Json, std.Show)
@@ -27,6 +29,8 @@ pub struct Move {
     pub steps: Vec<str> = []
     pub why: str = ""
     pub table: Option<Table> = .None
+    /// How it stands in the plan, such as "agreed, in work".
+    pub state: str = ""
 }
 
 @derive(std.Eq, std.Json, std.Show)
@@ -66,6 +70,7 @@ pub struct LocalRankGrid {
     pub points: Vec<RankGridPoint>
 }
 
+/// Pages that were read, each of them counted once, by its worst fault.
 @derive(std.Copy, std.Eq, std.Json, std.Show)
 pub struct SeverityCounts {
     pub stops: u64 = 0
@@ -73,6 +78,7 @@ pub struct SeverityCounts {
     pub tidy: u64 = 0
     pub fine: u64 = 0
 }
+pub fn SeverityCounts.pages(s: SeverityCounts) -> u64 { s.stops + s.hurts + s.tidy + s.fine }
 
 @derive(std.Eq, std.Json, std.Show)
 pub struct Report {
@@ -89,6 +95,13 @@ pub struct Report {
     pub moves: Vec<Move> = []
     pub data_tables: Vec<Table> = []
     pub methodology: Vec<str> = []
+    /// How it went since the time before, in one line. `worse` puts it right under the verdict.
+    pub since: str = ""
+    pub worse: bool = false
+    /// What stands in the place of the plan when nothing is left to do: what to keep doing, or what to check and when.
+    pub nothing_to_do: str = ""
+    /// What nobody could say, one sentence each.
+    pub not_checked: Vec<str> = []
 }
 
 // --- 7-Band Local SEO Rank Grid Colors (Print-Safe)
@@ -251,7 +264,7 @@ pub fn render_severity_bar_svg(counts: SeverityCounts) -> str {
     let bar_y: f64 = 14.0
     let bar_w: f64 = 528.0
     let bar_h: f64 = 18.0
-    let total = counts.stops + counts.hurts + counts.tidy + counts.fine
+    let total = counts.pages()
 
     let out = ""
     out.push("<svg viewBox=\"0 0 $w $h\" width=\"$w\" height=\"$h\" role=\"img\" aria-label=\"Issue severity breakdown\" style=\"max-width:100%;height:auto;display:block\">")
@@ -288,7 +301,7 @@ pub fn render_severity_bar_svg(counts: SeverityCounts) -> str {
 
 // --- Self-Contained Editorial HTML Report Renderer
 
-const REPORT_CSS: str = r#"@page{size:A4;margin:18mm 16mm 20mm 16mm;@bottom-left{content:"SEO & AEO Report";font-size:9pt;color:#5e6470}@bottom-right{content:"Page " counter(page) " of " counter(pages);font-size:9pt;color:#5e6470}}
+const REPORT_CSS: str = r#"@page{size:A4;margin:18mm 16mm 20mm 16mm;@bottom-right{content:"Page " counter(page) " of " counter(pages);font-size:9pt;color:#5e6470}}
 :root{--paper:#ffffff;--muted:#f8f9fb;--line:#e5e7eb;--line-strong:#cfd3da;--ink:#0c0e12;--ink-2:#3d424d;--ink-3:#5e6470;--good:#15803d;--warn:#b45309;--bad:#b91c1c;color-scheme:light}
 *{box-sizing:border-box}
 body{margin:0;background:var(--paper);color:var(--ink);font:400 14px/1.55 ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;-webkit-font-smoothing:antialiased;overflow-wrap:break-word}
@@ -303,6 +316,7 @@ a{color:inherit;text-decoration-color:var(--line-strong);text-underline-offset:3
 .verdict-lead{font-size:17px;font-weight:600;margin-bottom:6px}
 .verdict-copy{color:var(--ink-2);margin-bottom:16px}
 .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin:14px 0 18px}
+.cards.by3{grid-template-columns:repeat(3,1fr)}
 .card{padding:12px 14px;border:1px solid var(--line);border-radius:8px;background:var(--muted)}
 .card-label{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--ink-3)}
 .card-val{font-size:22px;font-weight:600;font-variant-numeric:tabular-nums;margin-top:2px}
@@ -327,16 +341,24 @@ a{color:inherit;text-decoration-color:var(--line-strong);text-underline-offset:3
 .do li{display:grid;grid-template-columns:24px 1fr;gap:10px;align-items:start}
 .step{width:22px;height:22px;border-radius:999px;background:var(--ink);color:#ffffff;font-size:12px;font-weight:600;display:inline-flex;align-items:center;justify-content:center}
 .why{color:var(--ink-2)}
+.state{font-size:12px;color:var(--ink-3)}
+.since{color:var(--ink-2);margin:0 0 16px}
+.plan-list+.since{margin-top:14px}
+.table-box{overflow-x:auto}
+.table-title{font-weight:600;font-size:14px;margin-top:14px}
+.table-block{margin:18px 0}
 table{width:100%;border-collapse:collapse;margin:10px 0 4px;font-size:13px;font-variant-numeric:tabular-nums}
 th,td{text-align:left;padding:7px 9px;border-bottom:1px solid var(--line);vertical-align:top}
 th{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--ink-3);background:var(--muted);font-weight:600}
 th.num,td.num{text-align:right;font-family:ui-monospace,SFMono-Regular,monospace}
+td.num{white-space:nowrap}
 details.data-fold{margin:10px 0;border:1px solid var(--line);border-radius:8px;padding:10px 14px;background:var(--paper)}
 details.data-fold summary{cursor:pointer;font-weight:600;font-size:14px}
 .method-list{margin:8px 0 0 18px;list-style:disc;color:var(--ink-2)}
 .method-list li{margin:4px 0}
 footer{margin-top:40px;padding-top:14px;border-top:1px solid var(--line);font-size:12px;color:var(--ink-3)}
-@media print{body{background:#fff;-webkit-print-color-adjust:exact;print-color-adjust:exact}main{padding:0}.move,.card,.do,figure,details.data-fold{break-inside:avoid}details.data-fold{border:1px solid #d4d8e0}}"#
+@media screen and (max-width:640px){.cards.by3{grid-template-columns:repeat(2,1fr)}.table-box thead{display:none}.table-box table,.table-box tbody,.table-box tr,.table-box td{display:block}.table-box tr{padding:10px 0;border-bottom:1px solid var(--line)}.table-box td,.table-box td.num{padding:2px 0;border:0;text-align:left;font-family:inherit;white-space:normal;overflow-wrap:anywhere}.table-box td[data-h]{display:grid;grid-template-columns:104px minmax(0,1fr);gap:12px}.table-box td[data-h]::before{content:attr(data-h);font-size:12px;font-weight:400;color:var(--ink-3)}.table-box td:first-child{font-weight:600}}
+@media print{body{background:#fff;-webkit-print-color-adjust:exact;print-color-adjust:exact}main{padding:0}.card,.do,.move,.plan-item,figure,tr{break-inside:avoid}h2,h3,.move-head,.move-sub,.table-title,summary{break-after:avoid}details::details-content{content-visibility:visible;block-size:auto}details.data-fold{border:1px solid #d4d8e0}details.data-fold summary{list-style:none}details.data-fold summary::-webkit-details-marker{display:none}.table-box{overflow:visible}thead{display:table-header-group}td.long{overflow-wrap:anywhere}}"#
 
 /// Renders a complete, zero-external-asset, strict-CSP, print-ready HTML report
 /// structured as Verdict -> Plan (1-3 moves) -> Moves -> Data -> Methodology.
@@ -344,16 +366,20 @@ pub fn render(report: Report) -> str {
     let body = ""
 
     // Header
-    body.push("<header class=\"head\"><h1>${esc(report.title)}</h1><div class=\"meta\"><span>Site: ${esc(report.site)}</span>")
-    if report.period != "" { body.push("<span>Period: ${esc(report.period)}</span>") }
-    body.push("<span>Generated: ${esc(report.generated_at)}</span></div></header>\n")
+    body.push("<header class=\"head\"><h1>${esc(report.title)}</h1><div class=\"meta\">")
+    if report.site != "" { body.push("<span>Site: ${esc(report.site)}</span>") }
+    if report.period != "" { body.push("<span>${esc(report.period)}</span>") }
+    body.push("<span>Made on ${esc(report.generated_at)}</span></div></header>\n")
 
     // 1. Verdict
     body.push("<section id=\"verdict\" class=\"verdict\"><h2>Verdict</h2>")
     body.push("<p class=\"verdict-lead\">${esc(report.verdict_headline)}</p>")
-    body.push("<p class=\"verdict-copy\">${esc(report.verdict_summary)}</p>")
+    if report.verdict_summary != "" { body.push("<p class=\"verdict-copy\">${esc(report.verdict_summary)}</p>") }
+    let since = if report.since != "" { "<p class=\"since\"><strong>Since last time:</strong> ${esc(report.since)}</p>" } else { "" }
+    if report.worse { body.push(since) }
     if !report.metrics.is_empty() {
-        body.push("<div class=\"cards\">")
+        // Six in a row of five would leave one alone.
+        body.push("<div class=\"cards${if report.metrics.len() == 6 { " by3" } else { "" }}\">")
         for m in report.metrics {
             let tone = match m.tone { "good" => " good", "warn" => " warn", "bad" => " bad", _ => "" }
             body.push("<div class=\"card$tone\"><div class=\"card-label\">${esc(m.label)}</div><div class=\"card-val\">${esc(m.value)}</div>")
@@ -363,7 +389,7 @@ pub fn render(report: Report) -> str {
         body.push("</div>")
     }
     if report.severity is .Some(sev) {
-        body.push("<figure class=\"chart-block\">${render_severity_bar_svg(sev)}</figure>")
+        body.push("<figure class=\"chart-block\">${render_severity_bar_svg(sev)}<figcaption class=\"state\">Of ${sev.pages()} ${if sev.pages() == 1 { "page" } else { "pages" }} read. Each page is counted once, by its worst fault.</figcaption></figure>")
     }
     if !report.sparklines.is_empty() {
         body.push("<div class=\"charts\">")
@@ -379,37 +405,40 @@ pub fn render(report: Report) -> str {
 
     // 2. Plan (1-3 prioritized moves)
     let plan_count = std.num.min(report.moves.len(), 3)
-    body.push("<section id=\"plan\" class=\"plan\"><h2>Plan</h2>")
-    if plan_count == 0 {
-        body.push("<p class=\"verdict-copy\">No priority moves recorded for this period.</p>")
-    } else {
-        body.push("<ol class=\"plan-list\">")
-        for i in 0..plan_count {
-            let mv = report.moves[i]
-            let n = i + 1
-            body.push("<li class=\"plan-item\"><span class=\"step\">$n</span><div><div><a href=\"#move-$n\"><strong>${esc(mv.title)}</strong></a> <span class=\"badge\">${esc(mv.priority)}</span></div>")
-            if mv.impact != "" { body.push("<div class=\"plan-impact\">${esc(mv.impact)}</div>") }
-            body.push("</div></li>")
+    let after = if report.worse { "" } else { since }
+    if plan_count > 0 || report.nothing_to_do != "" || after != "" {
+        body.push("<section id=\"plan\" class=\"plan\"><h2>Plan</h2>")
+        if plan_count == 0 && report.nothing_to_do != "" { body.push("<p class=\"verdict-copy\">${esc(report.nothing_to_do)}</p>") }
+        if plan_count > 0 {
+            body.push("<ol class=\"plan-list\">")
+            for i in 0..plan_count {
+                let mv = report.moves[i]
+                let n = i + 1
+                body.push("<li class=\"plan-item\"><span class=\"step\">$n</span><div><div><a href=\"#move-$n\"><strong>${esc(mv.title)}</strong></a> ${badges(mv)}</div>")
+                if mv.impact != "" { body.push("<div class=\"plan-impact\">${esc(mv.impact)}</div>") }
+                body.push("</div></li>")
+            }
+            body.push("</ol>")
         }
-        body.push("</ol>")
+        body.push(after)
+        body.push("</section>\n")
     }
-    body.push("</section>\n")
 
     // 3. Moves (Facts + .do circled checklist + Why + 1 compact table)
-    body.push("<section id=\"moves\" class=\"moves\"><h2>Moves</h2>")
+    if !report.moves.is_empty() { body.push("<section id=\"moves\" class=\"moves\"><h2>Moves</h2>") }
     for i in 0..report.moves.len() {
         let mv = report.moves[i]
         let n = i + 1
         body.push("<article class=\"move\" id=\"move-$n\" data-move-title=\"${esc(mv.title)}\">")
-        body.push("<div class=\"move-head\"><h3>Move $n: ${esc(mv.title)}</h3><span class=\"badge\">${esc(mv.priority)}</span></div>")
+        body.push("<div class=\"move-head\"><h3>Move $n: ${esc(mv.title)}</h3><span>${badges(mv)}</span></div>")
         if mv.impact != "" { body.push("<p class=\"plan-impact\">${esc(mv.impact)}</p>") }
         if !mv.facts.is_empty() {
-            body.push("<div class=\"move-sub\">Facts</div><ul class=\"facts\">")
+            body.push("<div class=\"move-sub\">What was seen</div><ul class=\"facts\">")
             for f in mv.facts { body.push("<li>${esc(f)}</li>") }
             body.push("</ul>")
         }
         if !mv.steps.is_empty() {
-            body.push("<div class=\"do\"><div class=\"do-title\">Action Checklist</div><ol>")
+            body.push("<div class=\"do\"><div class=\"do-title\">Do this</div><ol>")
             for s_idx in 0..mv.steps.len() {
                 body.push("<li><span class=\"step\">${s_idx + 1}</span><span>${esc(mv.steps[s_idx])}</span></li>")
             }
@@ -419,35 +448,31 @@ pub fn render(report: Report) -> str {
             body.push("<div class=\"move-sub\">Why</div><p class=\"why\">${esc(mv.why)}</p>")
         }
         if mv.table is .Some(t) {
-            body.push(render_table(t))
+            body.push(titled_table(t))
         }
         body.push("</article>")
     }
-    body.push("</section>\n")
+    if !report.moves.is_empty() { body.push("</section>\n") }
 
-    // 4. Data (<details> collapsible tables)
-    body.push("<section id=\"data\" class=\"data\"><h2>Data</h2>")
-    if report.data_tables.is_empty() {
-        body.push("<p class=\"verdict-copy\">No supplemental data tables attached.</p>")
-    } else {
-        for t in report.data_tables {
-            body.push("<details class=\"data-fold\"><summary>${esc(t.title)} (${t.rows.len()} rows)</summary>${render_table(t)}</details>")
+    // 4. Data (<details> collapsible tables, and those that are open)
+    let tables = [t.clone() for t in report.data_tables if !t.rows.is_empty()]
+    if !tables.is_empty() {
+        body.push("<section id=\"data\" class=\"data\"><h2>Data</h2>")
+        for t in tables {
+            body.push(if t.open { "<div class=\"table-block\">${titled_table(t)}</div>" } else { "<details class=\"data-fold\"><summary>${esc(t.title)} (${t.rows.len()} ${if t.rows.len() == 1 { "row" } else { "rows" }})</summary>${render_table(t)}</details>" })
         }
+        body.push("</section>\n")
     }
-    body.push("</section>\n")
 
     // 5. Methodology
-    body.push("<section id=\"methodology\" class=\"methodology\"><h2>Methodology</h2>")
-    if report.methodology.is_empty() {
-        body.push("<p class=\"verdict-copy\">Generated locally from verified crawl, search, and AI visibility measurements.</p>")
-    } else {
-        body.push("<ul class=\"method-list\">")
+    if !report.methodology.is_empty() || !report.not_checked.is_empty() {
+        body.push("<section id=\"methodology\" class=\"methodology\"><h2>How this was measured</h2><ul class=\"method-list\">")
         for m in report.methodology { body.push("<li>${esc(m)}</li>") }
-        body.push("</ul>")
+        for m in report.not_checked { body.push("<li><strong>Not checked:</strong> ${esc(m)}</li>") }
+        body.push("</ul></section>\n")
     }
-    body.push("</section>\n")
 
-    body.push("<footer>Self-contained report generated for ${esc(report.site)} on ${esc(report.generated_at)}. Zero external assets or trackers.</footer>")
+    body.push("<footer>Made on this computer on ${esc(report.generated_at)}${if report.site != "" { " for ${esc(report.site)}" } else { "" }}. This page loads nothing and tells nobody that you opened it.</footer>")
 
     let lines: Vec<str> = [
         "<!doctype html>"
@@ -472,8 +497,15 @@ pub fn render(report: Report) -> str {
     std.text.join(lines, "\n")
 }
 
+priv fn badges(mv: Move) -> str { "<span class=\"badge\">${esc(mv.priority)}</span>${if mv.state != "" { " <span class=\"state\">${esc(mv.state)}</span>" } else { "" }}" }
+priv fn titled_table(t: Table) -> str { "${if t.title != "" { "<div class=\"table-title\">${esc(t.title)}</div>" } else { "" }}${render_table(t)}" }
+
+/// An address, which may break anywhere on paper. A name may not.
+priv fn has_long_word(text: str) -> bool { text.split(" ").any({ w => w.len() > 24 }) }
+/// In a box of its own, so that a wide one scrolls and the page does not. On a phone each row stands as a list, so every cell
+/// carries the name of its column.
 priv fn render_table(t: Table) -> str {
-    let out = "<table>"
+    let out = "<div class=\"table-box\"><table>"
     if !t.headers.is_empty() {
         out.push("<thead><tr>")
         for c in 0..t.headers.len() {
@@ -486,12 +518,13 @@ priv fn render_table(t: Table) -> str {
     for row in t.rows {
         out.push("<tr>")
         for c in 0..row.len() {
-            let cls = if t.numeric_cols.contains(c) { " class=\"num\"" } else { "" }
-            out.push("<td$cls>${esc(row[c])}</td>")
+            let cls = if t.numeric_cols.contains(c) { " class=\"num\"" } else if has_long_word(row[c]) { " class=\"long\"" } else { "" }
+            let of = if c < t.headers.len() && t.headers[c] != "" { " data-h=\"${esc(t.headers[c])}\"" } else { "" }
+            out.push("<td$cls$of>${esc(row[c])}</td>")
         }
         out.push("</tr>")
     }
-    out.push("</tbody></table>")
+    out.push("</tbody></table></div>")
     out
 }
 

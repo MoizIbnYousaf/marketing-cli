@@ -47,7 +47,7 @@ Use an external OpenSEO account only when the person already keeps scheduled tra
 | Keyword ideas & batch metrics | `mktg seo ideas "<words>"`, `mktg seo metrics "<w1,w2>"` | `research_keywords` |
 | Striking-distance opportunities | `mktg seo opportunities` (joins GSC + GA4/Plausible/PostHog/Umami) | `get_search_opportunities` |
 | Keyword cannibalization & search alerts | `mktg seo cannibal`, `mktg seo alerts` (2-day hysteresis) | OpenSEO notifications |
-| Rank tracking over time | `mktg seo places` | `create_rank_tracker` for cloud schedules |
+| Rank tracking over time | `mktg seo places`, also whether Google's AI Overview cites you and what people also ask | `create_rank_tracker` for cloud schedules |
 | Backlinks & authority | `mktg seo links` (treg/DataForSEO) + optional Moz v3 (`MOZ_API_TOKEN`) | `get_backlinks_profile` |
 | Competitor discovery & comparison | `mktg seo others --find --seeds "..."`, `mktg seo others` | `find_serp_competitors` |
 | Local Maps geo-grid & SoLV | `mktg seo local status\|grid\|save\|run` | OpenSEO local tools |

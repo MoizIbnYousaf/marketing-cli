@@ -40,14 +40,30 @@ pub fn open_ideas(root: str, followed: [str]) -> Vec<Idea> needs { std.sys.Fs } 
     out
 }
 
-/// The newest first. What is known about the same words is replaced.
+/// What to know about a list of ideas: for which words only a part of the answers came. One line for each.
+pub fn partial_notes(ideas: [Idea]) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in ideas {
+        let .Some(missing) = i.partial else { continue }
+        let line = "For \"${i.from}\" only a part of the answers came. Missing: ${if missing.ends_with(".") { missing.clone() } else { "$missing." }} Look for it again to get the rest, and only what is missing is asked"
+        if !out.contains(line) { out.push(line) }
+    }
+    out
+}
+
+/// The newest first. What is known about the same words is replaced, and a whole answer ends a partial one.
 priv fn add_ideas(root: str, fresh: Vec<Idea>) needs { ground.files.Turns } fails { core.Refusal } {
     if fresh.len() == 0 { return }
     TURN.run(root, false, { =>
         let l = listed(root)?
         let (all, seen): (Vec<Idea>, Set<str>) = ([], Set.new())
         for i in fresh { if seen.insert(i.words.clone()) { all.push(i.clone()) } }
-        for i in l.ours.ideas { if seen.insert(i.words.clone()) { all.push(i.clone()) } }
+        for i in l.ours.ideas {
+            if !seen.insert(i.words.clone()) { continue }
+            let old = i.clone()
+            if fresh.any({ f => f.from == old.from && f.partial is .None }) { old.partial = .None }
+            all.push(old)
+        }
         all.truncate(MOST_KEPT)
         l.ours.ideas = all
         l.save(root)?
@@ -199,6 +215,8 @@ priv fn find_wildcard_ideas(root: str, country: str, wq: WildcardQuery, limit: u
 /// Fetches keyword ideas via auto 50/50 blend (`keyword_suggestions` + `keyword_ideas`), falling back to
 /// `related_keywords` only for sparse seeds (`< SPARSE_SEED_MIN`). Wildcard inputs (`best * for dogs`) anchor on the
 /// longest concrete phrase and push 4 word-boundary `like` filters to DataForSEO before limit truncation.
+/// When one of the two fails, what the other one gave is kept, and each idea of it says what is missing. A failure is not
+/// a thin result, so it buys no fallback.
 pub fn find_ideas(root: str, typed: str) -> Bought<Vec<Idea>> needs { Buying } fails { core.Refusal } {
     let s = read(root)?
     if typed.contains("*") {
@@ -213,13 +231,15 @@ pub fn find_ideas(root: str, typed: str) -> Bought<Vec<Idea>> needs { Buying } f
     let (sugg_rows, idea_rows): (Vec<core.searches.Search>, Vec<core.searches.Search>) = ([], [])
     let meta_at = ""
     let meta_source = ""
-    let first_no: Option<No> = .None
+    let (first_no, failed): (Option<No>, Option<No>) = (.None, .None)
+    let partial: Option<str> = .None
 
     match ask_tool_keywords(core.searches.keyword_suggestions(words, s.country, MOST_IDEAS))? {
         .Got(got) => { sugg_rows = got.value; meta_at = got.at.clone(); meta_source = got.source.id() }
         .No(no) => {
-            if !(no.why is .Nothing) { return .No(no) }
-            first_no = .Some(no)
+            // Without a source, or over the limit, the next question ends the same way.
+            if no.why is .Connect | .Limit { return .No(no) }
+            if no.why is .Nothing { first_no = .Some(no) } else { partial = .Some("keyword suggestions, because ${no.say}"); failed = .Some(no) }
         }
     }
 
@@ -229,15 +249,20 @@ pub fn find_ideas(root: str, typed: str) -> Bought<Vec<Idea>> needs { Buying } f
             if meta_at == "" { meta_at = got.at.clone(); meta_source = got.source.id() }
         }
         .No(no) => {
-            if !(no.why is .Nothing) && sugg_rows.is_empty() { return .No(no) }
-            if first_no is .None { first_no = .Some(no) }
+            if no.why is .Nothing {
+                if first_no is .None { first_no = .Some(no) }
+            } else {
+                if sugg_rows.is_empty() { return .No(failed ?? no) }
+                partial = .Some("keyword ideas, because ${no.say}")
+            }
         }
     }
 
+    if sugg_rows.is_empty() && idea_rows.is_empty() && failed is .Some(no) { return .No(no) }
     let blended = interleave_keywords(sugg_rows, idea_rows, MOST_IDEAS)
 
     // Fallback to `related_keywords` only when the seed is sparse (< SPARSE_SEED_MIN).
-    if blended.len() < SPARSE_SEED_MIN {
+    if partial is .None && blended.len() < SPARSE_SEED_MIN {
         match bought(core.sources.ask(ideas_for(words, s.country), FROM, 30, { v => core.searches.read_ideas(v) })?) {
             .Got(got) => {
                 if meta_at == "" { meta_at = got.at.clone(); meta_source = got.source.id() }
@@ -245,6 +270,7 @@ pub fn find_ideas(root: str, typed: str) -> Bought<Vec<Idea>> needs { Buying } f
             }
             .No(no) => {
                 if blended.is_empty() { return .No(no) }
+                if !(no.why is .Nothing) { partial = .Some("related keywords, because ${no.say}") }
             }
         }
     }
@@ -253,7 +279,7 @@ pub fn find_ideas(root: str, typed: str) -> Bought<Vec<Idea>> needs { Buying } f
         return .No(first_no ?? No { why: .Nothing, say: "No keyword ideas found for \"$words\"", fix: .None })
     }
 
-    let out = [Idea { words: as_search(i.words), volume: i.volume, difficulty: i.difficulty, intent: i.intent.clone(), cpc: i.cpc, from: words.clone(), at: meta_at.clone(), source: meta_source.clone() } for i in blended]
+    let out = [Idea { words: as_search(i.words), volume: i.volume, difficulty: i.difficulty, intent: i.intent.clone(), cpc: i.cpc, from: words.clone(), at: meta_at.clone(), source: meta_source.clone(), partial: partial.clone() } for i in blended]
     add_ideas(root, out)?
     best_first(mut out)
     .Got(out)

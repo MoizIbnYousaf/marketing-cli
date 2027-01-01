@@ -18,9 +18,12 @@ pub struct Price {
     pub questions: u64
     /// Who can be asked now. The second only gets what the first cannot answer.
     pub from: Vec<From>
-    /// The price or what is in the way, in one sentence.
+    /// The price in one sentence. When nobody can be asked: every source that could answer, and what each one misses.
     pub say: str
+    /// The first of `fixes`.
     pub fix: Option<str>
+    /// One way to connect for each of those sources.
+    pub fixes: Vec<str> = []
 }
 @derive(std.Json)
 pub struct Total { pub source: str, pub unit: core.money.Unit, pub most: f64, pub limit: Option<f64>, pub left: Option<f64>, pub say: str }
@@ -38,59 +41,71 @@ pub struct PriceList {
     pub left: u64
     pub prices: Vec<Price>
     pub totals: Vec<Total>
-    /// What somebody has to ask, because no source here can.
+    /// What somebody has to ask, because no source here can. For all engines together only the top questions.
     pub by_hand: Vec<ByHand>
+    /// How many more there are to ask by hand.
+    pub by_hand_left: u64
     pub say: str
 }
 /// The price, and what goes out for it.
 pub struct Plan { pub run: Run, pub todo: Vec<str>, pub list: PriceList }
 pub fn Plan.can_ask(p: Plan) -> bool { p.list.prices.any({ one => !one.from.is_empty() }) }
 
-priv fn question_to(engine: core.sources.Engine, words: str, country: str) -> core.sources.Question { .Ai { engine, words: words.clone(), country: country.clone() } }
+fn question_to(engine: core.sources.Engine, words: str, country: str) -> core.sources.Question { .Ai { engine, words: words.clone(), country: country.clone() } }
 
-/// `only`: this one engine.
-pub fn plan_ask(p: Program, s: Setup, runs: [Run], today: str, only: Option<core.sources.Engine>) -> Plan needs { core.sources.Asks } fails { core.Refusal } {
+/// `only`: this one engine. `top`: each of the questions that say most, once.
+pub fn plan_ask(p: Program, s: Setup, runs: [Run], today: str, only: Option<core.sources.Engine>, top: bool = false) -> Plan needs { core.sources.Asks } fails { core.Refusal } {
     let open = open_run(runs, p.version, today)
     let begins = open is .None
-    let run = open ?? new_run(s, p.version, runs, today)
-    let todo: Vec<str> = []
+    let (run, tops) = (open ?? new_run(s, p.version, runs, today), s.tops())
+    let waiting = [k.clone() for k in keys_in(run.unanswered()) if (only is .None || only == .Some(k.engine)) && (!top || (k.sample == 1 && tops.contains(k.question)))]
     let counts: Map<str, u64> = Map.new()
-    for k in keys_in(run.unanswered()) {
-        if only is .Some(e) && k.engine != e { continue }
-        todo.push(k.text())
-        counts.insert(id_of(k.engine), (counts.lookup(id_of(k.engine)) ?? 0) + 1)
-    }
+    for k in waiting { counts.insert(id_of(k.engine), (counts.lookup(id_of(k.engine)) ?? 0) + 1) }
     let words = ""
     for id in run.questions.keys_view() { if words == "" { words = run.questions.lookup(id) ?? "" } }
-    let prices: Vec<Price> = []
-    for engine in ENGINES {
-        let .Some(n) = counts.lookup(id_of(engine)) else { continue }
-        let offers = core.sources.offers(question_to(engine, words, run.country), ASK_FROM)?
-        let (from, say, stands): (Vec<From>, Vec<str>, Option<core.sources.Offer>) = ([], [], .None)
-        for o in offers {
-            if o.can { let most = (o.most ?? 0.0) * n.to_f64(); from.push(.{ source: o.source.clone(), name: o.name.clone(), most }); say.push("${o.name}, up to ${core.money.amount(most, o.unit)}") }
-        }
-        for o in offers { if o.ready && stands is .None { stands = .Some(o.clone()) } }
-        if stands is .None { stands = offers.get_cloned(0) }
-        let is_free_to_go = !from.is_empty()
-        prices.push(.{
-            engine, name: name_of(engine), questions: n, from
-            say: if is_free_to_go { std.text.join(say, ", or ") } else if stands is .Some(o) { o.say.clone() } else { by_hand(engine) }
-            fix: if !is_free_to_go && stands is .Some(o) { o.fix.clone() } else { .None }
-        })
-    }
+    let (prices, blocked): (Vec<Price>, Vec<str>) = ([], [])
+    for engine in ENGINES { if counts.lookup(id_of(engine)) is .Some(n) { prices.push(price_of(engine, n, words, run.country, mut blocked)?) } }
     let totals = totals_of(prices)?
     let able: Vec<core.sources.Engine> = [one.engine for one in prices if !one.from.is_empty()]
-    let hands: Vec<ByHand> = []
-    for k in keys_in(run.unanswered()) { if k.sample == 1 && !able.contains(k.engine) { hands.push(.{ engine: k.engine, question: k.question.clone(), text: run.questions.lookup(k.question) ?? "", how: by_hand(k.engine) }) } }
-    let blocked: Vec<str> = []
-    if totals.is_empty() {
-        for one in prices { if one.from.is_empty() && one.fix is .Some(_) && !blocked.contains(one.say) { blocked.push(one.say.clone()) } }
+    let (hands, more): (Vec<ByHand>, u64) = ([], 0)
+    for k in waiting {
+        if k.sample > 1 || able.contains(k.engine) { continue }
+        if only is .None && !tops.contains(k.question) { more += 1; continue }
+        hands.push(.{ engine: k.engine, question: k.question.clone(), text: run.questions.lookup(k.question) ?? "", how: by_hand(k.engine) })
     }
-    let say = if !totals.is_empty() { std.text.join([t.say.clone() for t in totals], ". ") } else if !blocked.is_empty() { std.text.join(blocked, ". ") } else { "Nothing here costs anything" }
-    .{ list: .{ check: run.id.clone(), begins, left: todo.len(), prices, totals, by_hand: hands, say }, run, todo }
+    let say = if !totals.is_empty() { std.text.join([t.say.clone() for t in totals], ". ") } else if able.is_empty() && !blocked.is_empty() { std.text.join(blocked, "; ") } else { "Nothing here costs anything" }
+    .{ list: .{ check: run.id.clone(), begins, left: waiting.len(), prices, totals, by_hand: hands, by_hand_left: more, say }, run, todo: [k.text() for k in waiting] }
 }
-priv fn totals_of(prices: [Price]) -> Vec<Total> needs { core.sources.Asks } fails { core.Refusal } {
+/// What `n` questions to one engine cost at most, at whoever can be asked, when each may go out `times` times. `blocked`
+/// gathers what is in the way, each reason once.
+fn price_of(engine: core.sources.Engine, n: u64, words: str, country: str, mut blocked: Vec<str>, times: u64 = 1) -> Price needs { core.sources.Asks } fails { core.Refusal } {
+    let out = Price { engine, name: name_of(engine), questions: n, from: [], say: "", fix: .None }
+    if cannot_ask_from(engine, country) is .Some(why) {
+        if !blocked.contains(why) { blocked.push(why.clone()) }
+        return .{ say: why, ..out }
+    }
+    let offers = core.sources.offers(question_to(engine, words, country), ASK_FROM)?
+    let says: Vec<str> = []
+    for o in offers {
+        if !o.can { continue }
+        let most = (o.most ?? 0.0) * (n * times).to_f64()
+        out.from.push(.{ source: o.source.clone(), name: o.name.clone(), most })
+        says.push("${o.name}, up to ${core.money.amount(most, o.unit)}")
+    }
+    if !says.is_empty() { return .{ say: std.text.join(says, ", or "), ..out } }
+    // One that is connected already has less in its way than one that is not.
+    for is_connected in [true, false] {
+        for o in offers {
+            if o.ready != is_connected { continue }
+            let why = "${o.name}: ${o.say}"
+            says.push(why.clone())
+            if !blocked.contains(why) { blocked.push(why) }
+            if o.fix is .Some(fix) && !out.fixes.contains(fix) { out.fixes.push(fix.clone()) }
+        }
+    }
+    .{ say: if says.is_empty() { by_hand(engine) } else { std.text.join(says, "; ") }, fix: out.fixes.get_cloned(0), ..out }
+}
+fn totals_of(prices: [Price]) -> Vec<Total> needs { core.sources.Asks } fails { core.Refusal } {
     let out: Vec<Total> = []
     for s in ASK_FROM {
         let (first, later): (f64, f64) = (0.0, 0.0)
@@ -104,6 +119,61 @@ priv fn totals_of(prices: [Price]) -> Vec<Total> needs { core.sources.Asks } fai
         let rest = if left is .Some(l) && budget.limit is .Some(limit) { "${core.money.left_of(l, limit, s.unit())}${if first > l { ", so it will stop before the end" } else { "" }}" } else { "No monthly limit is set" }
         out.push(.{ source: s.id(), unit: s.unit(), most: first + later, limit: budget.limit, left, say: "${s.name()}: ${std.text.join(parts, ", and ")}. $rest" })
     }
+    out
+}
+
+// --- What the person said yes to
+
+/// The most for each source, and the check it was for. `most` empty: nobody named a sum.
+pub struct Approved { pub most: Map<str, f64> = Map.new(), pub check: Option<str> = .None }
+/// "treg=1.20,firecrawl=40", as `--most` takes it.
+pub fn approved_from(text: str) -> Map<str, f64> fails { core.Refusal } {
+    let out: Map<str, f64> = Map.new()
+    for part in text.split(",") {
+        let of = ground.text.trim(part).split("=")
+        let sum: Option<f64> = if of.len() == 2 { ground.text.number(ground.text.trim(of[1])) } else { .None }
+        if sum is .Some(n) && core.money.is_amount(n) && ASK_FROM.any({ s => s.id() == ground.text.trim(of[0]) }) { out.insert(ground.text.trim(of[0]), n) } else {
+            fail core.invalid("\"${core.say.one_line(part, 80)}\" is not a sum for a source. Write it as treg=1.20,firecrawl=40", ["mktg aeo ask --dry-run --json"])
+        }
+    }
+    out
+}
+/// What the yes has to carry, so that it buys this and nothing else.
+pub fn PriceList.yes(l: PriceList) -> str {
+    let sums = std.text.join(["${t.source}=${ground.js.float_text(core.money.clean(t.most))}" for t in l.totals], ",")
+    "--check ${l.check}${if sums == "" { "" } else { " --most $sums" }}"
+}
+priv fn not_the_same(say: str, fixes: Vec<str>) -> core.Refusal { core.Refusal { fixes: fixes.clone(), ..core.conflict(say, "") } }
+/// A yes holds for the price it was given for. What costs more by now, or is another check, is not asked. `runs`: the
+/// checks that are there.
+pub fn Plan.within(p: Plan, yes: Approved, runs: [Run], today: str) fails { core.Refusal } {
+    let again: Vec<str> = ["Say the new price to the person. After their yes: mktg aeo ask --confirm ${p.list.yes()} --json", "mktg aeo ask --dry-run --json"]
+    if p.list.begins && !runs.is_empty() {
+        let last = runs[runs.len() - 1]
+        // Without a name it is the last check, while that is fresh: a command that went on with it would pay for a whole new one.
+        let is_fresh = last.version == p.run.version && last.unanswered().is_empty() && core.days.between(last.day(), today) <= OPEN_DAYS
+        let meant = yes.check ?? if is_fresh { last.id.clone() } else { p.list.check.clone() }
+        if runs.any({ r => r.id == meant }) { fail not_the_same("The check of $meant is over, and this would begin a new one. ${p.list.say}. Nobody was asked", again) }
+    }
+    if !p.list.begins && yes.check is .Some(meant) && meant != p.list.check { fail not_the_same("The yes was for the check of $meant, and the one that is open is ${p.list.check}. ${p.list.say}. Nobody was asked", again) }
+    if yes.most.is_empty() { return }
+    for t in p.list.totals {
+        let may = yes.most.lookup(t.source) ?? 0.0
+        if !core.money.fits(t.most, may, t.unit) { fail not_the_same("This costs up to ${core.money.amount(t.most, t.unit)} at ${t.source} now, and the yes was for ${core.money.amount(may, t.unit)}. Nobody was asked", again) }
+    }
+}
+
+/// What is left to do when no source can be paid: the plan the person has already, and the apps.
+pub fn without_a_source(n: Now, only: Option<core.sources.Engine>) -> Vec<str> needs { Reads, core.sources.Settings } fails { core.Refusal } {
+    let .Some(s) = n.program.agreed else { return [] }
+    let has_claude = claude_here()? is .Some(_)
+    if only is .Some(e) {
+        let paste = "mktg aeo paste --engine ${id_of(e)} --json"
+        return if e == .Claude && has_claude { ["mktg aeo ask --own claude --top --dry-run --json", paste] } else { [paste] }
+    }
+    let out: Vec<str> = [step.command.clone() for step in n.free_steps(.{ claude: has_claude }) if step.who == "person"]
+    // Everything that matters most is there. The rest can come the same way.
+    if out.is_empty() { for e in s.engines { if out.is_empty() && e != .Claude { out.push("mktg aeo paste --engine ${id_of(e)} --all --json") } } }
     out
 }
 
@@ -145,13 +215,17 @@ priv fn Going.take(mut g: Going) -> Option<str> {
 }
 priv fn Going.stop(mut g: Going, engine: core.sources.Engine, why: Reason) { if !g.why.contains(id_of(engine)) { g.why.insert(id_of(engine), why.clone()) } }
 
-/// Asks everything a source can answer, a few at a time. Each answer is kept before the next one goes out.
-pub fn ask_all(root: str, plan: Plan, s: Setup) -> Done needs { core.sources.Asks, std.tasks.Tasks, Watched } fails { core.Refusal, core.growth.NotNow } {
-    ground.files.Turn { lock: "$root/$ASK_LOCK", minutes: LOCK_MINUTES, ms: 0 }.run({ => ask_now(root, plan, s)? }) catch {
+/// Only one asks at a time, from here or from another terminal, whoever it asks.
+fn asking_alone<T>(root: str, f: || -> T from { f } fails E) -> T needs { ground.files.Turns } fails { core.Refusal, core.growth.NotNow, E } {
+    ground.files.Turn { lock: "$root/$ASK_LOCK", minutes: LOCK_MINUTES, ms: 0 }.run({ => f()? }) catch {
         std.sys.IoError { kind: .TimedOut, .. } => fail core.growth.NotNow { why: "Another agent is asking already" }
         std.sys.IoError { kind, .. } => fail core.io(ASK_LOCK, "$ASK_LOCK cannot be written (${ground.files.code(kind)}). Nothing was changed")
         _ => ?
     }
+}
+/// Asks everything a source can answer, a few at a time. Each answer is kept before the next one goes out.
+pub fn ask_all(root: str, plan: Plan, s: Setup) -> Done needs { core.sources.Asks, std.tasks.Tasks, Watched } fails { core.Refusal, core.growth.NotNow } {
+    asking_alone(root, { => ask_now(root, plan, s)? })?
 }
 priv fn ask_now(root: str, plan: Plan, s: Setup) -> Done needs { core.sources.Asks, std.tasks.Tasks, Watched } fails { core.Refusal } {
     let from: Map<str, Vec<core.sources.Id>> = Map.new()
@@ -212,6 +286,7 @@ priv fn ask_one(root: str, run: Run, s: Setup, key: Key, from: Vec<core.sources.
         .{
             at: got.at.clone(), way: got.source.id(), state: if is_silent { .None } else { .Answered }, say: if is_silent { .Some("${name_of(engine)} showed no answer") } else { .None }
             searched: got.value.searched, sources: got.value.sources.clone(), text: got.value.text.clone(), fan_out_queries: got.value.fan_out_queries.clone()
+            surface: got.value.surface.clone(), model: got.value.model.clone()
         }
     } else if reached is .Some(t) { .{ at: core.now(), way: t.source.id(), state: .Failed, say: .Some(t.say.clone()), searched: .None, sources: [], text: "", fan_out_queries: [] } } else {
         let t = first ?? asked.tried.get_cloned(0) ?? return

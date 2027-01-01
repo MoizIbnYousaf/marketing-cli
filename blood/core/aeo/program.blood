@@ -18,8 +18,16 @@ priv fn newer(file: str) -> core.Refusal { core.io(file, "$file was written by a
 
 priv fn save(root: str, p: Program) needs { std.sys.Fs } fails { core.Refusal } { core.project.write_json(root, PROGRAM, std.json.encode(p))? }
 
-/// Whole answers stay on this computer. What was counted from them goes into Git with everything else.
+/// What stays on this computer: whole answers, the files that answers are pasted into, and tries. What was counted from
+/// answers goes into Git with everything else.
+const NOT_IN_GIT: [str; 4] = ["runs/*/raw/", "paste/", "tries/", "*.lock"]
+/// A list that is there keeps its lines, and only what is missing is added. An older version left one without the newer ones.
 priv fn keep_out_of_git(root: str) needs { std.sys.Fs } fails { core.Refusal } {
     let file = "$DIR/.gitignore"
-    if !core.disk.exists("$root/$file") { core.project.write_all(root, [(file, "# Whole answers, as the engines gave them.\nruns/*/raw/\n*.lock\n")])? }
+    let there = core.project.read_text(root, file)?
+    let text = there ?? "# Whole answers, as the engines gave them.\n"
+    let has = [ground.text.trim(l) for l in text.lines()]
+    let out = if text == "" || text.ends_with("\n") { text.clone() } else { "$text\n" }
+    for line in NOT_IN_GIT { if !has.contains(line) { out.push("$line\n") } }
+    if there != .Some(out.clone()) { core.project.write_all(root, [(file, out)])? }
 }

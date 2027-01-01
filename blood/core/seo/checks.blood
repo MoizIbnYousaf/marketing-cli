@@ -54,6 +54,7 @@ priv fn Read.faults(r: Read, strict: bool) -> Vec<Finding> {
     if p.no_alt > 0 { out.push(.{ id: "no-alt", address: r.at.clone(), more: .Some("${p.no_alt} of ${p.images}") }) }
     if !p.for_phones { out.push(.{ id: "not-for-phones", address: r.at.clone() }) }
     if !r.is_wanted() { return out }
+    if p.unquoted is .Some(word) { out.push(.{ id: "not-quotable", address: r.at.clone(), more: .Some(word.clone()) }) }
     if strict && p.out_links == 0 { out.push(.{ id: "no-outgoing-links", address: r.at.clone() }) }
     let title = ground.text.units(p.title)
     if title == 0 { out.push(.{ id: "no-title", address: r.at.clone() }) }
@@ -148,13 +149,15 @@ pub fn find_faults_with(walk: core.site.walk.Walk, strict: bool) -> Vec<Finding>
     if home { out.push(.{ id: "home-hidden", address: start.clone() }) }
     let is_own = ground.rx.of(r"^http:\/\/(?:localhost|127\.|\[::1\])", "").test(start)
     if walk.seen.any({ s => s.address == start }) && start.starts_with("http:") && !is_own { out.push(.{ id: "not-https", address: start.clone() }) }
-    if walk.listed is .None && walk.stopped is .None && read.len() > 1 { out.push(.{ id: "no-sitemap", address: start.clone() }) }
+    for u in walk.unread { out.push(.{ id: "unread-file", address: u.address.clone(), more: .Some(u.why.clone()) }) }
+    // robots.txt may name a sitemap, so without it nobody knows either.
+    let is_known = !walk.did_not_read("sitemap") && !walk.did_not_read("robots.txt")
+    if walk.listed is .None && walk.stopped is .None && is_known && read.len() > 1 { out.push(.{ id: "no-sitemap", address: start.clone() }) }
+    // Having none is no fault: nobody says that an engine picks anyone by it.
     if walk.llms_txt is .Some(llms) {
         if llms.malformed {
             let detail = if llms.bytes == 0 { "empty 200 response" } else if llms.content_type != "" { "returned ${llms.content_type} instead of text/plain or markdown" } else { "returned HTML instead of text/plain or markdown" }
             out.push(.{ id: "invalid-llms-txt", address: llms.address.clone(), more: .Some(detail) })
-        } else if !llms.valid && walk.stopped is .None {
-            out.push(.{ id: "no-llms-txt", address: start.clone() })
         }
     }
 
@@ -236,6 +239,7 @@ pub fn find_faults_with(walk: core.site.walk.Walk, strict: bool) -> Vec<Finding>
     }
     let .Some(listed) = walk.listed else { return out }
     if walk.stopped is .None { for r in wanted { if r.clicks is .None { out.push(.{ id: "no-way-in", address: r.at.clone() }) } } }
-    for address in listed { if w.problem_of(address) is .Some(problem) { out.push(.{ id: "wrong-in-sitemap", address: address.clone(), more: .Some(problem) }) } }
+    // With a part of it unread, the list is not what the site says.
+    if !walk.did_not_read("sitemap") { for address in listed { if w.problem_of(address) is .Some(problem) { out.push(.{ id: "wrong-in-sitemap", address: address.clone(), more: .Some(problem) }) } } }
     out
 }

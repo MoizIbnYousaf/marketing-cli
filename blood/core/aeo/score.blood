@@ -1,7 +1,12 @@
 /// What one check says. The same answers always give the same numbers.
+///
+/// First place, the part of all recommendations and the answers that pick nobody follow openaeo (MIT, Copyright (c) 2026
+/// openaeo contributors). See THIRD_PARTY_NOTICES.md.
 namespace core.aeo
 
-/// Named, cited and recommended are three things. `recommended` counts only answers that somebody has read.
+/// Named, cited and recommended are three things. `named` counts only answers in which somebody looked for the name, and
+/// `cited` is of none for a brand without a site, and leaves out an answer of which nobody wrote down what it cites.
+/// `recommended` counts only answers that somebody has read, and says how sure it is once every one is.
 @derive(std.Json)
 pub struct Three { pub named: Count, pub cited: Count, pub recommended: Count }
 @derive(std.Json)
@@ -14,9 +19,31 @@ pub struct Standing {
     pub share: Option<f64>
     /// The average place among the brands an answer names. 1 is first.
     pub place: Option<f64>
+    /// The counted answers that recommend it before anybody else. `.None` until every one of them is read.
+    @std.Json(omit_empty) pub first: Option<Part> = .None
+    /// Of all the recommendations in the counted answers, those of this one. `.None` until every one of them is read.
+    @std.Json(omit_empty) pub picks: Option<Part> = .None
 }
+/// In how many answers the engine looked on the web. `unknown`: those that do not say, which are not among `of`.
+@derive(std.Json, Copy)
+pub struct Searched { pub n: u64, pub of: u64, pub unknown: u64 }
 @derive(std.Json)
-pub struct OnEngine { pub engine: core.sources.Engine, pub named: Count, pub cited: Count, pub recommended: Count }
+pub struct OnEngine {
+    pub engine: core.sources.Engine
+    pub named: Count
+    pub cited: Count
+    pub recommended: Count
+    /// What answered for it, each once. Empty when nobody wrote it down.
+    @std.Json(omit_empty) pub ways: Vec<str> = []
+    @std.Json(omit_empty) pub searched: Option<Searched> = .None
+}
+/// The counted answers in parts, by the kind of question or by the buyer. `key` is the stage or the buyer. A question
+/// that is no longer in the set has neither, and is in no part.
+@derive(std.Json)
+pub struct Split { pub key: str, pub answers: u64, pub named: Count, pub cited: Count, pub recommended: Count }
+/// An answer that names the business and picks somebody else, with its own words for that.
+@derive(std.Json)
+pub struct Passed { pub key: str, pub engine: core.sources.Engine, pub question: str, pub says: str }
 
 /// One question on one engine.
 @derive(std.Json)
@@ -31,6 +58,13 @@ pub struct Cell {
     pub others: Vec<str>
     /// Why there is no answer.
     pub say: Option<str>
+    /// Somebody asked it. Without that, no answer says nothing about the engine.
+    pub asked: bool = true
+    /// Those of them that say they did not look on the web. No page was read for them. One that does not say is not here.
+    @std.Json(rename: "fromMemory")
+    pub from_memory: u64 = 0
+    /// What an older file does not say about one of them. See [[Answer.unsaid]].
+    @std.Json(omit_empty) pub unsaid: Vec<str> = []
 }
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
@@ -40,8 +74,10 @@ pub struct QuestionScore { pub id: str, pub text: str, pub stage: Stage, pub buy
 pub struct Untracked { pub name: str, pub answers: u64, pub questions: u64 }
 @derive(std.Json)
 pub struct Wrong { pub key: str, pub engine: core.sources.Engine, pub question: str, pub says: str, pub truth: str, pub from: Option<str> }
+/// `from_memory`: those of its answers that say they did not look on the web. They know the address, and did not read it.
+/// `memory_only`: the questions that only such answers cite it for.
 @derive(std.Json)
-pub struct Page { pub url: str, pub title: Option<str>, pub answers: u64, pub questions: Vec<str>, pub yours: bool, pub competitor: Option<str>, pub owner: CitationOwner = .Other }
+pub struct Page { pub url: str, pub title: Option<str>, pub answers: u64, pub questions: Vec<str>, pub yours: bool, pub competitor: Option<str>, pub owner: CitationOwner = .Other, @std.Json(rename: "fromMemory") pub from_memory: u64 = 0, @std.Json(omit_empty, rename: "memoryOnly") pub memory_only: Vec<str> = [] }
 /// Questions asked more than once on one engine, and how many of them named the business only some of the time.
 @derive(std.Json, Copy)
 pub struct Repeated { pub of: u64, pub mixed: u64 }
@@ -54,7 +90,7 @@ pub struct Score {
     /// The engine answered with nothing, such as no AI answer above the results.
     @std.Json(rename: "none") pub silent: u64
     pub failed: u64
-    /// Answers to questions that name nobody, which are the only ones counted below.
+    /// The first answer of each engine to each question that names nobody. Only these are counted below.
     pub counted: u64
     pub read: u64
     pub you: Standing
@@ -66,14 +102,60 @@ pub struct Score {
     /// What the answers rest on, the pages behind the most questions first.
     pub pages: Vec<Page>
     pub questions: Vec<QuestionScore>
+    /// Every counted answer is read. Until then nobody is named as the one that is picked.
+    pub all_read: bool = false
+    /// How many of the answers are further ones, to a question that the same engine has answered already.
+    pub repeats: u64 = 0
+    /// The counted answers that recommend nobody. `.None` until every one of them is read.
+    @std.Json(omit_empty) pub nobody: Option<Part> = .None
+    @std.Json(omit_empty) pub by_stage: Vec<Split> = []
+    @std.Json(omit_empty) pub by_buyer: Vec<Split> = []
+    @std.Json(omit_empty) pub passed: Vec<Passed> = []
 }
 
+/// For every counted answer it is known whether it recommends the business. Of the others that may still be open.
+pub fn Score.knows_you(s: Score) -> bool { s.counted > 0 && s.you.recommended.of == s.counted }
+
+/// `name` is the one a brand is followed by. An answer that was read before somebody followed it can have another: see
+/// [[Run.followed]].
 pub fn Answer.recommends(a: Answer, name: str) -> bool { if a.judged is .Some(j) { j.recommended.any({ s => s.name == name }) } else { false } }
 pub fn Answer.names_brand(a: Answer, name: str) -> bool { a.names.any({ s => s.name == name }) }
 pub fn Answer.cites(a: Answer, domain: str) -> bool needs { ground.text.Icu } {
     for s in a.sources { if is_on(s.url, domain) { return true } }
     false
 }
+/// Whether somebody looked for this name in its words. Every check that is read from a file says it: see [[runs_in]].
+pub fn Answer.was_sought(a: Answer, name: str) -> bool { !a.unsaid.contains(NO_NAMES) && (a.looked_for.is_empty() || a.looked_for.contains(name)) }
+
+/// Whether it names the business, which pages it cites, and whom else it picks and what it gets wrong.
+const NO_NAMES: str = "names"
+const NO_SOURCES: str = "sources"
+const NO_OTHERS: str = "others"
+pub fn Answer.says_sources(a: Answer) -> bool { !a.unsaid.contains(NO_SOURCES) }
+/// Somebody has read it, and wrote down everybody it recommends and all that it gets wrong.
+pub fn Answer.is_read(a: Answer) -> bool { a.judged is .Some(_) && !a.unsaid.contains(NO_OTHERS) }
+/// Whether it is known if it recommends this one. 0.10.0 wrote that down only for the business.
+pub fn Answer.is_clear_on(a: Answer, name: str) -> bool { a.judged is .Some(_) && (a.is_read() || a.looked_for.contains(name)) }
+
+/// With the names that the brands are followed by now, each one once and in its order.
+fn Answer.followed(a: Answer, names: FollowedAs) -> Answer needs { ground.text.Icu } {
+    let .Some(j) = a.judged else { return a.clone() }
+    let all = j.recommended.clone()
+    all.sort_by({ x, y => x.at.cmp(y.at) })
+    let once: Vec<Seen> = []
+    for s in all { let name = names.name(s.name); if !once.any({ o => o.name == name }) { once.push(.{ name, at: s.at }) } }
+    let out = a.clone()
+    out.judged = .Some(Judged { recommended: once, ..j.clone() })
+    out
+}
+/// A reader writes a brand as the answer does. Once somebody follows it, also under another spelling, it is that one and
+/// no stranger.
+pub fn Run.followed(r: Run, s: Setup) -> Run needs { ground.text.Icu } {
+    let (names, out) = (followed_as(s.everyone()), r.clone())
+    for key in out.answers.keys() { if out.answers.lookup(key) is .Some(a) { out.answers.insert(key.clone(), a.followed(names)) } }
+    out
+}
+
 /// Every brand of an answer in its order: the followed ones and those a reader found.
 priv fn Answer.everyone(a: Answer) -> Vec<Seen> {
     let out = a.names.clone()
@@ -88,28 +170,75 @@ priv fn Answer.everyone(a: Answer) -> Vec<Seen> {
     out
 }
 
-priv fn three(rows: [Row], b: Brand) -> Three needs { ground.text.Icu } {
-    let (named, cited, read, recommended): (u64, u64, u64, u64) = (0, 0, 0, 0)
+/// `is_sure`: for every counted answer it is known whether it recommends this one.
+priv fn three(rows: [Row], b: Brand, is_sure: bool) -> Three needs { ground.text.Icu } {
+    let (named, sought, cited, sourced, clear, recommended): (u64, u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0, 0)
+    let has_site = b.domain != ""
     for r in rows {
-        if r.answer.names_brand(b.name) { named += 1 }
-        if r.answer.cites(b.domain) { cited += 1 }
-        if r.answer.judged is .Some(_) { read += 1 }
-        if r.answer.recommends(b.name) { recommended += 1 }
+        if r.answer.was_sought(b.name) { sought += 1; if r.answer.names_brand(b.name) { named += 1 } }
+        if has_site && r.answer.says_sources() { sourced += 1; if r.answer.cites(b.domain) { cited += 1 } }
+        if r.answer.is_clear_on(b.name) { clear += 1; if r.answer.recommends(b.name) { recommended += 1 } }
     }
-    .{ named: count_of(named, rows.len()), cited: count_of(cited, rows.len()), recommended: count_of(recommended, read) }
+    .{
+        named: count_of(named, sought), cited: count_of(cited, sourced)
+        recommended: if is_sure { count_of(recommended, clear) } else { .{ n: recommended, of: clear, low: .None, high: .None } }
+    }
 }
-priv fn standing(rows: [Row], b: Brand, times_named: u64) -> Standing needs { ground.text.Icu } {
-    let t = three(rows, b)
-    let (sum, n): (u64, u64) = (0, 0)
+priv fn is_sure_of(rows: [Row], name: str) -> bool { !rows.is_empty() && rows.all({ r => r.answer.is_clear_on(name) }) }
+/// What goes for all brands of a check: how often any followed one is named, and how many recommendations there are.
+struct Together {
+    times_named: u64 = 0
+    picks: u64 = 0
+    all_read: bool
+    /// The names of everybody that is followed.
+    names: Vec<str>
+}
+/// Somebody looked for each of them, so the order of its names is the whole one.
+fn Answer.was_sought_for_all(a: Answer, names: Vec<str>) -> bool { names.all({ n => a.was_sought(n) }) }
+priv fn standing(rows: [Row], b: Brand, all: Together) -> Standing needs { ground.text.Icu } {
+    let t = three(rows, b, is_sure_of(rows, b.name))
+    let (sum, n, first): (u64, u64, u64) = (0, 0, 0)
     for r in rows {
-        let all = r.answer.everyone()
-        for i in 0..all.len() { if all[i].name == b.name { sum += i + 1; n += 1 } }
+        let names: Vec<Seen> = if r.answer.was_sought_for_all(all.names) { r.answer.everyone() } else { [] }
+        for i in 0..names.len() { if names[i].name == b.name { sum += i + 1; n += 1 } }
+        if r.answer.judged is .Some(j) && j.recommended.get_view(0) is .Some(one) && one.name == b.name { first += 1 }
     }
     .{
         name: b.name.clone(), named: t.named, cited: t.cited, recommended: t.recommended
-        share: if times_named == 0 { .None } else { .Some(round_to(t.named.n.to_f64() / times_named.to_f64(), 1000.0)) }
+        // Beside somebody nobody looked for, every other part would look too big.
+        share: if all.times_named == 0 || t.named.of == 0 || !rows.all({ r => r.answer.was_sought_for_all(all.names) }) { .None } else { .Some(round_to(t.named.n.to_f64() / all.times_named.to_f64(), 1000.0)) }
         place: if n == 0 { .None } else { .Some(round_to(sum.to_f64() / n.to_f64(), 10.0)) }
+        first: if all.all_read { .Some(.{ n: first, of: rows.len() }) } else { .None }
+        picks: if all.all_read { .Some(.{ n: t.recommended.n, of: all.picks }) } else { .None }
     }
+}
+
+const MOST_BUYERS: u64 = 12
+priv fn split(key: str, rows: [Row], b: Brand, is_sure: bool) -> Split needs { ground.text.Icu } {
+    let t = three(rows, b, is_sure)
+    .{ key: key.clone(), answers: rows.len(), named: t.named, cited: t.cited, recommended: t.recommended }
+}
+/// In the order a buyer comes to them.
+priv fn by_stage(rows: [Row], s: Setup, is_sure: bool) -> Vec<Split> needs { ground.text.Icu } {
+    let out: Vec<Split> = []
+    for name in STAGES {
+        let some: Vec<Row> = [r.clone() for r in rows if s.question(r.key.question) is .Some(q) && q.stage.name() == name]
+        if !some.is_empty() { out.push(split(name, some, s.brand, is_sure)) }
+    }
+    out
+}
+/// The one with the most answers first.
+priv fn by_buyer(rows: [Row], s: Setup, is_sure: bool) -> Vec<Split> needs { ground.text.Icu } {
+    let of: std.BTreeMap<str, Vec<Row>> = std.BTreeMap.new()
+    for r in rows { if s.question(r.key.question) is .Some(q) { push_tree(mut of, q.buyer.clone(), r.clone()) } }
+    let out: Vec<Split> = [split(name, of.get_cloned(name) ?? [], s.brand, is_sure) for name in of.keys_cloned()]
+    let places = alphabet(of.keys_cloned())
+    out.sort_by({ x, y => more_first(x.answers, y.answers, places, x.key, y.key) })
+    out.slice(0, std.num.min(out.len(), MOST_BUYERS))
+}
+priv fn Setup.question(s: Setup, id: str) -> Option<Question> {
+    for q in s.questions { if q.id == id { return .Some(q.clone()) } }
+    .None
 }
 
 /// Where each name stands in the order of the alphabet.
@@ -134,16 +263,18 @@ priv fn by_count(names: Vec<str>) -> Vec<str> needs { ground.text.Icu } {
 }
 
 priv fn cell(run: Run, engine: core.sources.Engine, rows: [Row], b: Brand, id: str) -> Cell needs { ground.text.Icu } {
-    let is_read = rows.len() > 0 && rows.all({ r => r.answer.judged is .Some(_) })
-    let t = three(rows, b)
-    let others: Vec<str> = []
+    let is_read = rows.len() > 0 && rows.all({ r => r.answer.is_read() })
+    let t = three(rows, b, is_read)
+    let (others, unsaid, from_memory): (Vec<str>, Vec<str>, u64) = ([], [], 0)
     for r in rows {
+        if r.answer.searched == .Some(false) { from_memory += 1 }
+        for what in r.answer.unsaid { if !unsaid.contains(what) { unsaid.push(what.clone()) } }
         let seen = if is_read && r.answer.judged is .Some(j) { j.recommended.clone() } else { r.answer.names.clone() }
         for s in seen { if s.name != b.name { others.push(s.name.clone()) } }
     }
-    let say: Option<str> = .None
-    if rows.len() == 0 { for name in run.answers.keys_view() { if key_of(name) is .Some(k) && k.engine == engine && k.question == id { say = if run.answers.lookup(name) is .Some(a) { a.say.clone() } else { .None }; break } } }
-    .{ engine, answers: rows.len(), named: t.named.n, cited: t.cited.n, recommended: if is_read { .Some(t.recommended.n) } else { .None }, others: by_count(others), say }
+    let (say, asked): (Option<str>, bool) = (.None, rows.len() > 0)
+    if !asked { for name in run.answers.keys_view() { if key_of(name) is .Some(k) && k.engine == engine && k.question == id { asked = true; say = if run.answers.lookup(name) is .Some(a) { a.say.clone() } else { .None }; break } } }
+    .{ engine, answers: rows.len(), named: t.named.n, cited: t.cited.n, recommended: if is_read { .Some(t.recommended.n) } else { .None }, others: by_count(others), say, asked, from_memory, unsaid }
 }
 
 priv fn pages(rows: [Row], s: Setup) -> Vec<Page> needs { ground.text.Icu } {
@@ -158,7 +289,12 @@ priv fn pages(rows: [Row], s: Setup) -> Vec<Page> needs { ground.text.Icu } {
                 out.push(.{ url: p.url.clone(), title: p.title.clone(), answers: 0, questions: [], yours: owner == .Own, competitor: theirs, owner })
             }
             out[i].answers += 1
-            if !out[i].questions.contains(r.key.question) { out[i].questions.push(r.key.question.clone()) }
+            let (id, is_new) = (r.key.question.clone(), !out[i].questions.contains(r.key.question))
+            if is_new { out[i].questions.push(id.clone()) }
+            if r.answer.searched == .Some(false) {
+                out[i].from_memory += 1
+                if is_new { out[i].memory_only.push(id) }
+            } else { out[i].memory_only = [one.clone() for one in out[i].memory_only if one != id] }
         }
     }
     let places = alphabet(["${host_of(p.url)} ${p.url}" for p in out])
@@ -175,31 +311,47 @@ priv fn push_tree<V: std.Clone>(mut m: std.BTreeMap<str, Vec<V>>, move key: str,
     m.insert(move key, list)
 }
 
+/// `.None` when nothing is counted for it. An answer that does not say is unknown, and never a no.
+priv fn searched_in(rows: [Row]) -> Option<Searched> {
+    let out = Searched { n: 0, of: 0, unknown: 0 }
+    for r in rows { if r.answer.searched is .Some(did) { out.of += 1; if did { out.n += 1 } } else { out.unknown += 1 } }
+    if rows.is_empty() { .None } else { .Some(out) }
+}
+
 /// The numbers of a check. They come from the check and who is followed now, and from nothing else.
-pub fn score_of(run: Run, s: Setup) -> Score needs { ground.text.Icu } {
+pub fn score_of(given: Run, s: Setup) -> Score needs { ground.text.Icu } {
+    let run = given.followed(s)
     let (rows, aside) = (run.answered(), asides(s))
     let kinds: std.BTreeMap<str, Option<Aside>> = std.BTreeMap.new()
     for id in run.questions.keys_view() { kinds.insert(id.clone(), aside.of(run.questions.lookup(id) ?? "")) }
-    let counted: Vec<Row> = [r.clone() for r in rows if (kinds.get_cloned(r.key.question) ?? .None) is .None]
-    let times_named: u64 = 0
-    for r in counted { times_named += r.answer.names.len() }
+    let counted: Vec<Row> = [r.clone() for r in run.first_answers() if (kinds.get_cloned(r.key.question) ?? .None) is .None]
+    let all_read = !counted.is_empty() && counted.all({ r => r.answer.is_read() })
+    let (all, nobody): (Together, u64) = (.{ all_read, names: [b.name.clone() for b in s.everyone()] }, 0)
+    for r in counted {
+        all.times_named += r.answer.names.len()
+        if r.answer.judged is .Some(j) { all.picks += j.recommended.len(); if j.recommended.is_empty() { nobody += 1 } }
+    }
 
     let engines: Vec<core.sources.Engine> = []
     for k in keys_in(run.asks) { if !engines.contains(k.engine) { engines.push(k.engine) } }
     let cells: std.BTreeMap<str, Vec<Row>> = std.BTreeMap.new()
     for r in rows { push_tree(mut cells, "${id_of(r.key.engine)}/${r.key.question}", r.clone()) }
-    let repeated = Repeated { of: 0, mixed: 0 }
+    let (repeated, repeats): (Repeated, u64) = (.{ of: 0, mixed: 0 }, 0)
     for name in cells.keys_cloned() {
         let of = cells.get_cloned(name) ?? []
         if of.len() < 2 || !((kinds.get_cloned(of[0].key.question) ?? .None) is .None) { continue }
         repeated.of += 1
+        repeats += of.len() - 1
         let first = of[0].answer.names_brand(s.brand.name)
         if of.any({ r => r.answer.names_brand(s.brand.name) != first }) { repeated.mixed += 1 }
     }
 
     let (untracked, asked): (Vec<Untracked>, std.BTreeMap<str, Vec<str>>) = ([], std.BTreeMap.new())
     let followed = [b.name.clone() for b in s.everyone()]
-    for r in counted { if r.answer.judged is .Some(j) { for seen in j.recommended { if !followed.contains(seen.name) { push_tree(mut asked, seen.name.clone(), r.key.question.clone()) } } } }
+    for r in rows {
+        if !((kinds.get_cloned(r.key.question) ?? .None) is .None) { continue }
+        if r.answer.judged is .Some(j) { for seen in j.recommended { if !followed.contains(seen.name) { push_tree(mut asked, seen.name.clone(), r.key.question.clone()) } } }
+    }
     for name in asked.keys_cloned() {
         let of = asked.get_cloned(name) ?? []
         let once: Vec<str> = []
@@ -209,21 +361,26 @@ pub fn score_of(run: Run, s: Setup) -> Score needs { ground.text.Icu } {
     let places = alphabet([u.name.clone() for u in untracked])
     untracked.sort_by({ a, b => more_first(a.answers, b.answers, places, a.name, b.name) })
 
-    let competitors = [standing(counted, c, times_named) for c in s.competitors]
+    // Who is recommended most says nothing while answers are unread: the order would be that of the reading.
+    let competitors = [standing(counted, c, all) for c in s.competitors]
     let order = alphabet([c.name.clone() for c in competitors])
-    competitors.sort_by({ a, b => if a.recommended.n == b.recommended.n { more_first(a.named.n, b.named.n, order, a.name, b.name) } else { b.recommended.n.cmp(a.recommended.n) } })
+    competitors.sort_by({ a, b => if !all_read || a.recommended.n == b.recommended.n { more_first(a.named.n, b.named.n, order, a.name, b.name) } else { b.recommended.n.cmp(a.recommended.n) } })
 
-    let on_engines: Vec<OnEngine> = []
+    let (on_engines, is_sure): (Vec<OnEngine>, bool) = ([], is_sure_of(counted, s.brand.name))
     for engine in engines {
         let on_it: Vec<Row> = [r.clone() for r in counted if r.key.engine == engine]
-        let t = three(on_it, s.brand)
-        on_engines.push(.{ engine, named: t.named, cited: t.cited, recommended: t.recommended })
+        let t = three(on_it, s.brand, is_sure)
+        let ways: Vec<str> = []
+        for r in rows { if r.key.engine == engine && r.answer.by() is .Some(way) && !ways.contains(way) { ways.push(way) } }
+        on_engines.push(.{ engine, named: t.named, cited: t.cited, recommended: t.recommended, ways, searched: searched_in(on_it) })
     }
-    let wrong: Vec<Wrong> = []
+    let (wrong, passed): (Vec<Wrong>, Vec<Passed>) = ([], [])
     let read: u64 = 0
     for r in rows {
         let .Some(j) = r.answer.judged else { continue }
-        read += 1
+        if r.answer.is_read() { read += 1 }
+        // Words against a brand that the answer does recommend, now that it is known by another name too, are no reason.
+        if j.passed_over is .Some(says) && !r.answer.recommends(s.brand.name) { passed.push(.{ key: r.key.text(), engine: r.key.engine, question: r.key.question.clone(), says: says.clone() }) }
         for w in j.wrong { wrong.push(.{ key: r.key.text(), engine: r.key.engine, question: r.key.question.clone(), says: w.says.clone(), truth: w.truth.clone(), from: w.from.clone() }) }
     }
     let (silent, failed): (u64, u64) = (0, 0)
@@ -231,8 +388,7 @@ pub fn score_of(run: Run, s: Setup) -> Score needs { ground.text.Icu } {
 
     let questions: Vec<QuestionScore> = []
     for id in run.questions.keys_view() {
-        let q: Option<Question> = .None
-        for one in s.questions { if one.id == id { q = .Some(one.clone()) } }
+        let q = s.question(id)
         let of: Vec<Cell> = [cell(run, engine, cells.get_cloned("${id_of(engine)}/$id") ?? [], s.brand, id) for engine in engines]
         let (stage, buyer, top): (Stage, str, bool) = if q is .Some(one) { (one.stage, one.buyer.clone(), one.top) } else { (.Learn, "a buyer", false) }
         questions.push(.{ id: id.clone(), text: run.questions.lookup(id) ?? "", stage, buyer, top, not_counted: kinds.get_cloned(id) ?? .None, cells: of })
@@ -240,7 +396,9 @@ pub fn score_of(run: Run, s: Setup) -> Score needs { ground.text.Icu } {
     let not_about_us: Vec<Row> = [r.clone() for r in rows if (kinds.get_cloned(r.key.question) ?? .None) != .Some(.You)]
     .{
         id: run.id.clone(), asked: run.asks.len(), answered: rows.len(), silent, failed, counted: counted.len(), read
-        you: standing(counted, s.brand, times_named), competitors, engines: on_engines, untracked, wrong, repeated
-        pages: pages(not_about_us, s), questions
+        you: standing(counted, s.brand, all), competitors, engines: on_engines, untracked, wrong, repeated
+        pages: pages(not_about_us, s), questions, all_read, repeats
+        nobody: if all_read { .Some(.{ n: nobody, of: counted.len() }) } else { .None }
+        by_stage: by_stage(counted, s, is_sure), by_buyer: by_buyer(counted, s, is_sure), passed
     }
 }

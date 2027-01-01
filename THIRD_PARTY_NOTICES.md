@@ -172,9 +172,12 @@ person's own computer:
 | `blood/core/site/visit.blood` | Reading a page, with each redirect checked, in Blood |
 | `blood/core/site/page.blood` | What is read from a page (including separate HTML vs header canonicals, outgoing/nofollow links, Open Graph tags, and `hreflang`), in Blood |
 | `blood/core/seo/checks.blood`, `faults.blood` | Which faults are looked for (including `canonical-conflict`, `canonicalized-page`, `no-outgoing-links`, `broken-page`, `rate-limited-page`, and `redirect-loop`), and which keeps quiet when another says the same, in Blood |
+| `blood/core/seo/report.blood`, `report_html.blood`, `look.blood` | How its reports are laid out: the first change comes first, at most three steps, each page counted once by its worst fault, closed tables open on paper, the day beside each number, and a list of what nobody established, in Blood |
 | `blood/core/seo/indexnow.blood` | IndexNow key verification statuses, endpoint list, and fallback order (`IndexNowService.ts`), in Blood |
 | `blood/core/sources/searches.blood` | The questions to DataForSEO (including `cpc`, `keyword_overview/live`, and `serp_competitors/live`), and how its answers are read, in Blood |
 | `blood/core/sources/ai_answers.blood` | The answers of AI engines and their sources, in Blood |
+| `blood/core/aeo/engines.blood` | The countries Claude can search the web from (`prompt-search-countries.ts`), in Blood |
+| `blood/core/aeo/trend.blood` | When two checks can be compared at all, and how much has to be there for it (`aiVisibilityTrend.ts`), in Blood |
 
 ```text
 MIT License
@@ -212,7 +215,14 @@ with this copyright line. None of its Python ships. These files follow it:
 | File | What it follows |
 |---|---|
 | `blood/core/aeo/text.blood`, `score.blood` | `score_answers.py`: names matched by whole words with links blanked first, place by first mention, and brands nobody follows |
+| `blood/core/aeo/score.blood` | Also: who is recommended first, who each answer picks, and answers that pick nobody |
 | `blood/core/aeo/fixes.blood` | The reasons for a loss, and fixes in the order of how many questions they move |
+| `blood/core/aeo/own.blood`, `paste.blood` | Asking Claude Code from an empty folder, and one file of questions to ask in an app by hand |
+| `blood/core/aeo/readers.blood`, `look.blood` | Which readers of AI fetch for answers and which collect to learn, and what became of the pages that answers cite |
+| `blood/core/aeo/report.blood` | `audit-report-founders-can-act-on.md`: the order of the report, what to do before the numbers, and what was not checked at the end |
+| `skills/ai-seo/references/evidence.md` | `jam-data.md`, `site-readiness.md` and `engines-and-collection.md`: the figures of Jam's audits, each named as Jam's |
+| `skills/ai-seo/references/developer-tools.md` | `devtools.md`: the tests with coding agents |
+| `skills/ai-seo/references/visits.md` | `measure.md`: what counts as a visit from AI, and where to see it |
 | `skills/ai-seo/` | How to write the questions, ask Claude from an empty folder, and correct a wrong fact |
 
 ## AI Marketing Skills by Single Grain

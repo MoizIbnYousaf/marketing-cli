@@ -1,0 +1,51 @@
+/// `mktg aeo sources` and `mktg aeo answers --gaps`: which sites the answers rest on, and where a competitor stands and the
+/// business does not. The rules are [[core.aeo.sources_of]] and [[core.aeo.gaps_of]].
+namespace mktg.aeo
+
+const MOST_SITES: u64 = 20
+const NO_ANSWERS: str = "There are no answers yet"
+
+/// `of`: the counted answers that every number here is out of.
+@derive(std.Json)
+struct Sources { check: Option<str>, of: u64, sources: Vec<core.aeo.SourceRow>, gaps: Vec<core.aeo.GapRow>, say: str, why: Option<str> }
+
+pub fn sources(c: mktg.call.Call, now: core.aeo.Now) -> mktg.output.Done needs { ground.text.Icu } fails { core.Refusal } {
+    let most = MOST_SITES
+    if c.text("--limit") is .Some(typed) {
+        most = ground.text.count(typed) ?? 0
+        if most == 0 { fail core.invalid("--limit takes a number from 1, and this is \"${core.say.one_line(typed, 40)}\"", ["mktg aeo sources --limit $MOST_SITES --json"]) }
+    }
+    let (.Some(run), .Some(s)) = (now.last.clone(), now.program.agreed.clone()) else {
+        return .{ json: json(Sources { check: .None, of: 0, sources: [], gaps: [], say: "$NO_ANSWERS.", why: .Some(NO_ANSWERS) }), display: .Some("\n  $NO_ANSWERS.\n"), help: [now.next().command] }
+    }
+    let (of, all, gaps) = (core.aeo.counted_answers(run, s), core.aeo.sources_of(run, s), core.aeo.gaps_of(run, s))
+    let why: Option<str> = if of == 0 { .Some("No answer counts yet: each question that was answered names you or a competitor") } else if all.is_empty() { .Some("The answers name no pages") } else { .None }
+    let say = "${core.aeo.says_sources(all, of, s)} ${core.aeo.says_gaps(gaps, core.aeo.is_searched_for_all(run, s))}"
+    let lines: Vec<str> = ["", "  $say", ""]
+    for i in 0..std.num.min(most, all.len()) { let r = all[i]; lines.push("  ${r.answers.n} of ${r.answers.of}  ${r.domain}, ${r.kind.clone() ?? "kind not known"}") }
+    if all.len() > most { lines.push("  And ${all.len() - most} more. mktg aeo sources --limit ${all.len()}") }
+    .{
+        json: json(Sources { check: .Some(run.id.clone()), of, sources: all.slice(0, std.num.min(most, all.len())), gaps: gaps.slice(0, std.num.min(most, gaps.len())), say, why })
+        display: .Some("${std.text.join(lines, "\n")}\n"), help: ["mktg aeo answers --gaps --json", "mktg aeo look --json"]
+    }
+}
+
+@derive(std.Json)
+struct Gaps { check: Option<str>, gaps: Vec<core.aeo.GapRow>, say: str, why: Option<str> }
+
+/// All of them, or those of one question.
+pub fn gaps(c: mktg.call.Call, now: core.aeo.Now) -> mktg.output.Done needs { ground.text.Icu } fails { core.Refusal } {
+    let (.Some(run), .Some(s)) = (now.last.clone(), now.program.agreed.clone()) else {
+        return .{ json: json(Gaps { check: .None, gaps: [], say: "$NO_ANSWERS.", why: .Some(NO_ANSWERS) }), display: .Some("\n  $NO_ANSWERS.\n"), help: [now.next().command] }
+    }
+    let all = core.aeo.gaps_of(run, s)
+    if c.words.get_cloned(1) is .Some(id) {
+        if run.questions.lookup(id) is .None { fail core.invalid("There is no question ${core.say.one_line(id, 40)} in this check", ["mktg aeo answers --gaps --json"]) }
+        all = [g.clone() for g in all if g.question == id]
+    }
+    let why: Option<str> = if s.competitors.is_empty() { .Some("No competitor is followed, so nothing can be found here") } else { .None }
+    let say = if why is .Some(w) { "$w." } else { core.aeo.says_gaps(all, core.aeo.is_searched_for_all(run, s)) }
+    let lines: Vec<str> = ["", "  $say", ""]
+    for g in all { lines.push("  ${g.question}  ${core.aeo.name_of(g.engine)}: ${std.text.join(if g.named.is_empty() { g.cited.clone() } else { g.named.clone() }, ", ")}  ${core.say.one_line(g.text, 80)}") }
+    .{ json: json(Gaps { check: .Some(run.id.clone()), gaps: all, say, why }), display: .Some("${std.text.join(lines, "\n")}\n"), help: ["mktg aeo fixes --json"] }
+}

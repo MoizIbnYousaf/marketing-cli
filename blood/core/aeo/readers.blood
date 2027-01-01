@@ -1,74 +1,179 @@
 /// Can the readers that AI sends open the site? robots.txt first, and then the page itself, asked for in the name of
-/// each reader.
+/// each reader. Who they are stands in [[core.site.readers]].
+///
+/// The check in the name of each reader, with its limits, follows openaeo (MIT, Copyright (c) 2026 openaeo contributors),
+/// skills/openaeo/references/site-checks.md. Written anew in Blood. See THIRD_PARTY_NOTICES.md.
 namespace core.aeo
 
-struct Bot {
-    agent: str
-    of: str
-    engines: Vec<core.sources.Engine> = []
-    does: Does = .Answers
-    /// Where it says who it is. `.None`: only a word in robots.txt, never a visitor.
-    page: Option<str>
-    /// Firewalls let the real one in by its address, so a refusal of ours says nothing.
-    by_address: bool = false
-}
-priv fn bots() -> Vec<Bot> {
-    let openai: Option<str> = .Some("https://openai.com/bot")
-    let claude: Option<str> = .Some("https://support.anthropic.com")
-    let perplexity: Option<str> = .Some("https://perplexity.ai/perplexitybot")
-    let meta: Option<str> = .Some("https://developers.facebook.com/docs/sharing/webmasters/web-crawlers")
-    [
-        .{ agent: "OAI-SearchBot", of: "ChatGPT", engines: [.ChatGpt], page: openai.clone() }
-        .{ agent: "ChatGPT-User", of: "ChatGPT", engines: [.ChatGpt], page: openai.clone() }
-        .{ agent: "Claude-SearchBot", of: "Claude", engines: [.Claude], page: claude.clone() }
-        .{ agent: "Claude-User", of: "Claude", engines: [.Claude], page: claude.clone() }
-        .{ agent: "PerplexityBot", of: "Perplexity", engines: [.Perplexity], page: perplexity.clone() }
-        .{ agent: "Perplexity-User", of: "Perplexity", engines: [.Perplexity], page: perplexity }
-        .{ agent: "Googlebot", of: "Google and its AI answers", engines: [.Gemini, .AiOverview, .AiMode], page: .Some("http://www.google.com/bot.html"), by_address: true }
-        .{ agent: "Google-Extended", of: "Gemini", engines: [.Gemini], page: .None }
-        .{ agent: "Bingbot", of: "Copilot and Bing", engines: [.Copilot], page: .Some("http://www.bing.com/bingbot.htm"), by_address: true }
-        .{ agent: "meta-webindexer", of: "Meta AI", page: meta.clone() }
-        .{ agent: "meta-externalfetcher", of: "Meta AI", page: meta.clone() }
-        .{ agent: "GPTBot", of: "OpenAI", does: .Training, page: openai }
-        .{ agent: "ClaudeBot", of: "Anthropic", does: .Training, page: claude }
-        .{ agent: "meta-externalagent", of: "Meta", does: .Training, page: meta }
-    ]
-}
+/// How many robots.txt are read in one look: the site, its docs and its blog, most often.
+const MOST_ROBOTS: u64 = 3
+/// With fewer words of our own, half of them says nothing.
+const ENOUGH_WORDS: u64 = 200
+/// Nobody can tell from here whether the real reader gets in, so this stands in front of every such answer. The fixes know
+/// it by these words.
+const TURNED_AWAY: str = "A request in its name was refused"
 
-/// The same page, after the site sent us on once or twice. `header`: in whose name, when it is not our own.
-priv fn open_page(mut v: core.site.visit.Visitor, address: str, header: Option<str>) -> core.site.visit.Visit needs { core.site.visit.Web } {
-    let got = if header is .Some(h) { v.visit_as(address, h) } else { v.visit(address) }
-    for _ in 0..2 { if got.moved_to is .Some(to) { got = if header is .Some(h) { v.visit_as(to, h) } else { v.visit(to) } } }
-    got
-}
+/// The robots.txt of one host, or of two when one sends us to the other. Without rules and not `missing` nobody can tell
+/// what it says, and Google then stays away.
+struct Rules { hosts: Vec<str>, robots: Option<core.site.rules.Robots>, missing: bool, file: core.site.visit.Visit }
+
+/// One page of the business, as our own request got it. `got`: `.None` when it was not asked for, and `why` says it.
+struct Opened { url: str, name: str, got: Option<core.site.visit.Visit>, rules: Vec<Rules>, why: str = "" }
+
+/// Opens the pages of the business one after the other, and reads each robots.txt once.
+struct OwnSite { home: str, v: core.site.visit.Visitor, rules: Vec<Rules> = [] }
+
 priv fn came(got: core.site.visit.Visit) -> bool { got.status >= 200 && got.status < 300 }
 priv fn is_fine(got: core.site.visit.Visit) -> bool { !got.refused && came(got) }
 priv fn what_came(got: core.site.visit.Visit) -> str { got.say.clone() ?? if came(got) { "It got a page that checks for a browser" } else { "It got an error, ${got.status}" } }
+priv fn place_in(address: str) -> str { if core.site.address.read(address) is .Some(u) { core.site.address.place(u) } else { "" } }
 
-/// `own`: the address is the person's own on their computer or network, and they said so.
-pub fn look_at_readers(site: str, own: Option<str>) -> Vec<Reader> needs { core.site.visit.Web } {
-    let v = core.site.visit.visitor(own)
-    let file = open_page(mut v, core.site.address.whole_from("/robots.txt", site) ?? site.clone(), .None)
-    // No file means everybody may read. An error means nobody can tell, and Google then stays away.
-    let robots: Option<core.site.rules.Robots> = if is_fine(file) { .Some(core.site.rules.robots(file.body, site)) } else { .None }
-    let is_missing = file.status >= 400 && file.status < 500 && file.status != 429 && !file.refused
-    let ours = open_page(mut v, site, .None)
+/// The same page, after the site sent us on once or twice. `reader`: in whose name, when it is not our own.
+priv fn OwnSite.ask(mut o: OwnSite, address: str, reader: Option<str>) -> core.site.visit.Visit needs { core.site.visit.Web } {
+    let got = if reader is .Some(name) { o.v.visit_as(address, name) } else { o.v.visit(address) }
+    for _ in 0..2 { if got.moved_to is .Some(to) { got = if reader is .Some(name) { o.v.visit_as(to, name) } else { o.v.visit(to) } } }
+    got
+}
+/// `.None` after the third robots.txt.
+priv fn OwnSite.rules_of(mut o: OwnSite, address: str) -> Option<Rules> needs { core.site.visit.Web } {
+    let host = place_in(address)
+    for r in o.rules { if r.hosts.contains(host) { return .Some(r.clone()) } }
+    if o.rules.len() >= MOST_ROBOTS { return .None }
+    let file = o.ask(core.site.address.whole_from("/robots.txt", address) ?? address.clone(), .None)
+    let r = Rules {
+        hosts: once([host, place_in(file.address)])
+        // No file means everybody may read. An error means nobody can tell.
+        robots: if is_fine(file) { .Some(core.site.rules.robots(file.body, address)) } else { .None }
+        missing: file.status >= 400 && file.status < 500 && !file.refused, file
+    }
+    o.rules.push(r.clone())
+    .Some(r)
+}
+/// How a person calls a page of theirs: "the home page", "/pricing", or with its host when that is another one.
+priv fn called(address: str, home: str) -> str {
+    let (path, host) = (path_of(address), core.site.address.site_of(address))
+    if host != core.site.address.site_of(home) { return if path == "/" { host } else { "$host$path" } }
+    if path == "/" || core.site.address.same_page(address, home) { "the home page" } else { path }
+}
+/// The home page is always opened, because the person said it is theirs. Every other one only where robots.txt lets us.
+fn OwnSite.open(mut o: OwnSite, address: str) -> Opened needs { core.site.visit.Web } {
+    let (rules, out) = (o.rules_of(address), Opened { url: address.clone(), name: called(address, o.home), got: .None, rules: [] })
+    let .Some(first) = rules else { out.why = "No more than $MOST_ROBOTS of your addresses are read in one look"; return out }
+    out.rules.push(first.clone())
+    if address != o.home {
+        if o.v.stopped() is .Some(why) { out.why = why.clone(); return out }
+        if out.closes(core.site.visit.WHO) { out.why = "robots.txt does not let our own check in"; return out }
+    }
+    let got = o.ask(address, .None)
+    // Where it ends, the rules of that place count too.
+    if !first.hosts.contains(place_in(got.address)) && o.rules_of(got.address) is .Some(there) { out.rules.push(there) }
+    out.got = .Some(got)
+    out
+}
+/// Whether robots.txt keeps this reader from the page, or from where the page sends it.
+fn Opened.closes(p: Opened, agent: str) -> bool {
+    for r in p.rules {
+        let .Some(robots) = r.robots else { continue }
+        if r.hosts.contains(place_in(p.url)) && !robots.lets(agent, p.url) { return true }
+        if p.got is .Some(got) && r.hosts.contains(place_in(got.address)) && !robots.lets(agent, got.address) { return true }
+    }
+    false
+}
+/// The other domain that the home page sends us to. Another part of the same domain is no other one.
+fn OwnSite.moved(o: OwnSite, home: Opened) -> Option<str> needs { ground.text.Icu } {
+    let .Some(got) = home.got else { return .None }
+    let (from, to) = (host_of(o.home), host_of(got.address))
+    if to == "" || is_on(got.address, from) { .None } else { .Some(to) }
+}
+
+priv fn word_count(text: str) -> u64 { text.split(" ").count({ w => w != "" }) }
+/// How what the reader got differs from what we got. `.None` when it does not.
+priv fn differs(name: str, ours: core.site.visit.Visit, theirs: core.site.visit.Visit) -> Option<str> {
+    if !is_fine(theirs) { return .Some("It did not get $name, and our own request did") }
+    let (we, it) = (core.site.page.glance(ours.body, ours.headers), core.site.page.glance(theirs.body, theirs.headers))
+    if it.hidden is .Some(word) && we.hidden is .None { return .Some("It was asked to leave $name out of search ($word), and our own request was not") }
+    let (mine, its) = (word_count(we.text), word_count(it.text))
+    if mine >= ENOUGH_WORDS && its * 2 < mine { .Some("It got ${core.say.count(its, "word", "words")} of $name, and our own request got $mine") } else { .None }
+}
+
+/// What robots.txt costs that is closed to a word which is never a visitor.
+priv fn said_closed(agent: str) -> str {
+    match agent {
+        "Google-Extended" => "robots.txt closes it. That keeps your pages out of Google's training and out of what the Gemini app rests on. Google Search, AI Overviews and AI Mode do not follow it. Ask the person whether they want that"
+        "Applebot-Extended" => "robots.txt closes it. That keeps your pages out of what Apple trains its AI on, and not out of Apple's search. Ask the person whether they want that"
+        _ => "robots.txt closes the site to it"
+    }
+}
+
+/// `asked`: the engines whose answers are in this check. `citing`: those of them that cite a page of the business.
+fn OwnSite.readers(mut o: OwnSite, home: Opened, others: Vec<Opened>, asked: Vec<core.sources.Engine>, citing: Vec<core.sources.Engine>) -> Vec<Reader> needs { core.site.visit.Web } {
+    let (stopped, unread): (Option<str>, Option<core.site.visit.Visit>) = (o.v.stopped(), .None)
+    for one in home.rules { if one.robots is .None && !one.missing { unread = .Some(one.file.clone()) } }
     let out: Vec<Reader> = []
-    for b in bots() {
-        let (state, say): (Door, str) = if robots is .Some(r) && !r.lets(b.agent, ours.address) { (.Closed, "robots.txt closes the site to it") }
-            else if robots is .None && !is_missing { (.Unsure, "robots.txt could not be read. ${what_came(file)}") }
-            else if b.page is .Some(page) {
-                if !is_fine(ours) { (.Unsure, "The site did not answer our own request either. ${what_came(ours)}") } else {
-                    let got = open_page(mut v, site, .Some("Mozilla/5.0 (compatible; ${b.agent}/1.0; +$page)"))
-                    if is_fine(got) { (.Open, "robots.txt lets it in, and so does the site") }
-                    else if b.by_address { (.Unsure, "A request in its name was refused. Firewalls know the real one by its address, so look in ${if b.agent == "Googlebot" { "Search Console" } else { "Bing Webmaster Tools" }}") }
-                    else { (.Refused, "robots.txt lets it in, and a request in its name was refused. ${what_came(got)}") }
-                }
+    for w in core.site.readers.all() {
+        let r = Reader { agent: w.agent.clone(), of: w.of.clone(), engines: w.engines.clone(), does: if w.trains { .Training } else { .Answers }, state: .Open, say: "" }
+        let (is_closed, shut) = (home.closes(w.agent), [p.name.clone() for p in others if p.closes(w.agent)])
+        if is_closed || !shut.is_empty() {
+            if !is_closed { r.paths = shut.clone() }
+            r.state = if w.for_person { .Unsure } else { .Closed }
+            r.say = if is_closed { said_closed(w.agent) } else { "robots.txt closes ${in_a_row(shut)} to it" }
+            if w.for_person { r.say.push(". It opens a page because a person asked, and its maker says robots.txt may not hold it back") }
+            out.push(r)
+            continue
+        }
+        let cited = ""
+        for e in w.engines { if cited == "" && citing.contains(e) { cited = ". ${name_of(e)} cited your page in this check, so it most likely gets in" } }
+        let .Some(ours) = home.got else { continue }
+        let (state, say): (Door, str) = if unread is .Some(file) { (.Unsure, "robots.txt could not be read. ${what_came(file)}") }
+            else if w.link is .None { (.Open, "robots.txt lets it in") }
+            else if !is_fine(ours) { (.Unsure, "The site did not answer our own request either. ${what_came(ours)}$cited") }
+            else if stopped is .Some(why) { (.Unsure, "robots.txt lets it in. $why$cited") }
+            else if w.link is .Some(link) {
+                let name: Option<str> = .Some("Mozilla/5.0 (compatible; ${w.agent}/1.0; +$link)")
+                let got = o.ask(o.home, name)
+                if is_fine(got) {
+                    let hints: Vec<str> = []
+                    if differs(home.name, ours, got) is .Some(hint) { hints.push(hint) }
+                    if w.engines.any({ e => asked.contains(e) }) {
+                        for p in others { if p.got is .Some(mine) && is_fine(mine) && differs(p.name, mine, o.ask(p.url, name)) is .Some(hint) { hints.push(hint) } }
+                    }
+                    if !hints.is_empty() { r.differs = .Some("${std.text.join(hints, ". ")}. Our address is not theirs, so this is a hint") }
+                    (.Open, "robots.txt lets it in, and so does the site")
+                } else if w.by_address { (.Unsure, "$TURNED_AWAY, and our address is not theirs. Look in the firewall log for ${w.agent}$cited") }
+                else { (.Refused, "robots.txt lets it in, and a request in its name was refused. ${what_came(got)}") }
             } else { (.Open, "robots.txt lets it in") }
-        out.push(.{ agent: b.agent.clone(), of: b.of.clone(), engines: b.engines.clone(), does: b.does, state, say })
+        r.state = state
+        r.say = say
+        out.push(r)
     }
     out
 }
 
+/// One address, as the readers of AI get it.
+@derive(std.Json)
+pub struct SiteLook { pub site: str, pub readers: Vec<Reader>, @std.Json(omit_empty) pub site_moved: Option<str> = .None, @std.Json(omit_empty) pub say: Option<str> = .None }
+/// `own`: the address is the person's own on their computer or network, and they said so.
+pub fn look_at_one(site: str, own: Option<str>) -> SiteLook needs { core.site.visit.Web } {
+    let o = OwnSite { home: site.clone(), v: core.site.visit.visitor(own) }
+    let home = o.open(site)
+    let moved = o.moved(home)
+    .{ site: site.clone(), readers: o.readers(home, [], [], []), say: if moved is .Some(to) { .Some(says_moved(site, to)) } else { .None }, site_moved: moved }
+}
+pub fn look_at_readers(site: str, own: Option<str>) -> Vec<Reader> needs { core.site.visit.Web } { look_at_one(site, own).readers }
+pub fn says_moved(site: str, to: str) -> str needs { ground.text.Icu } { "${host_of(site)} sends everybody to ${host_of(to)}. Give that address as yours" }
+
 /// What it costs that the site keeps a reader out. How to let it in stands in the fix.
-pub fn Reader.shut_out(r: Reader) -> str { "Your site ${if r.state == .Refused { "sends ${r.of} away" } else { "does not let ${r.of} in" }}, so it cannot read your pages" }
+pub fn Reader.shut_out(r: Reader) -> str { "Your site does not let ${r.of} ${if r.paths.is_empty() { "in, so it cannot read your pages" } else { "open ${in_a_row(r.paths)}" }}" }
+/// What is known of it today. Our request comes from another address than the real one's, and a reader that opens a page for
+/// a person may not heed robots.txt. Older looks called both of them shut out.
+fn Reader.door(r: Reader) -> Door {
+    let makers = core.site.readers.all()
+    match r.state {
+        .Closed => if makers.any({ w => w.agent == r.agent && w.for_person }) { .Unsure } else { .Closed }
+        // Whose maker publishes no address is known by its name alone, and that name was refused.
+        .Refused => if makers.any({ w => w.agent == r.agent && !w.by_address }) { .Refused } else { .Unsure }
+        _ => r.state
+    }
+}
+/// The site turned a request in its name away, which says nothing of the real one. Older checks called that refused.
+fn Reader.was_turned_away(r: Reader) -> bool { r.state == .Refused || (r.state == .Unsure && r.say.starts_with(TURNED_AWAY)) }

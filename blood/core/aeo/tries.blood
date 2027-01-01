@@ -1,0 +1,177 @@
+/// A question asked once before the person agrees to it: does any engine name somebody, and does it look on the web? It is
+/// a look and never a rate. It stands apart from every check in `.aeo/tries/`, and nothing counts it.
+namespace core.aeo
+
+const TRIES: str = ".aeo/tries"
+const TRIES_TURN: core.project.Turn = .{ lock: ".aeo/tries.lock", busy: "Somebody else is trying questions. Try again in a moment" }
+const MOST_TRIED: u64 = 10
+
+/// One question, one engine, one answer.
+@derive(std.Json)
+pub struct Tried {
+    /// The id, or `.None` for one that was typed.
+    pub question: Option<str>
+    pub text: str
+    pub engine: core.sources.Engine
+    pub at: str
+    /// The business and those it is compared with, as the answer names them.
+    pub names: Vec<str>
+    /// `.None` when the engine does not say whether it looked on the web.
+    pub searched: Option<bool>
+    /// Three of the sites it cites at most.
+    pub sites: Vec<str> = []
+    pub say: str
+}
+/// As the file has it, with the whole answer.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Kept { schema_version: i64 = 1, tries: Vec<KeptTry> = [] }
+@derive(std.Json)
+struct KeptTry { country: str, tried: Tried, answer: str }
+
+/// What it costs, before anybody is asked.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct TryList { pub engine: core.sources.Engine, pub questions: u64, pub prices: Vec<Price>, pub totals: Vec<Total>, pub say: str }
+struct ToTry { id: Option<str>, text: str }
+pub struct TryPlan { pub list: TryList, priv country: str, priv brands: Vec<Brand>, priv todo: Vec<ToTry>, priv there: Vec<Tried> }
+pub fn TryPlan.can_ask(p: TryPlan) -> bool { p.list.prices.any({ one => !one.from.is_empty() }) }
+/// Everything was tried today already, so nobody has to be asked.
+pub fn TryPlan.is_done(p: TryPlan) -> bool { p.todo.is_empty() }
+
+priv fn try_file(today: str) -> str { "$TRIES/$today.json" }
+priv fn kept_tries(root: str, file: str) -> Kept needs { std.sys.Fs } fails { core.Refusal } { core.project.read_as<Kept>(root, file)? ?? Kept {} }
+
+/// The questions that wait for the person's yes, those marked top first, ten at most, or the one that was `typed`. What
+/// this engine was asked today is not asked again.
+pub fn plan_try(root: str, n: Now, engine: core.sources.Engine, typed: Option<str>) -> TryPlan needs { core.sources.Asks, std.sys.Env } fails { core.Refusal } {
+    let set: Option<Setup> = if n.program.proposed is .Some(s) { .Some(s.clone()) } else { n.program.agreed.clone() }
+    let all: Vec<ToTry> = []
+    if typed is .Some(words) {
+        let text = core.person.flat(words)
+        let letters = ground.text.units(text)
+        if letters < 12 || letters > 300 { fail core.invalid("The question must be a whole question of 12 to 300 letters", ["mktg aeo try \"What is the best invoicing tool for a one-person studio?\" --engine ${id_of(engine)} --dry-run --json"]) }
+        core.say.refuse_control(text, "question")?
+        all.push(.{ id: .None, text })
+    } else {
+        let .Some(s) = n.program.proposed else { fail core.invalid("There are no questions that wait for the person's yes. Type one to try it", ["mktg aeo try \"<the question>\" --engine ${id_of(engine)} --dry-run --json"]) }
+        for is_top in [true, false] { for q in s.questions { if q.top == is_top && all.len() < MOST_TRIED { all.push(.{ id: .Some(q.id.clone()), text: q.text.clone() }) } } }
+    }
+    let country = if set is .Some(s) { s.country.clone() } else { core.seo.read(root)?.country }
+    let (todo, there): (Vec<ToTry>, Vec<Tried>) = ([], [])
+    let before = kept_tries(root, try_file(n.today))?
+    for q in all {
+        let found: Option<Tried> = .None
+        for k in before.tries { if k.tried.engine == engine && k.country == country && k.tried.text == q.text { found = .Some(Tried { question: q.id.clone(), ..k.tried.clone() }) } }
+        if found is .Some(t) { there.push(t) } else { todo.push(q.clone()) }
+    }
+    let (prices, blocked): (Vec<Price>, Vec<str>) = ([], [])
+    // ChatGPT is asked once more when it did not look on the web.
+    let times: u64 = if engine == .ChatGpt { 2 } else { 1 }
+    if !todo.is_empty() { prices.push(price_of(engine, todo.len(), todo[0].text, country, mut blocked, times)?) }
+    let totals = totals_of(prices)?
+    let say = if todo.is_empty() { "${if all.len() == 1 { "This was" } else { "These were" }} tried on ${name_of(engine)} today already, so it costs nothing" } else if totals.is_empty() { std.text.join(blocked, "; ") } else {
+        let more = if times > 1 { ". Each is asked once more when it did not look on the web, and this covers that" } else { "" }
+        "${core.say.count(todo.len(), "question", "questions")} to ${name_of(engine)}. ${std.text.join([t.say.clone() for t in totals], ". ")}$more"
+    }
+    .{ list: .{ engine, questions: todo.len(), prices, totals, say }, country, brands: if set is .Some(s) { s.everyone() } else { [] }, todo, there }
+}
+
+/// What came of it. `tries`: also those from earlier today.
+pub struct TriedAll { pub file: str, pub tries: Vec<Tried>, pub cost: Map<str, f64>, pub stopped: Vec<Stop> }
+priv fn TryGoing.take(mut g: TryGoing, todo: Vec<ToTry>) -> Option<ToTry> {
+    if g.stopped is .Some(_) || g.broken is .Some(_) { return .None }
+    g.next += 1
+    todo.get_cloned(g.next - 1)
+}
+struct TryGoing { next: u64 = 0, done: u64 = 0, tries: Vec<KeptTry> = [], cost: Map<str, f64> = Map.new(), stopped: Option<Stop> = .None, broken: Option<core.Refusal> = .None }
+
+/// Asks what the plan says, a few at a time, under the same monthly limit as a check.
+pub fn try_all(root: str, n: Now, p: TryPlan) -> TriedAll needs { core.sources.Asks, std.tasks.Tasks, Watched } fails { core.Refusal, core.growth.NotNow } {
+    asking_alone(root, { =>
+        let shared: std.sync.Mutex<TryGoing> = std.sync.Mutex.new<TryGoing>(.{})
+        scope {
+            let all: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+            for _ in 0..std.num.min(SIDE_BY_SIDE, p.todo.len()) { all.push(fork { try_some(root, n.today, p, shared) }) }
+            for t in move all { t.join_ok() }
+        }
+        let g = std.sync.Mutex.into_inner(move shared)
+        if g.broken is .Some(r) { fail r.clone() }
+        let tries = p.there.clone()
+        // In the order of the questions, however they came in.
+        for q in p.todo { for k in g.tries { if k.tried.text == q.text { tries.push(k.tried.clone()) } } }
+        TriedAll { file: try_file(n.today), tries, cost: g.cost.clone(), stopped: if g.stopped is .Some(s) { [s.clone()] } else { [] } }
+    })?
+}
+priv fn try_some(root: str, today: str, p: TryPlan, shared: std.sync.Mutex<TryGoing>) needs { core.sources.Asks, Watched } {
+    while std.sync.Mutex.with(shared, { mut g => g.take(p.todo) }) is .Some(q) {
+        try_one(root, today, p, q, shared) catch { r => std.sync.Mutex.with(shared, { mut g => g.broken = .Some(r.clone()) }) }
+        Watched.done(std.sync.Mutex.with(shared, { mut g => g.done += 1; g.done }), p.todo.len())
+    }
+}
+priv fn try_one(root: str, today: str, p: TryPlan, q: ToTry, shared: std.sync.Mutex<TryGoing>) needs { core.sources.Asks } fails { core.Refusal } {
+    let engine = p.list.engine
+    let first = ask_once(engine, q.text, p.country, shared)?
+    let answer = first.got
+    // A second answer is kept only when it looked on the web. In a check the first one counts, as a buyer gets it.
+    if answer is .Some(got) && core.ai_answers.needs_web_search_retry(engine, got.value, true) {
+        if ask_once(engine, q.text, p.country, shared)?.got is .Some(again) && again.value.searched == .Some(true) && again.value.text != "" { answer = .Some(again) }
+    }
+    let .Some(got) = answer else {
+        let why = first.tried.get_cloned(0) ?? return
+        for t in first.tried { if t.state is .Failed | .Empty { why = t.clone(); break } }
+        // One that failed says nothing about the next one. What is not connected, or over the limit, stays so.
+        if why.state is .Failed | .Empty { keep_try(root, today, p, q, core.now(), .None, shared, why.say)? } else {
+            std.sync.Mutex.with(shared, { mut g => if g.stopped is .None { g.stopped = .Some(.{ engines: [engine], say: why.say.clone(), fix: why.fix.clone(), link: why.link.clone() }) } })
+        }
+        return
+    }
+    keep_try(root, today, p, q, got.at, .Some(got.value), shared, "")?
+}
+priv fn ask_once(engine: core.sources.Engine, text: str, country: str, shared: std.sync.Mutex<TryGoing>) -> core.sources.Asked<core.ai_answers.Answer> needs { core.sources.Asks } fails { core.Refusal } {
+    let asked: core.sources.Asked<core.ai_answers.Answer> = core.sources.ask(question_to(engine, text, country), ASK_FROM, 0, { data => core.ai_answers.read(engine, data) })?
+    std.sync.Mutex.with(shared, { mut g => for t in asked.tried { if t.cost > 0.0 { g.cost.insert(t.source.id(), (g.cost.lookup(t.source.id()) ?? 0.0) + t.cost) } } })
+    asked
+}
+
+/// Each one is kept before the next one goes out. A failure is shown and not kept, so it can be tried again.
+priv fn keep_try(root: str, today: str, p: TryPlan, q: ToTry, at: str, answer: Option<core.ai_answers.Answer>, shared: std.sync.Mutex<TryGoing>, failed: str) needs { ground.files.Turns, ground.text.Icu } fails { core.Refusal } {
+    let one = KeptTry { country: p.country.clone(), answer: "", tried: .{ question: q.id.clone(), text: q.text.clone(), engine: p.list.engine, at: at.clone(), names: [], searched: .None, say: "$failed. It can be tried again" } }
+    if answer is .Some(a) {
+        one.answer = a.text.clone()
+        let pages = a.sources.clone()
+        pages.append_move(links_in(a.text))
+        for page in pages { let site = host_of(page.url); if site != "" && one.tried.sites.len() < 3 && !one.tried.sites.contains(site) { one.tried.sites.push(site) } }
+        one.tried.names = [seen.name.clone() for seen in finder(p.brands).within(plain_text(a.text))]
+        one.tried.searched = a.searched
+        one.tried.say = in_one_line(p, one.tried, a.text == "")
+        let file = try_file(today)
+        TRIES_TURN.run(root, false, { =>
+            let kept = kept_tries(root, file)?
+            kept.tries.push(one.clone())
+            keep_out_of_git(root)?
+            core.project.write_json(root, file, std.json.encode(kept))?
+        })?
+    }
+    std.sync.Mutex.with(shared, { mut g => g.tries.push(one.clone()) })
+}
+/// Who was named, whether it looked on the web, and what it cites. No rate: it is one answer.
+priv fn in_one_line(p: TryPlan, t: Tried, is_silent: bool) -> str {
+    if is_silent { return "${name_of(t.engine)} showed no answer" }
+    let who = if !t.names.is_empty() { "It names ${std.text.join(t.names, ", ")}" } else if p.brands.is_empty() { "Nobody is followed yet, so read the answer to see whom it names" } else { "It names neither you nor anybody you are compared with" }
+    let looked = if t.searched is .Some(yes) { if yes { "It looked on the web" } else { "It answered from memory" } } else { "It does not say whether it looked on the web" }
+    "$who. $looked. ${if t.sites.is_empty() { "It cited no pages" } else { "It cites ${std.text.join(t.sites, ", ")}" }}"
+}
+
+/// For the page where the person checks the questions: the newest try of each one that waits for their yes.
+pub fn tries_of(root: str, n: Now) -> Vec<Tried> needs { std.sys.Fs } fails { core.Refusal } {
+    let .Some(s) = n.program.proposed else { return [] }
+    let (out, days): (Vec<Tried>, Vec<str>) = ([], core.disk.names_or_none("$root/$TRIES"))
+    for q in s.questions {
+        let found: Option<Tried> = .None
+        // By the words: an id can be given again before the yes.
+        for name in days { if name.ends_with(".json") { for k in kept_tries(root, "$TRIES/$name")?.tries { if k.tried.text == q.text { found = .Some(Tried { question: .Some(q.id.clone()), ..k.tried.clone() }) } } } }
+        if found is .Some(t) { out.push(t) }
+    }
+    out
+}

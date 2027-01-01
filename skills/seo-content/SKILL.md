@@ -44,7 +44,7 @@ One page that answers one search better than what is there now. The sixth page t
 
 ## Which page first
 
-People who are about to choose come before people who are only reading. So: pages against a competitor, pages for one kind of customer or use, then the big guide, then the rest of the blog. `mktg seo fixes --json` names the searches this site almost comes first for. A better page there is often the quickest win. When `docs/seo-machine.md` exists, follow its prioritized queue in Multi-Page SEO Roadmap Mode.
+People who are about to choose come before people who are only reading. So: pages against a competitor, pages for one kind of customer or use, then the big guide, then the rest of the blog. A `/for/` page needs a measured search, a customer who asked, or a buyer's question from `ai-seo`. `mktg seo fixes --json` names the searches this site almost comes first for. A better page there is often the quickest win. When `docs/seo-machine.md` exists, follow its prioritized queue in Multi-Page SEO Roadmap Mode.
 
 ## Write one page
 
@@ -84,6 +84,7 @@ Then the parts search engines read: title, description, address, links in and ou
 2. Go down the chosen rows and point at the sentence that answers each one. No sentence, no page.
 3. Open every link.
 4. Somebody who did not write it reads it, another agent if you can start one, with one question: what here could stand on any other site? Cut that.
+5. Before it goes live, when you have the code of the site: build it here and run `mktg seo health <local address> --local --json`. After the release, open the address once.
 
 ### 6. Save and hand over
 

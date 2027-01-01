@@ -191,11 +191,12 @@ pub fn is_competitor_gap(answer: Answer, s: Setup) -> bool needs { ground.text.I
     false
 }
 
-/// Returns all non-branded answered cells where a competitor is named or cited while the own brand is neither.
+/// Returns all non-branded answered cells where a competitor is named or cited while the own brand is neither. Like every
+/// share, it goes by the first answer of each engine to each question.
 pub fn competitor_gaps(run: Run, s: Setup) -> Vec<CompetitorGap> needs { ground.text.Icu } {
     let aside = asides(s)
     let out: Vec<CompetitorGap> = []
-    for r in run.answered() {
+    for r in run.first_answers() {
         let q_text = run.questions.lookup(r.key.question) ?? ""
         if aside.of(q_text) is .Some(_) { continue }
         if !is_competitor_gap(r.answer, s) { continue }

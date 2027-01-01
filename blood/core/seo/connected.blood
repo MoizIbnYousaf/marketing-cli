@@ -1,0 +1,205 @@
+/// The questions that are answered from the sources the person connected: which pages to work on first, and which
+/// searches two pages share. What came of asking each source stands beside the answer, because a source that failed is
+/// not one that nobody connected, and an older file is not the answer of today.
+namespace core.seo
+
+/// Google still changes the numbers of the last days. So the time ends this many days back.
+const UNFINISHED_DAYS: i64 = 3
+const DAYS_ASKED: i64 = 28
+
+pub const SOURCE_OK: str = "ok"
+pub const SOURCE_FAILED: str = "failed"
+pub const SOURCE_NOT_CONNECTED: str = "not connected"
+
+/// What came of asking one source. `say`: why there is no answer. `fix`: what helps.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct SourceState {
+    pub source: str
+    pub name: str
+    pub state: str
+    @std.Json(omit_empty) pub say: Option<str> = .None
+    @std.Json(omit_empty) pub fix: Option<str> = .None
+    /// The numbers come from this saved file instead: who counted it, and the day it was saved.
+    @std.Json(omit_empty) pub instead: Option<str> = .None
+    @std.Json(omit_empty) pub instead_at: Option<str> = .None
+}
+
+/// For a person, or nothing when it answered.
+pub fn SourceState.says(s: SourceState) -> Option<str> needs { std.sys.Clock } {
+    if s.state == SOURCE_OK { return .None }
+    let out: Vec<str> = []
+    for part in [s.say.clone(), s.fix.clone()] { if part is .Some(text) { out.push(if text.ends_with(".") { text.clone() } else { "$text." }) } }
+    if s.instead_at is .Some(at) { out.push("The numbers come from the saved file of ${core.days.plain_at(at)} instead${if s.instead is .Some(from) { " ($from)" } else { "" }}.") }
+    .Some(std.text.join(out, " "))
+}
+
+priv fn failed_source(source: str, name: str, r: core.Refusal) -> SourceState {
+    .{ source: source.clone(), name: name.clone(), state: SOURCE_FAILED.clone(), say: .Some(if r.message.starts_with(name) { r.message.clone() } else { "$name failed: ${r.message}" }), fix: r.fixes.get_cloned(0) }
+}
+
+/// The last finished days: the first one and the last one.
+pub fn finished_days() -> (str, str) needs { std.sys.Clock } {
+    let end = core.days.add(core.days.today(), -UNFINISHED_DAYS)
+    (core.days.add(end, 1 - DAYS_ASKED), end)
+}
+
+/// The days that the person named, or else the finished ones.
+priv fn days_or(start: Option<str>, end: Option<str>) -> (str, str) needs { std.sys.Clock } fails { core.Refusal } {
+    let (from, to) = finished_days()
+    if start is .Some(day) { from = day.clone() }
+    if end is .Some(day) { to = day.clone() }
+    check_date_range(from, to)?
+    (from, to)
+}
+
+bundle Connects = { core.calls.Calls, ground.db.Db, core.Live, std.sys.Clock, Knows }
+
+const CONSOLE: str = "Google Search Console"
+
+/// The key to Search Console, or why there is none. With the key, it still has to answer.
+priv fn console_key(root: str) -> (Option<GscCredentials>, SourceState, Option<core.Refusal>) needs { Knows } {
+    let found = discover_gsc_credentials(root) catch { r => return (.None, failed_source("gsc", CONSOLE, r), .Some(r.clone())) }
+    if found is .Some(_) { return (found, .{ source: "gsc", name: CONSOLE.clone(), state: SOURCE_OK.clone() }, .None) }
+    let missing = if (try discover_analytics_status(root)) is .Ok(status) { status.gsc.missing_envs.clone() } else { [] }
+    (.None, .{
+        source: "gsc", name: CONSOLE.clone(), state: SOURCE_NOT_CONNECTED.clone(), say: .Some("$CONSOLE is not connected")
+        fix: .Some("Set ${std.text.join(if missing.is_empty() { ["GSC_ACCESS_TOKEN", "GSC_SITE_URL"] } else { missing }, " and ")}")
+    }, .None)
+}
+
+/// What Google counted of one page for one search.
+struct CountedPage { words: str, page: str, shown: f64, clicks: f64, place: f64 }
+fn CountedPage.rate(s: CountedPage) -> f64 { if s.shown > 0.0 { s.clicks / s.shown } else { 0.0 } }
+
+/// The searches in the newest saved file that Google counted, and a note of it in `state`. An estimate of how many people
+/// search says nothing about how often a page was shown or clicked, so it stands in for nothing, and that is said.
+priv fn saved_searches(root: str, mut state: SourceState) -> Vec<CountedPage> needs { std.sys.Fs } {
+    // A file that cannot be read is no numbers, and one further back does not take the newest away. The state of the
+    // source is said all the same.
+    let all: Vec<Found> = []
+    if (try FOUND.all<Found>(root)) is .Ok(files) { all = files.clone() } else if (try FOUND.last<Found>(root)) is .Ok(.Some(f)) { all.push(f.clone()) }
+    let estimate: Option<str> = .None
+    for f in all {
+        let (out, has_pages): (Vec<CountedPage>, bool) = ([], false)
+        for r in f.rows {
+            let .Some(page) = r.page else { continue }
+            has_pages = true
+            if r.shown is .Some(shown) && r.clicks is .Some(clicks) { out.push(.{ words: r.words.clone(), page: page.clone(), shown, clicks, place: r.place }) }
+        }
+        if !out.is_empty() { state.instead = .Some(f.source.clone()); state.instead_at = .Some(f.at.clone()); return out }
+        if has_pages && !f.counted && estimate is .None { estimate = .Some(f.source.clone()) }
+    }
+    if estimate is .Some(from) { state.say = .Some("${state.say ?? state.name}. The saved numbers of $from are an estimate of how many people search, and not how often Google showed a page, so they do not stand in") }
+    []
+}
+
+/// The organic report of the source named, or of the one that is connected. A source that the person named says its
+/// error itself.
+priv fn analytics_asked(root: str, named: Option<AnalyticsProvider>, start: str, end: str, limit: u64, dry: bool) -> (Option<AnalyticsReport>, SourceState, Option<core.Refusal>) needs { Connects } fails { core.Refusal } {
+    if named is .Some(p) {
+        let report = fetch_organic_analytics(p, root, start, end, limit, dry)?
+        return (.Some(report), .{ source: p.id(), name: p.name(), state: SOURCE_OK.clone() }, .None)
+    }
+    let status = discover_analytics_status(root) catch { r => return (.None, failed_source("analytics", "The analytics source", r), .Some(r.clone())) }
+    let active: Option<AnalyticsProvider> = if status.active_analytics_provider is .Some(id) { parse_analytics_provider(id) } else { .None }
+    let .Some(p) = active else {
+        return (.None, .{
+            source: "analytics", name: "Analytics", state: SOURCE_NOT_CONNECTED.clone(), say: .Some("No analytics source is connected, so no page has a score")
+            fix: .Some("Set GA4_ACCESS_TOKEN and GA4_PROPERTY_ID, or the key of Plausible, PostHog or Umami")
+        }, .None)
+    }
+    match (try fetch_organic_analytics(p, root, start, end, limit, dry)) {
+        .Ok(report) => (.Some(report), .{ source: p.id(), name: p.name(), state: SOURCE_OK.clone() }, .None)
+        .Err(r) => (.None, failed_source(p.id(), p.name(), r), .Some(r.clone()))
+    }
+}
+
+/// Fails when a source failed and there is nothing else to show. Nobody connected anything: that is no failure.
+priv fn some_answer(sources: [SourceState], refused: Option<core.Refusal>, has_numbers: bool) needs { std.sys.Clock } fails { core.Refusal } {
+    let .Some(r) = refused else { return }
+    if has_numbers || sources.any({ s => s.state == SOURCE_OK }) { return }
+    let all: Vec<str> = []
+    for s in sources { if s.says() is .Some(line) { all.push(line) } }
+    fail core.Refusal { message: "Nothing answered. ${std.text.join(all, " ")}", ..r.clone() }
+}
+
+/// The pages at place 4 to 20 that are worth the work first. It asks Search Console and the analytics source for the same
+/// finished days, and keeps the list for Studio.
+pub fn find_opportunities(root: str, named: Option<AnalyticsProvider>, start: Option<str>, end: Option<str>, limit: u64, dry: bool) -> OpportunityReport needs { Connects } fails { core.Refusal } {
+    let (from, to) = days_or(start, end)?
+    let (key, console, refused) = console_key(root)
+    let pages: Vec<GscPageRow> = []
+    let is_cut = false
+    if key is .Some(creds) {
+        match (try gsc_search_analytics_pages(creds, from, to, limit, dry)) {
+            .Ok(res) => { pages = res.rows; is_cut = res.truncated }
+            .Err(r) => { console = failed_source("gsc", CONSOLE, r); refused = .Some(r) }
+        }
+    }
+    if console.state != SOURCE_OK {
+        for r in saved_searches(root, mut console) {
+            pages.push(.{ page: r.page.clone(), clicks: r.clicks, impressions: r.shown, ctr: r.rate(), position: r.place })
+        }
+    }
+    let (report, analytics, refused_too) = analytics_asked(root, named, from, to, limit, dry)?
+    let about = if report is .Some(r) { r.for_scores(root, dry) } else { OpportunityOptions {} }
+    let sources = [console, analytics]
+    some_answer(sources, if refused is .Some(_) { refused } else { refused_too }, !pages.is_empty())?
+
+    let landing: Vec<OrganicLandingPage> = if report is .Some(r) { r.landing_pages.clone() } else { [] }
+    let out = score_search_opportunities_with(pages, landing, .{ gsc_truncated: is_cut, ..about })
+    let said: Vec<str> = []
+    for s in sources { if s.says() is .Some(line) { said.push(line) } }
+    if pages.is_empty() && sources[0].state == SOURCE_OK { said.push("$CONSOLE answered without any page for these days") }
+    for w in out.warnings { said.push(w.clone()) }
+    out.warnings = said
+    out.sources = sources.to_vec()
+    // The numbers of a saved file are about other days, and that file says of which day it is.
+    if sources[0].state == SOURCE_OK { out.start_date = .Some(from); out.end_date = .Some(to) }
+    // An empty list that comes from a failure takes the place of no earlier one.
+    let is_worth = !out.opportunities.is_empty() || !sources.any({ s => s.state == SOURCE_FAILED })
+    // The list is the answer. That Studio cannot show it again is no reason to lose it here.
+    if !dry && is_worth { let _kept = (try save_opportunities_report(root, out)).ok() }
+    out
+}
+
+/// The searches that several pages of the site share, in Search Console and in the places that are followed.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct SharedSearches {
+    pub gsc: CannibalReport
+    pub rank: Vec<RankCannibalIssue>
+    pub sources: Vec<SourceState> = []
+    pub start_date: Option<str> = .None
+    pub end_date: Option<str> = .None
+    pub warnings: Vec<str> = []
+}
+
+pub fn find_shared_searches(root: str, config: CannibalConfig, start: Option<str>, end: Option<str>, dry: bool) -> SharedSearches needs { Connects } fails { core.Refusal } {
+    let (from, to) = days_or(start, end)?
+    let (key, console, refused) = console_key(root)
+    let rows: Vec<GscQueryPageRow> = []
+    if key is .Some(creds) {
+        match (try gsc_search_analytics_query_pages(creds, from, to, 1_000, dry)) {
+            .Ok(res) => rows = res.rows
+            .Err(r) => { console = failed_source("gsc", CONSOLE, r); refused = .Some(r) }
+        }
+    }
+    if console.state != SOURCE_OK {
+        for r in saved_searches(root, mut console) {
+            rows.push(.{ query: r.words.clone(), page: r.page.clone(), clicks: r.clicks, impressions: r.shown, ctr: r.rate(), position: r.place })
+        }
+    }
+    // Places that cannot be read are no second source, and the first one still has its answer.
+    let places = PLACES.all<Places>(root) catch { core.Refusal { .. } => [] }
+    some_answer([console.clone()], refused, !rows.is_empty() || !places.is_empty())?
+    let gsc = detect_cannibalization(rows, config)
+    let warnings: Vec<str> = []
+    if console.says() is .Some(line) { warnings.push(line) }
+    if rows.is_empty() && console.state == SOURCE_OK { warnings.push("$CONSOLE answered without any search for these days") }
+    // The answer is there. That Studio cannot show it again is no reason to lose it here.
+    if !dry && (!gsc.issues.is_empty() || console.state != SOURCE_FAILED) { let _kept = (try save_cannibal_report(root, gsc)).ok() }
+    let is_asked = console.state == SOURCE_OK
+    .{ gsc, rank: detect_rank_cannibalization(places), sources: [console], start_date: if is_asked { .Some(from) } else { .None }, end_date: if is_asked { .Some(to) } else { .None }, warnings }
+}

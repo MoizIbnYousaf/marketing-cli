@@ -42,7 +42,7 @@ pub layer Round.One: Round {
     fn state() -> State { std.sync.Mutex.with(one, { g => g.state.clone() }) }
 }
 
-bundle Works = { Round, core.site.visit.Web, core.sources.Asks, server.live.Shows, server.turns.Turns, std.sys.Stdio, std.tasks.Tasks }
+bundle Works = { Round, core.site.visit.Web, core.sources.Asks, server.live.Shows, server.turns.Turns, std.sys.Env, std.sys.Stdio, std.tasks.Tasks }
 const MINUTE: i64 = 60_000_000_000
 const DAY: i64 = 86_400_000_000_000
 
@@ -53,7 +53,7 @@ pub fn work() needs { Works } {
         if Round.take() is .Some(j) { goes_on(j) }
         if std.sys.Clock.wall().ns >= next {
             next = std.sys.Clock.wall().ns + DAY
-            weekly() catch { r => server.sending.say("The weekly questions to the AI engines", r) }
+            weekly() catch { r => { server.sending.say("The weekly questions to the AI engines", r); not_asked(core.project.reason(r)) } }
         }
         std.time.sleep(std.time.millis(100))
     }
@@ -87,8 +87,14 @@ fn weekly() needs { Works } fails { core.Refusal } {
     if !n.is_due() { return }
     let .Some(setup) = n.program.agreed.clone() else { return }
     let plan = core.aeo.plan_ask(n.program, setup, n.runs, n.today, .None)?
-    if !plan.can_ask() { std.sys.Stdio.eprintln("The AI engines were not asked this week: ${plan.list.say}"); return }
+    if !plan.can_ask() { return not_asked(plan.list.say) }
     if Round.begin(.Ask { plan, setup }) { changed() }
+}
+/// The page says it, or nobody would know that a week is missing. What goes on already is not stopped by it.
+fn not_asked(why: str) needs { Round, server.live.Shows } {
+    if Round.state().busy is .Some(_) { return }
+    Round.over([], .Some("The weekly questions were not asked: $why"))
+    changed()
 }
 
 // --- What the page shows
@@ -100,12 +106,13 @@ priv fn here() -> core.aeo.Now needs { core.aeo.Reads, core.Place } fails { core
     core.aeo.now(core.Place.root()) catch { r => fail server.answer.broken(r, "Fix the file it names, or delete it to start that part again") }
 }
 
-pub fn show(a: server.asked.Asked) -> http.Response needs { Round, core.aeo.Reads, core.Place } fails { core.Refusal } {
-    let n = here()?
-    let s = Round.state()
+pub fn show(a: server.asked.Asked) -> http.Response needs { Round, core.aeo.Reads, core.Place, core.sources.Settings, std.sys.Env } fails { core.Refusal } {
+    let root = core.Place.root()
+    let (n, s) = (here()?.seen_from(root), Round.state())
     // Somebody may be asking from a terminal.
-    if s.busy is .None && core.aeo.is_asking(core.Place.root()) { s.busy = .Some(.Asking) }
-    a.shown(ground.js.compact(core.shape.merged(ground.js.of(n.view()), ground.js.of(s))))?
+    if s.busy is .None && core.aeo.is_asking(root) { s.busy = .Some(.Asking) }
+    let v = core.aeo.View { also: core.aeo.free_today(root, n)?, tries: core.aeo.tries_of(root, n)?, ..n.view() }
+    a.shown(ground.js.compact(core.shape.merged(ground.js.of(v), ground.js.of(s))))?
 }
 
 @derive(std.Json)
@@ -166,6 +173,18 @@ pub fn weekly_ask(a: server.asked.Asked) -> http.Response needs { Keeps } fails 
 
 // --- What asks others
 
+/// What the person said yes to, as a page or an agent sends it back: `check`, and in `most` a sum for each source.
+priv fn approved(a: server.asked.Asked) -> Option<core.aeo.Approved> fails { core.Refusal } {
+    let (sums, check) = (core.shape.child(a.body, "most"), a.maybe("check"))
+    if sums is .Null && check is .None { return .None }
+    let out = core.aeo.Approved { check }
+    for name in core.shape.names(sums) {
+        let .Some(n) = core.shape.number(sums, name) else { fail core.invalid("most must be a number for each source, such as {\"treg\": 1.2}", [FIX.clone()]) }
+        out.most.insert(name.clone(), n)
+    }
+    .Some(out)
+}
+
 /// Asks the engines what is not asked yet. A dry run says the price, looked up now.
 pub fn ask(a: server.asked.Asked) -> http.Response needs { Round, core.Place, core.sources.Asks, server.live.Shows } fails { core.Refusal } {
     let n = here()?
@@ -173,7 +192,7 @@ pub fn ask(a: server.asked.Asked) -> http.Response needs { Round, core.Place, co
     if Round.state().busy is .Some(d) { fail is_going(d) }
     if core.aeo.is_asking(core.Place.root()) { fail is_going(.Asking) }
     let only: Option<core.sources.Engine> = if a.maybe("engine") is .Some(name) { core.aeo.engine_called(name) } else { .None }
-    let plan = core.aeo.plan_ask(n.program, setup, n.runs, n.today, only) catch { r => fail server.answer.broken(r, "GET /api/sources says which sources can be asked") }
+    let plan = core.aeo.plan_ask(n.program, setup, n.runs, n.today, only, core.shape.yes(a.body, "top")) catch { r => fail server.answer.broken(r, "GET /api/sources says which sources can be asked") }
     let list = std.json.encode(plan.list)
     if a.dry { return a.shown(list)? }
     if !plan.can_ask() {
@@ -183,6 +202,7 @@ pub fn ask(a: server.asked.Asked) -> http.Response needs { Round, core.Place, co
             fixes: [if first is .Some(p) && p.fix is .Some(fix) { fix.clone() } else { "Save answers that came another way with aeo.save" }]
         }
     }
+    if approved(a)? is .Some(yes) { plan.within(yes, n.runs, n.today) catch { r => fail core.Refusal { fixes: ["Ask for the price again with a dry run, and show it to the person"], ..r } } }
     if !Round.begin(.Ask { plan, setup }) { fail is_going(.Asking) }
     changed()
     a.shown(list)?

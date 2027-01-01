@@ -1,0 +1,24 @@
+/// `mktg aeo report` and `mktg aeo brief`: what the person reads, and one fix for whoever does it. The rules are
+/// [[core.aeo.ai_report]] and [[core.aeo.brief_of]].
+namespace mktg.aeo
+
+/// The same builder, page and folder as `mktg seo report`. This one is only about AI answers.
+pub fn report(c: mktg.call.Call, _now: core.aeo.Now) -> mktg.output.Done needs { mktg.seo.Outside } fails { core.Refusal } {
+    let made = core.seo.write_editorial_report(c.shared.cwd, c.text("--out"), c.text("--title"), .None, c.shared.dry, .Ai)?
+    .{
+        json: json(made)
+        display: .Some(if made.dry_run { "Nothing was written (dry run). The page would be ${made.path}${if made.replaces { ", in place of the report that is there" } else { "" }}" } else { "The page is ${made.path}. It stays on this computer" })
+        help: if made.dry_run { ["mktg aeo report --json"] } else { ["mktg show ${made.path} --as <agent> --json"] }
+    }
+}
+
+@derive(std.Json)
+struct Handed { file: str, fix: core.aeo.Fix, next: core.aeo.Next }
+/// `word`: the place of a fix in `mktg aeo fixes`, or the id of its move.
+pub fn brief(c: mktg.call.Call, now: core.aeo.Now, word: Option<str>) -> mktg.output.Done needs { mktg.seo.Outside } fails { core.Refusal } {
+    let b = core.aeo.brief_of(now, word)?
+    b.write(c.shared.cwd, c.shared.dry)?
+    let next = b.next(now)
+    let said = if c.shared.dry { "Nothing was written (dry run). The file would be ${b.file}" } else { "${b.file} says what to do, and when it is done" }
+    .{ json: json(Handed { file: b.file.clone(), fix: b.fix.clone(), next: next.clone() }), display: .Some("\n  $said.\n${in_terminal(c, next)}"), help: [next.command.clone()] }
+}

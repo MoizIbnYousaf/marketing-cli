@@ -45,7 +45,7 @@ priv fn go(c: mktg.call.Call, step: str, word: Option<str>) -> mktg.output.Done 
         "save" => save(c, word)?
         "indexnow" => indexnow(c, word)?
         "opportunities" => opportunities(c)?
-        "cannibal" => cannibal(c)
+        "cannibal" => cannibal(c)?
         "alerts" => alerts(c)?
         "local" => local(c, word)?
         "report" => report(c)?
@@ -93,10 +93,24 @@ priv fn nobody(no: core.seo.No) -> mktg.output.Done fails { core.Refusal } {
         .Connect => fail core.Refusal { code: "MISSING_DEPENDENCY", exit: 3, message: no.say.clone(), fixes }
     }
 }
+/// As many steps and questions as a screen shows. The JSON has all of them.
+const SCREEN: u64 = 3
+priv fn places_shown(l: core.seo.Looked) -> str {
+    let lines: Vec<str> = []
+    for p in l.places {
+        lines.push("${at(p.place)}  ${p.words}  ${p.change}${if p.overview_say == "" { "" } else { "  ${p.overview_say}" }}")
+        let some = p.questions.clone()
+        some.truncate(SCREEN)
+        if some.len() > 0 { lines.push("    People also ask: ${std.text.join(some, " | ")}") }
+    }
+    for i in 0..std.num.min(l.next.len(), SCREEN) { lines.push("Next: ${l.next[i]}") }
+    if l.next.len() > SCREEN { lines.push("${l.next.len() - SCREEN} more like this with --json") }
+    rows(lines)
+}
 priv fn of_places(b: core.seo.Bought<core.seo.Looked>) -> mktg.output.Done fails { core.Refusal } {
     match b {
         .No(no) => nobody(no)?
-        .Got(l) => .{ json: json(l), display: .Some(rows(["${at(p.place)}  ${p.words}  ${p.change}" for p in l.places])), help: ["mktg seo fixes --json"] }
+        .Got(l) => .{ json: json(l), display: .Some(places_shown(l)), help: ["mktg seo fixes --json"] }
     }
 }
 priv fn of_sides(b: core.seo.Bought<core.seo.Sides>) -> mktg.output.Done fails { core.Refusal } {
@@ -105,7 +119,11 @@ priv fn of_sides(b: core.seo.Bought<core.seo.Sides>) -> mktg.output.Done fails {
         .Got(s) => .{ json: json(s), display: .Some(rows(["${r.site}  ${number(r.found)}  ${number(r.links)}" for r in s.rows])) }
     }
 }
-priv fn of_ideas(all: Vec<core.seo.Idea>) -> mktg.output.Done { .{ json: json(all), display: .Some(rows(["${i.words}  ${number(i.volume)}  ${number(i.difficulty)}${if i.cpc is .Some(v) { "  $$${std.text.fmt_f64_fixed(v, 2)}" } else { "" }}" for i in all])) } }
+priv fn of_ideas(all: Vec<core.seo.Idea>) -> mktg.output.Done {
+    let lines: Vec<str> = ["${i.words}  ${number(i.volume)}  ${number(i.difficulty)}${if i.cpc is .Some(v) { "  $$${std.text.fmt_f64_fixed(v, 2)}" } else { "" }}" for i in all]
+    for note in core.seo.partial_notes(all) { lines.push(note.clone()) }
+    .{ json: json(all), display: .Some(rows(lines)) }
+}
 
 priv fn metrics(c: mktg.call.Call, word: Option<str>) -> mktg.output.Done needs { Outside } fails { core.Refusal } {
     let root = c.shared.cwd
@@ -209,6 +227,7 @@ priv fn overview(root: str) -> mktg.output.Done needs { Outside, ground.db.Sqlit
     if k.regressions.len() > 0 { out.push("\nRegressions\n${rows(["  [${r.severity}] ${r.kind}: ${r.summary}" for r in k.regressions])}") }
     if k.alerts.len() > 0 { out.push("\nSearch alerts\n${rows(["  [${a.state}] ${a.kind}: ${a.summary}" for a in k.alerts])}") }
     if steps.get_view(0) is .Some(top) { out.push("\nNext: ${top.ask}\n  ${top.why}") }
+    if k.meanwhile is .Some(free) { out.push("\nMeanwhile, free: ${free.say}\n  ${free.why}") }
     if k.near.len() > 0 { out.push("\nAlmost there\n${rows(["  ${core.say.commas(r.place)}  ${r.words}" for r in k.near])}") }
     if k.places.len() > 0 { out.push("\nYour searches\n${rows(["  ${at(r.place)}  ${r.words}  ${r.change}" for r in k.places])}") }
     if k.ideas.len() > 0 { out.push("\nWorth going after\n${rows(["  ${i.words}  ${number(i.volume)}" for i in k.ideas])}") }
@@ -334,118 +353,59 @@ priv fn health(c: mktg.call.Call, word: Option<str>) -> mktg.output.Done needs {
 
 // --- Opportunities, Cannibalization, Hysteresis Alerts, Local Geo-Grid, Reports, Research Log
 
-priv fn default_window() -> (str, str) needs { std.sys.Clock } {
-    let end = core.days.today()
-    (core.days.add(end, -28), end)
-}
-
-priv fn found_rows(root: str) -> Vec<core.seo.FoundRow> needs { std.sys.Fs } {
-    if (core.seo.FOUND.last<core.seo.Found>(root) catch { core.Refusal { .. } => .None }) is .Some(f) { f.rows } else { [] }
-}
-priv fn local_gsc_pages(root: str) -> Vec<core.seo.GscPageRow> needs { std.sys.Fs } {
-    let out: Vec<core.seo.GscPageRow> = []
-    for r in found_rows(root) {
-        let .Some(pg) = r.page else { continue }
-        let (imp, clicks) = (r.shown ?? r.volume ?? 0.0, r.clicks ?? 0.0)
-        out.push(.{ page: pg.clone(), clicks, impressions: imp, ctr: if imp > 0.0 { clicks / imp } else { 0.0 }, position: r.place })
-    }
-    out
-}
-priv fn local_gsc_query_pages(root: str) -> Vec<core.seo.GscQueryPageRow> needs { std.sys.Fs } {
-    let out: Vec<core.seo.GscQueryPageRow> = []
-    for r in found_rows(root) {
-        let .Some(pg) = r.page else { continue }
-        let (imp, clicks) = (r.shown ?? r.volume ?? 0.0, r.clicks ?? 0.0)
-        out.push(.{ query: r.words.clone(), page: pg.clone(), clicks, impressions: imp, ctr: if imp > 0.0 { clicks / imp } else { 0.0 }, position: r.place })
-    }
-    out
-}
+/// What a person reads about the time that was asked for.
+priv fn days_asked(from: Option<str>, to: Option<str>) -> Option<str> { if from is .Some(a) && to is .Some(b) { .Some("Days: $a to $b") } else { .None } }
 
 priv fn opportunities(c: mktg.call.Call) -> mktg.output.Done needs { Outside, ground.db.Sqlite, core.tables.Steps } fails { core.Refusal } {
     let (root, dry) = (c.shared.cwd.clone(), c.shared.dry)
-    let (def_start, def_end) = default_window()
-    let start = c.text("--start") ?? def_start
-    let end = c.text("--end") ?? def_end
     let limit = ground.text.count(c.text("--limit") ?? "500") ?? 500
-    let db_path = if dry { ":memory:" } else { core.tables.file(root) }
-    let gsc_pages: Vec<core.seo.GscPageRow> = []
-    let gsc_truncated = false
-    let analytics_pages: Vec<core.seo.OrganicLandingPage> = []
-    let analytics_truncated = false
-    provide { core.tables.Kept(db_path), core.Live.Nobody } {
-        if (core.seo.discover_gsc_credentials(root) catch { core.Refusal { .. } => .None }) is .Some(creds) {
-            if (try core.seo.gsc_search_analytics_pages(creds, start, end, limit, dry)).ok() is .Some(res) {
-                gsc_pages = res.rows
-                gsc_truncated = res.truncated
-            }
-        }
-        let analytics_res: Option<core.seo.AnalyticsReport> = if c.text("--provider") is .Some(pname) {
-            let .Some(prov) = core.seo.parse_analytics_provider(pname) else {
-                fail core.invalid("Unknown analytics provider '$pname'", ["Use one of: ga4, plausible, posthog, umami"])
-            }
-            .Some(core.seo.fetch_organic_analytics(prov, root, start, end, limit, dry)?)
-        } else {
-            (try core.seo.fetch_configured_analytics(root, start, end, limit, dry)).ok() ?? .None
-        }
-        if analytics_res is .Some(ar) {
-            analytics_pages = ar.landing_pages
-            analytics_truncated = ar.truncated
-        }
+    let named: Option<core.seo.AnalyticsProvider> = .None
+    if c.text("--provider") is .Some(name) {
+        named = .Some(core.seo.parse_analytics_provider(name) ?? fail core.invalid("Unknown analytics provider '$name'", ["Use one of: ga4, plausible, posthog, umami"]))
     }
-    if gsc_pages.is_empty() { gsc_pages = local_gsc_pages(root) }
-    let rep = core.seo.score_search_opportunities_with(gsc_pages, analytics_pages, .{ gsc_truncated, analytics_truncated })
-    if !dry { let _s = (try core.seo.save_opportunities_report(root, rep)).ok() }
-    let lines: Vec<str> = if rep.opportunities.is_empty() {
-        let msg = if rep.warnings.is_empty() { "No joined striking-distance search opportunities yet (connect Search Console + GA4/Plausible/PostHog/Umami)." } else { std.text.join(rep.warnings, "\n") }
-        [msg]
-    } else {
-        ["${o.score}/100  pos ${std.text.fmt_f64_fixed(o.position, 1)}  ${core.say.commas(o.impressions)} imp  ${o.url}" for o in rep.opportunities]
+    let rep = provide { core.tables.Kept(if dry { ":memory:" } else { core.tables.file(root) }), core.Live.Nobody } {
+        core.seo.find_opportunities(root, named, c.text("--start"), c.text("--end"), limit, dry)?
     }
+    let lines: Vec<str> = ["${o.score}/100  pos ${std.text.fmt_f64_fixed(o.position, 1)}  ${core.say.commas(o.impressions)} imp  ${o.business_says()}  ${o.url}" for o in rep.opportunities]
+    if !rep.unscored.is_empty() {
+        lines.push("Score unknown, because no analytics page matched:")
+        for p in rep.unscored { lines.push("  pos ${std.text.fmt_f64_fixed(p.position, 1)}  ${core.say.commas(p.impressions)} imp  ${p.url}") }
+    }
+    for w in rep.warnings { lines.push(w.clone()) }
+    if days_asked(rep.start_date, rep.end_date) is .Some(days) { lines.push(days) }
     .{ json: json(rep), display: .Some(rows(lines)) }
 }
 
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-struct CannibalOut { gsc: core.seo.CannibalReport, rank: Vec<core.seo.RankCannibalIssue> }
-
-priv fn cannibal(c: mktg.call.Call) -> mktg.output.Done needs { Outside, ground.db.Sqlite, core.tables.Steps } {
+priv fn cannibal(c: mktg.call.Call) -> mktg.output.Done needs { Outside, ground.db.Sqlite, core.tables.Steps } fails { core.Refusal } {
     let (root, dry) = (c.shared.cwd.clone(), c.shared.dry)
-    let (def_start, def_end) = default_window()
-    let start = c.text("--start") ?? def_start
-    let end = c.text("--end") ?? def_end
-    let min_imp = ground.text.number(c.text("--min-impressions") ?? "100") ?? 100.0
-    let min_share = ground.text.number(c.text("--min-share") ?? "0.15") ?? 0.15
-    let db_path = if dry { ":memory:" } else { core.tables.file(root) }
-    let qp_rows: Vec<core.seo.GscQueryPageRow> = []
-    provide { core.tables.Kept(db_path), core.Live.Nobody } {
-        if (core.seo.discover_gsc_credentials(root) catch { core.Refusal { .. } => .None }) is .Some(creds) {
-            if (try core.seo.gsc_search_analytics_query_pages(creds, start, end, 1_000, dry)).ok() is .Some(res) {
-                qp_rows = res.rows
-            }
-        }
+    let config = core.seo.CannibalConfig { min_total_impressions: ground.text.number(c.text("--min-impressions") ?? "100") ?? 100.0, min_secondary_share: ground.text.number(c.text("--min-share") ?? "0.15") ?? 0.15 }
+    let out = provide { core.tables.Kept(if dry { ":memory:" } else { core.tables.file(root) }), core.Live.Nobody } {
+        core.seo.find_shared_searches(root, config, c.text("--start"), c.text("--end"), dry)?
     }
-    if qp_rows.is_empty() { qp_rows = local_gsc_query_pages(root) }
-    let gsc = core.seo.detect_cannibalization(qp_rows, .{ min_total_impressions: min_imp, min_secondary_share: min_share })
-    let places = core.seo.PLACES.all<core.seo.Places>(root) catch { core.Refusal { .. } => [] }
-    let rank = core.seo.detect_rank_cannibalization(places)
-    if !dry { let _s = (try core.seo.save_cannibal_report(root, gsc)).ok() }
     let lines: Vec<str> = []
-    for i in gsc.issues { lines.push("[${i.severity}] ${i.query} -> ${i.primary_url} (+${i.competing_urls.len()} competing, ${core.say.commas(i.split_impressions)} split imp)") }
-    for r in rank { lines.push("[rank] ${r.query} -> ${r.primary_url} (${r.url_switches} switches)") }
-    if lines.is_empty() { lines.push("No keyword cannibalization detected.") }
-    .{ json: json(CannibalOut { gsc, rank }), display: .Some(rows(lines)) }
+    for i in out.gsc.issues { lines.push("[${i.severity}] ${i.query} -> ${i.primary_url} (+${i.competing_urls.len()} competing, ${core.say.commas(i.split_impressions)} split imp)") }
+    for r in out.rank { lines.push("[rank] ${r.query} -> ${r.primary_url} (${r.url_switches} switches)") }
+    if lines.is_empty() && out.warnings.is_empty() { lines.push("No keyword cannibalization detected.") }
+    for w in out.warnings { lines.push(w.clone()) }
+    if days_asked(out.start_date, out.end_date) is .Some(days) { lines.push(days) }
+    .{ json: json(out), display: .Some(rows(lines)) }
 }
 
 priv fn alerts(c: mktg.call.Call) -> mktg.output.Done needs { Outside, ground.db.Sqlite, core.tables.Steps } fails { core.Refusal } {
     let (root, dry) = (c.shared.cwd.clone(), c.shared.dry)
-    let (_def_start, def_end) = default_window()
+    // Up to today: the alerts leave the unfinished days out themselves.
+    let def_end = core.days.today()
     let start = core.days.add(def_end, -45)
     let db_path = if dry { ":memory:" } else { core.tables.file(root) }
     let series: Vec<core.seo.DailyOrganicPoint> = []
+    let trouble: Option<str> = .None
     provide { core.tables.Kept(db_path), core.Live.Nobody } {
-        if (core.seo.discover_gsc_credentials(root) catch { core.Refusal { .. } => .None }) is .Some(creds) {
-            if (try core.seo.gsc_search_analytics_daily(creds, start, def_end, dry)).ok() is .Some(pts) {
-                series = pts
+        let key: Option<core.seo.GscCredentials> = .None
+        match (try core.seo.discover_gsc_credentials(root)) { .Ok(found) => key = found, .Err(r) => trouble = .Some(r.message.clone()) }
+        if key is .Some(creds) {
+            match (try core.seo.gsc_search_analytics_daily(creds, start, def_end, dry)) {
+                .Ok(pts) => series = pts
+                .Err(r) => trouble = .Some(r.message.clone())
             }
             if series.is_empty() {
                 series = (try core.seo.latest_daily_organic("gsc", creds.site_url, .Some(start), .Some(def_end))).ok() ?? []
@@ -462,6 +422,7 @@ priv fn alerts(c: mktg.call.Call) -> mktg.output.Done needs { Outside, ground.db
     } else {
         core.seo.AlertEvaluation { state: core.seo.load_search_alert_state(root)?, emitted: [], evaluated_days: 0, skipped_incomplete_days: 0, warnings: [] }
     }
+    if trouble is .Some(why) { eval.warnings.push("$why. ${if series.is_empty() { "So nothing new was looked at" } else { "The numbers are the ones that were saved before" }}") }
     let st = match eval.state.state { .Watching => "watching", .Pending => "pending", .Active => "active", .Recovering => "recovering" }
     let lines: Vec<str> = ["Search alert state: $st (evaluated ${eval.evaluated_days} day(s))"]
     let hist = eval.state.history
@@ -469,20 +430,18 @@ priv fn alerts(c: mktg.call.Call) -> mktg.output.Done needs { Outside, ground.db
         let a = hist[hist.len() - 1 - i]
         lines.push("  ${a.date}  ${a.message}")
     }
+    for w in eval.warnings { lines.push(w.clone()) }
     .{ json: json(eval), display: .Some(std.text.join(lines, "\n")) }
 }
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
-struct LocalStatusItem { config: core.seo.LocalGridConfig, latest_scan: Option<core.seo.LocalGridScan> = .None }
+struct LocalStatusItem { config: core.seo.LocalGridConfig, latest_scan: Option<core.seo.LocalGridScan> = .None, @std.Json(omit_empty) change: Option<core.seo.LocalGridChange> = .None }
 @derive(std.Json)
 struct LocalStatus { grids: Vec<LocalStatusItem> }
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
 struct LocalGridViewOut { config: core.seo.LocalGridConfig, zoom: u64, points: Vec<core.seo.LocalGridCoord>, latest_scan: Option<core.seo.LocalGridScan> = .None }
-/// Conservative per-point ceiling (USD) for DataForSEO Google Maps Live Advanced (`depth=20`).
-const LOCAL_MAPS_POINT_USD: f64 = 0.004
-
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
 struct LocalRunPreview { dry_run: bool = true, id: str, keyword: str, grid_size: u64, total_points: u64, zoom: u64, estimated_usd: f64, can: bool, say: str, @std.Json(omit_empty) fix: Option<str> = .None }
@@ -527,11 +486,14 @@ priv fn local(c: mktg.call.Call, word: Option<str>) -> mktg.output.Done needs { 
             for g in grids {
                 let scan = core.seo.latest_local_grid_scan(root, g.id)?
                 if scan is .Some(s) {
-                    lines.push("${g.id}  \"${g.keyword}\" (${g.grid_size}x${g.grid_size})  SoLV ${std.text.fmt_f64_fixed(s.summary.top3_percent, 1)}%  found ${s.summary.found}/${s.summary.total_points}")
+                    lines.push("${g.id}  \"${g.keyword}\" (${g.grid_size}x${g.grid_size})  ${s.summary.says()}")
                 } else {
                     lines.push("${g.id}  \"${g.keyword}\" (${g.grid_size}x${g.grid_size})  no scan yet")
                 }
-                items.push(LocalStatusItem { config: g.clone(), latest_scan: scan })
+                // An older scan that cannot be read hides no newer one.
+                let change = core.seo.local_grid_change(root, g.id) catch { core.Refusal { .. } => .None }
+                if change is .Some(ch) { lines.push("  ${ch.say}") }
+                items.push(LocalStatusItem { config: g.clone(), latest_scan: scan, change })
             }
             if lines.is_empty() { lines.push("No local geo-grids configured yet.") }
             .{ json: json(LocalStatus { grids: items }), display: .Some(std.text.join(lines, "\n")) }
@@ -558,7 +520,7 @@ priv fn local(c: mktg.call.Call, word: Option<str>) -> mktg.output.Done needs { 
             core.seo.validate_local_grid_config(cfg)?
             let zoom = core.seo.local_grid_zoom(cfg.center_lat, cfg.radius_km)
             let total_points = cfg.grid_size * cfg.grid_size
-            let max_usd = core.money.clean(total_points.to_f64() * LOCAL_MAPS_POINT_USD)
+            let max_usd = core.money.clean(total_points.to_f64() * core.seo.LOCAL_POINT_MOST)
             let who = core.sources.Id.who(.DataForSeo)
             let over = core.spending.over(who, max_usd, core.spending.budget(who.id)?)
             let price_say = "Up to ${core.money.amount(max_usd, who.unit)} at ${who.name} ($total_points Maps grid points, zoom ${zoom}z)"
@@ -599,15 +561,26 @@ priv fn local(c: mktg.call.Call, word: Option<str>) -> mktg.output.Done needs { 
             // Never honor untrusted DATAFORSEO_BASE_URL overrides; always pin to the official DataForSEO endpoint.
             let ran = try core.seo.run_local_grid_scan(cfg, std.Redacted.new<str>(raw_key), .None)
             // Settling spend is best-effort after the call completes; the pre-call hold stays on disk until reconciled.
-            core.spending.settle(hold_id, who.id, "local-grid", max_usd) catch { r => mktg.output.aside("Warning: could not settle DataForSEO spend hold: ${r.message}") }
+            // It fails only before the first point is asked, and then nothing was paid.
+            let cost = if ran is .Ok(r) { r.cost } else { 0.0 }
+            core.spending.settle(hold_id, who.id, "local-grid", cost) catch { r => mktg.output.aside("Warning: could not settle DataForSEO spend hold: ${r.message}") }
             yes.came(match ran {
-                .Ok(s) => "Scanned ${s.summary.total_points} points (SoLV ${std.text.fmt_f64_fixed(s.summary.top3_percent, 1)}%)"
+                .Ok(r) => if r.scan is .Some(s) { "Scanned the grid: ${s.summary.says()}" } else if r.trouble is .Some(t) { t.message.clone() } else { "Nothing came of it" }
                 .Err(r) => r.message.clone()
             })
-            let scan = ran?
+            let came = ran?
+            let .Some(scan) = came.scan else { fail came.trouble ?? core.network("No point of the grid could be read") }
             let _saved_cfg = core.seo.save_local_grid_config(root, cfg, false)?
             let _saved_scan = core.seo.save_local_grid_scan(root, scan, false)?
-            .{ json: json(scan), display: .Some("Scanned ${scan.summary.total_points} points for \"${scan.config.keyword}\": SoLV ${std.text.fmt_f64_fixed(scan.summary.top3_percent, 1)}%, found ${scan.summary.found}/${scan.summary.total_points}") }
+            // The scan is there and saved. What changed since the one before is extra.
+            let change = core.seo.local_grid_change(root, cfg.id) catch { core.Refusal { .. } => .None }
+            let whole = ground.js.of(scan)
+            let out: Vec<str> = ["Scanned the grid for \"${scan.config.keyword}\": ${scan.summary.says()}", "It cost up to ${core.money.amount(cost, who.unit)}"]
+            if scan.summary.not_read > 0 {
+                for p in scan.points { if p.say is .Some(why) { out.push("Why points were not read: $why"); break } }
+            }
+            if change is .Some(ch) { out.push(ch.say.clone()); whole = core.shape.with(whole, "change", ground.js.of(ch)) }
+            .{ json: ground.js.compact(whole), display: .Some(std.text.join(out, "\n")) }
         }
         _ => fail core.invalid("Unknown local action: '$action'", ["Use one of: status, grid, save, remove, run"])
     }
@@ -615,7 +588,7 @@ priv fn local(c: mktg.call.Call, word: Option<str>) -> mktg.output.Done needs { 
 
 priv fn report(c: mktg.call.Call) -> mktg.output.Done needs { Outside } fails { core.Refusal } {
     let res = core.seo.write_editorial_report(c.shared.cwd, c.text("--out"), c.text("--title"), c.text("--period"), c.shared.dry)?
-    let say = if res.dry_run { "Would write editorial HTML report (${res.bytes} bytes) to ${res.path}" } else { "Wrote editorial HTML report (${res.bytes} bytes) to ${res.path}" }
+    let say = if res.dry_run { "Would write editorial HTML report (${res.bytes} bytes) to ${res.path}${if res.replaces { ", in place of the report that is there" } else { "" }}" } else { "Wrote editorial HTML report (${res.bytes} bytes) to ${res.path}" }
     .{ json: json(res), display: .Some(say), help: if !res.dry_run { ["mktg show ${res.path} --as <agent> --json"] } else { [] } }
 }
 

@@ -192,11 +192,12 @@ struct Answered<T: std.Json> { got: Option<T>, say: Option<str> }
 priv fn price(a: server.asked.Asked, part: core.seo.Part) -> http.Response needs { core.seo.Buying } fails { core.Refusal } {
     a.shown(std.json.encode(core.seo.price_now(core.Place.root(), part) catch { r => fail no(r) }))?
 }
-priv fn answer<T: std.Json + std.Clone>(a: server.asked.Asked, came: core.seo.Bought<T>) -> http.Response needs { server.live.Shows } fails { core.Refusal } {
+/// `note`: what to know about an answer that came.
+priv fn answer<T: std.Json + std.Clone>(a: server.asked.Asked, came: core.seo.Bought<T>, note: Option<str> = .None) -> http.Response needs { server.live.Shows } fails { core.Refusal } {
     match came {
         .Got(got) => {
             changed()
-            a.shown(std.json.encode(Answered<T> { got: .Some(got.clone()), say: .None }))?
+            a.shown(std.json.encode(Answered<T> { got: .Some(got.clone()), say: note.clone() }))?
         }
         .No(n) => match n.why {
             .Nothing => a.shown(std.json.encode(Answered<T> { got: .None, say: .Some(n.say.clone()) }))?
@@ -216,7 +217,9 @@ pub fn check_places(a: server.asked.Asked) -> http.Response needs { Buys } fails
 }
 pub fn find_ideas(a: server.asked.Asked) -> http.Response needs { Buys } fails { core.Refusal } {
     if a.dry { return price(a, .Ideas)? }
-    answer(a, core.seo.find_ideas(core.Place.root(), a.must("words")) catch { r => fail no(r) })?
+    let came = core.seo.find_ideas(core.Place.root(), a.must("words")) catch { r => fail no(r) }
+    let notes = if came is .Got(all) { core.seo.partial_notes(all) } else { [] }
+    answer(a, came, notes.get_cloned(0))?
 }
 pub fn check_others(a: server.asked.Asked) -> http.Response needs { Buys } fails { core.Refusal } {
     if a.dry { return price(a, .Others)? }
@@ -292,109 +295,33 @@ pub fn indexnow(a: server.asked.Asked) -> http.Response needs { Buys, core.site.
     }
 }
 
-priv fn default_date_window() -> (str, str) needs { std.sys.Clock } {
-    let end = core.days.today()
-    (core.days.add(end, -28), end)
-}
-
-priv fn gsc_pages_from_found(root: str) -> Vec<core.seo.GscPageRow> needs { std.sys.Fs } {
-    let .Some(f) = (core.seo.FOUND.last<core.seo.Found>(root) catch { core.Refusal { .. } => .None }) else { return [] }
-    let out: Vec<core.seo.GscPageRow> = []
-    for r in f.rows {
-        let .Some(pg) = r.page else { continue }
-        let imp = r.shown ?? r.volume ?? 0.0
-        let clicks = r.clicks ?? 0.0
-        out.push(core.seo.GscPageRow { page: pg.clone(), clicks, impressions: imp, ctr: if imp > 0.0 { clicks / imp } else { 0.0 }, position: r.place })
-    }
-    out
-}
-
-priv fn gsc_query_pages_from_found(root: str) -> Vec<core.seo.GscQueryPageRow> needs { std.sys.Fs } {
-    let .Some(f) = (core.seo.FOUND.last<core.seo.Found>(root) catch { core.Refusal { .. } => .None }) else { return [] }
-    let out: Vec<core.seo.GscQueryPageRow> = []
-    for r in f.rows {
-        let .Some(pg) = r.page else { continue }
-        let imp = r.shown ?? r.volume ?? 0.0
-        let clicks = r.clicks ?? 0.0
-        out.push(core.seo.GscQueryPageRow { query: r.words.clone(), page: pg.clone(), clicks, impressions: imp, ctr: if imp > 0.0 { clicks / imp } else { 0.0 }, position: r.place })
-    }
-    out
-}
-
 pub fn opportunities(a: server.asked.Asked) -> http.Response needs { Buys } fails { core.Refusal } {
     let root = core.Place.root()
-    let (def_start, def_end) = default_date_window()
-    let start = a.maybe("startDate") ?? def_start
-    let end = a.maybe("endDate") ?? def_end
-    let limit = (a.number("limit") ?? 500).to_u64()
-    let gsc_pages: Vec<core.seo.GscPageRow> = []
-    let gsc_truncated = false
-    let used_live = false
-    if (core.seo.discover_gsc_credentials(root) catch { core.Refusal { .. } => .None }) is .Some(creds) {
-        if (try core.seo.gsc_search_analytics_pages(creds, start, end, limit, a.dry)).ok() is .Some(res) {
-            gsc_pages = res.rows
-            gsc_truncated = res.truncated
-            used_live = true
-        }
+    let named: Option<core.seo.AnalyticsProvider> = .None
+    if a.maybe("provider") is .Some(name) {
+        named = .Some(core.seo.parse_analytics_provider(name) ?? fail core.invalid("Unknown analytics provider \"$name\"", ["Use one of: ga4, plausible, posthog, umami"]))
     }
-    if gsc_pages.is_empty() { gsc_pages = gsc_pages_from_found(root) }
-    let analytics_pages: Vec<core.seo.OrganicLandingPage> = []
-    let analytics_truncated = false
-    let analytics_res: Option<core.seo.AnalyticsReport> = if a.maybe("provider") is .Some(pname) {
-        let .Some(prov) = core.seo.parse_analytics_provider(pname) else {
-            fail core.invalid("Unknown analytics provider \"$pname\"", ["Use one of: ga4, plausible, posthog, umami"])
-        }
-        .Some(core.seo.fetch_organic_analytics(prov, root, start, end, limit, a.dry) catch { r => fail no(r) })
-    } else {
-        (try core.seo.fetch_configured_analytics(root, start, end, limit, a.dry)).ok() ?? .None
-    }
-    if analytics_res is .Some(ar) {
-        analytics_pages = ar.landing_pages
-        analytics_truncated = ar.truncated
-        used_live = true
-    }
-    let report = core.seo.score_search_opportunities_with(gsc_pages, analytics_pages, .{ gsc_truncated, analytics_truncated })
+    let report = core.seo.find_opportunities(root, named, a.maybe("startDate"), a.maybe("endDate"), (a.number("limit") ?? 500).to_u64(), a.dry) catch { r => fail no(r) }
     if !a.dry {
-        let _saved = (try core.seo.save_opportunities_report(root, report)).ok()
-        if used_live { log_research(.{ kind: "opportunities", target: "$start..$end", summary_json: "{\"joined\":${report.joined_count}}" }) }
+        if report.sources.any({ s => s.state == core.seo.SOURCE_OK }) { log_research(.{ kind: "opportunities", target: "${report.start_date ?? ""}..${report.end_date ?? ""}", summary_json: "{\"joined\":${report.joined_count}}" }) }
         changed()
     }
     a.shown(std.json.encode(report))?
 }
 
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-struct CannibalCombined { gsc: core.seo.CannibalReport, rank: Vec<core.seo.RankCannibalIssue> }
-
 pub fn cannibal(a: server.asked.Asked) -> http.Response needs { Buys } fails { core.Refusal } {
-    let root = core.Place.root()
-    let (def_start, def_end) = default_date_window()
-    let start = a.maybe("startDate") ?? def_start
-    let end = a.maybe("endDate") ?? def_end
-    let cfg = core.seo.CannibalConfig {
+    let config = core.seo.CannibalConfig {
         min_total_impressions: core.shape.number(a.body, "minImpressions") ?? 100.0
         min_secondary_share: core.shape.number(a.body, "minSecondaryShare") ?? 0.15
     }
-    let qp_rows: Vec<core.seo.GscQueryPageRow> = []
-    if (core.seo.discover_gsc_credentials(root) catch { core.Refusal { .. } => .None }) is .Some(creds) {
-        if (try core.seo.gsc_search_analytics_query_pages(creds, start, end, 1_000, a.dry)).ok() is .Some(res) {
-            qp_rows = res.rows
-        }
-    }
-    if qp_rows.is_empty() { qp_rows = gsc_query_pages_from_found(root) }
-    let gsc_report = core.seo.detect_cannibalization(qp_rows, cfg)
-    let places = core.seo.PLACES.all<core.seo.Places>(root) catch { core.Refusal { .. } => [] }
-    let rank_issues = core.seo.detect_rank_cannibalization(places)
-    if !a.dry {
-        let _saved = (try core.seo.save_cannibal_report(root, gsc_report)).ok()
-        changed()
-    }
-    a.shown(std.json.encode(CannibalCombined { gsc: gsc_report, rank: rank_issues }))?
+    let out = core.seo.find_shared_searches(core.Place.root(), config, a.maybe("startDate"), a.maybe("endDate"), a.dry) catch { r => fail no(r) }
+    if !a.dry { changed() }
+    a.shown(std.json.encode(out))?
 }
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
-struct LocalGridEntry { config: core.seo.LocalGridConfig, latest_scan: Option<core.seo.LocalGridScan> = .None }
+struct LocalGridEntry { config: core.seo.LocalGridConfig, latest_scan: Option<core.seo.LocalGridScan> = .None, @std.Json(omit_empty) change: Option<core.seo.LocalGridChange> = .None }
 @derive(std.Json)
 struct LocalStatusOut { grids: Vec<LocalGridEntry> }
 @derive(std.Json)
@@ -403,8 +330,6 @@ struct LocalGridPreview { config: core.seo.LocalGridConfig, zoom: u64, points: V
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
 struct LocalRunDry { dry_run: bool = true, id: str, keyword: str, grid_size: u64, total_points: u64, zoom: u64, estimated_max_usd: f64 = 0.0 }
-/// Conservative upper-bound cost per DataForSEO Google Maps Live Advanced SERP call (USD).
-pub const LOCAL_MAPS_POINT_USD: f64 = 0.006
 @derive(std.Json)
 struct LocalRemoved { id: str, removed: bool }
 
@@ -436,7 +361,9 @@ pub fn local(a: server.asked.Asked) -> http.Response needs { Buys } fails { core
             let entries: Vec<LocalGridEntry> = []
             for cfg in configs {
                 let latest = core.seo.latest_local_grid_scan(root, cfg.id) catch { core.Refusal { .. } => .None }
-                entries.push(LocalGridEntry { config: cfg.clone(), latest_scan: latest })
+                // An older scan that cannot be read hides no newer one.
+                let change = core.seo.local_grid_change(root, cfg.id) catch { core.Refusal { .. } => .None }
+                entries.push(LocalGridEntry { config: cfg.clone(), latest_scan: latest, change })
             }
             a.shown(std.json.encode(LocalStatusOut { grids: entries }))?
         }
@@ -464,7 +391,7 @@ pub fn local(a: server.asked.Asked) -> http.Response needs { Buys } fails { core
             core.seo.validate_local_grid_config(cfg) catch { r => fail no(r) }
             let zoom = core.seo.local_grid_zoom(cfg.center_lat, cfg.radius_km)
             let total_points = cfg.grid_size * cfg.grid_size
-            let max_usd = core.money.clean(total_points.to_f64() * LOCAL_MAPS_POINT_USD)
+            let max_usd = core.money.clean(total_points.to_f64() * core.seo.LOCAL_POINT_MOST)
             if a.dry {
                 return a.shown(std.json.encode(LocalRunDry { id: cfg.id, keyword: cfg.keyword, grid_size: cfg.grid_size, total_points, zoom, estimated_max_usd: max_usd }))?
             }
@@ -482,22 +409,21 @@ pub fn local(a: server.asked.Asked) -> http.Response needs { Buys } fails { core
             let base = core.sources.Settings.of("DATAFORSEO_BASE_URL")?
             let base_opt: Option<str> = if ground.text.trim(base) == "" { .None } else { .Some(base) }
             let ran = try core.seo.run_local_grid_scan(cfg, std.Redacted.new<str>(raw_key), base_opt)
-            let cost_cents = std.f64.round(max_usd * 100.0).to_i64()
+            // It fails only before the first point is asked, and then nothing was paid. A price that could not be settled
+            // stays put aside, and counts as the most it can cost.
+            let cost = if ran is .Ok(r) { r.cost } else { 0.0 }
+            let _settled = (try core.spending.settle(hold_id, "dataforseo", "local_grid", cost)).ok()
+            let cost_cents = std.f64.round(cost * 100.0).to_i64()
             match ran {
-                .Ok(scan) => {
-                    let _settled = (try core.spending.settle(hold_id, "dataforseo", "local_grid", max_usd)).ok()
+                .Ok(came) => {
+                    let .Some(scan) = came.scan else { fail no(came.trouble ?? core.network("No point of the grid could be read")) }
                     let _saved_cfg = core.seo.save_local_grid_config(root, cfg, false) catch { r => fail no(r) }
                     let _saved_scan = core.seo.save_local_grid_scan(root, scan, false) catch { r => fail no(r) }
-                    log_research(.{ kind: "local", target: cfg.keyword.clone(), market: cfg.language_code.clone(), summary_json: "{\"points\":$total_points,\"found\":${scan.summary.found}}", cost_cents })
+                    log_research(.{ kind: "local", target: cfg.keyword.clone(), market: cfg.language_code.clone(), summary_json: "{\"points\":$total_points,\"notRead\":${scan.summary.not_read},\"found\":${scan.summary.found}}", cost_cents })
                     changed()
                     a.changed(200, std.json.encode(scan))?
                 }
-                .Err(r) => {
-                    // Preserve the hold as spent unless we failed before reaching upstream (e.g. invalid input).
-                    let settled_usd = if r.code == "INVALID_ARGS" { 0.0 } else { max_usd }
-                    let _settled = (try core.spending.settle(hold_id, "dataforseo", "local_grid", settled_usd)).ok()
-                    fail no(r)
-                }
+                .Err(r) => fail no(r)
             }
         }
         _ => fail core.invalid("Unknown local action \"$action\"", ["Use one of: status, grid, save, remove, run"])
@@ -506,7 +432,8 @@ pub fn local(a: server.asked.Asked) -> http.Response needs { Buys } fails { core
 
 pub fn report(a: server.asked.Asked) -> http.Response needs { Keeps } fails { core.Refusal } {
     let root = core.Place.root()
-    let res = core.seo.write_editorial_report(root, a.maybe("out"), a.maybe("title"), a.maybe("period"), a.dry) catch { r => fail no(r) }
+    let about = core.seo.about_called(a.maybe("about")) catch { r => fail no(r) }
+    let res = core.seo.write_editorial_report(root, a.maybe("out"), a.maybe("title"), a.maybe("period"), a.dry, about) catch { r => fail no(r) }
     if !a.dry {
         server.live.show("made-changed", server.live.Nothing {})
         changed()

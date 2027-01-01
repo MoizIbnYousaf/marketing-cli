@@ -6,6 +6,16 @@ pub const SAVE_INPUT: str = r#"{"answers":[{"engine":"<claude>","question":"<q1>
 const HAND_WAYS: [str; 3] = ["own-engine", "openseo", "pasted"]
 const LONGEST: u64 = 40_000
 
+/// The check that answers of one engine go into: the last one while it is fresh, also when everything that was paid for
+/// is there, because this engine may not have been among them. Otherwise a new one.
+priv fn check_for(s: Setup, version: i64, runs: [Run], today: str) -> Run {
+    if !runs.is_empty() {
+        let last = runs[runs.len() - 1]
+        if last.version == version && core.days.between(last.day(), today) <= OPEN_DAYS { return last.clone() }
+    }
+    new_run(s, version, runs, today)
+}
+
 /// They go into the check that is open, or begin one. All of them are good, or none is saved.
 priv fn save_answers(root: str, p: Program, s: Setup, runs: [Run], input: std.json.Value, today: str, dry: bool) -> (Run, u64) needs { ground.files.Turns, ground.text.Icu } fails { core.Refusal } {
     if core.shape.list(input, "answers").is_empty() { fail core.invalid("answers must be a list with at least one answer", []) }

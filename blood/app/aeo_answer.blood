@@ -35,13 +35,25 @@ priv fn Reply.note(a: Reply) -> str {
     if judged.recommended.len() > 0 { "It recommends ${list([r.name.clone() for r in judged.recommended])}." } else { "It recommends nobody." }
 }
 
+/// What answered, as far as somebody wrote it down.
+pub fn Reply.asked_with(a: Reply) -> str {
+    let by = match a.surface ?? "" { "" => "Nobody wrote down what answered", "app" => "Pasted from the app", "claude-code" => "Asked with Claude Code", other => "Asked with $other" }
+    let model = a.model ?? ""
+    "$by, ${if model == "" { "model not known" } else { "model $model" }}.${if a.searched == .Some(false) { " Answered from memory." } else { "" }}"
+}
+
 priv fn an_answer(s: Studio, mut v: ui.View<Msg>, a: Reply, brands: Vec<BrandName>, room: f32) {
     let look = s.look
     let is_again = if (try a.key.rfind("-")).ok() is .Some(i) { ((try std.num.parse_u64(a.key[i + 1..a.key.len()])).ok() ?? 1) > 1 } else { false }
     let side: Side = .Says { text: "${s.clock.said_day(a.at)}${if is_again { ", asked again" } else { "" }}" }
     part(mut v, look, answer_key(a), engine_name(a.engine), [quiet(look, a.note())], side, room) { mut v =>
-        if a.judged is .Some(judged) { for i in 0..judged.wrong.len() { judged.wrong[i].correction(mut v, "wrong-$i", look, room) } }
+        if a.judged is .Some(judged) {
+            for i in 0..judged.wrong.len() { judged.wrong[i].correction(mut v, "wrong-$i", look, room) }
+            // Its words, and not why it picked somebody else.
+            if judged.passed_over is .Some(says) { paragraph(mut v, "passed-over", "The answer says: \"$says\"", look.ink) }
+        }
         if a.state == "answered" {
+            paragraph(mut v, "asked-with", a.asked_with(), look.ink_3)
             if a.text is .Some(text) { the_words(s, mut v, a, text, brands, room) }
                 else { paragraph(mut v, "away", "Its words are on the computer that asked.", look.ink_3) }
         }

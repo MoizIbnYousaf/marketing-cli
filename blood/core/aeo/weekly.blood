@@ -1,6 +1,9 @@
 /// The same questions again each week.
 namespace core.aeo
 
+/// A month has at most this many weeks that begin in it.
+const A_MONTH: f64 = 5.0
+
 /// What the person sees before the weekly questions are on.
 pub fn weekly_leaves(root: str) -> core.yes.Leaving needs { core.sources.Asks } fails { core.Refusal } {
     let n = now(root)?
@@ -9,7 +12,11 @@ pub fn weekly_leaves(root: str) -> core.yes.Leaving needs { core.sources.Asks } 
     let price = not_agreed().why
     if n.program.agreed is .Some(s) {
         parts.insert("asks", "${s.questions.len()} questions, on ${std.text.join([id_of(e).clone() for e in s.engines], ", ")}")
-        price = plan_ask(n.program, s, n.runs, n.today, .None)?.list.say
+        // Of a whole check, also while one is half done: that is what every later week costs.
+        let list = plan_ask(n.program, s, [], n.today, .None)?.list
+        price = list.say
+        let month = ["${core.money.amount(t.most * A_MONTH, t.unit)} at ${t.source}" for t in list.totals]
+        if !month.is_empty() { parts.insert("each month", "4 or 5 checks, so up to ${std.text.join(month, " and ")}. The monthly limits hold all the same") }
     }
     parts.insert("each time", price)
     .{ what: "The weekly questions to the AI engines", parts }

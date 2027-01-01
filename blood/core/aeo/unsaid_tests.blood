@@ -1,0 +1,84 @@
+/// What an older file does not say is unknown, and never no. The example company stands in `aeo_tests.blood`.
+namespace core.aeo
+
+fn Count.says(c: Count, n: u64, of: u64) -> bool { c.n == n && c.of == of }
+/// One answer as 0.10.0 wrote it: whether the business is named and recommended, and nothing about anybody else.
+fn of_0_10(id: str, more: str) -> str { "{\"schemaVersion\":1,\"runId\":\"r\",\"promptId\":\"$id\",\"platform\":\"chatgpt\",\"locale\":\"en-US\",\"timestamp\":\"2026-12-20T10:00:00Z\",\"status\":\"valid\",\"accuracy\":\"inaccurate\"$more}" }
+fn old_check(root: str, rows: Vec<str>) needs { Computer } fails { std.sys.IoError } { ground.files.write_whole("$root/.aeo/runs/2026-12-20/results.json", "{\"observations\":[${std.text.join(rows, ",")}]}")? }
+
+test "a check of 0.10.0 says nothing about the competitors, and nobody is told that they are not named" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-0-10")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let _ = says_yes(root)?
+        // Ten answers name the business, and two of them recommend it.
+        old_check(root, [of_0_10("q${i + 1}", ",\"brandMentioned\":true,\"recommended\":${i < 3},\"citations\":[]") for i in 1..=10u64])?
+        let n = now(root)?
+        let .Some(score) = n.score else { assert false; return }
+        assert score.you.named.says(10, 10) && score.you.recommended.says(2, 10)
+        // Nobody looked for them, and nobody noted whom else it picks.
+        let rival = score.competitors[0]
+        assert rival.named.of == 0 && rival.recommended.of == 0 && rival.share is .None && score.you.share is .None && score.nobody is .None && !score.all_read
+        assert n.unread == 0 && !n.fixes.any({ f => f.why.contains("nobody") || f.why.contains("none of your competitors") })
+        assert n.why_no_fixes() is .Some(why) && why.contains("from an older version")
+        let .Some(run) = n.last.clone() else { assert false; return }
+        let .Some(s) = n.program.agreed.clone() else { assert false; return }
+        assert says_gaps(gaps_of(run, s), is_searched_for_all(run, s)).contains("it is not known which of them name one")
+        // The next step is to ask again, and it says why.
+        assert Now { pays: .Some(true), ..n.clone() }.next().say == "The check of 20 Dec 2026 is from an older version. It does not say whom else AI recommends. Ask the questions again."
+        // Beside a new check, a competitor did not begin to be named.
+        let after = check(n.today, s, [("chatgpt/q$i-1", Answer { way: "pasted", ..says(["Roast Lane", "Harbor Coffee"], .Some(["Roast Lane"])) }) for i in 2..=11u64])
+        let .Some(c) = compare_runs([run, after], s, []) else { assert false; return }
+        assert !c.say.contains("Roast Lane") && c.others.all({ o => o.named.way == .TooFew }) && c.named.now.n == 10 && c.named.before.n == 10
+    }
+}
+
+test "what one line of 0.10.0 leaves out is unknown for that answer alone" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-0-10-line")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let _ = says_yes(root)?
+        old_check(root, [of_0_10("q2", ",\"brandMentioned\":false,\"citations\":[\"https://harbor.example/\"]"), of_0_10("q3", ""), of_0_10("q4", ",\"recommended\":true")])?
+        let .Some(score) = now(root)?.score else { assert false; return }
+        assert score.counted == 3 && score.you.named.says(1, 2)
+    }
+}
+
+/// A check as 0.17.1 wrote it, which does not say who was looked for.
+fn of_0_17(root: str, has_words: bool) needs { Computer } fails { std.sys.IoError } {
+    let answers = ["\"chatgpt/q$i-1\":{\"at\":\"2026-12-20T10:00:00Z\",\"way\":\"treg\",\"state\":\"answered\",\"say\":null,\"searched\":true,\"sources\":[],\"names\":[{\"name\":\"Roast Lane\",\"at\":5}],\"judged\":null}" for i in 2..=11u64]
+    let (words, asks) = (["\"q$i\":\"Where do I get good beans in town number ${i - 1}?\"" for i in 2..=11u64], ["\"chatgpt/q$i-1\"" for i in 2..=11u64])
+    ground.files.write_whole("$root/.aeo/runs/2026-12-20/run.json", "{\"schemaVersion\":2,\"id\":\"2026-12-20\",\"country\":\"CA\",\"version\":1,\"questions\":{${std.text.join(words, ",")}},\"asks\":[${std.text.join(asks, ",")}],\"answers\":{${std.text.join(answers, ",")}}}")?
+    if has_words { for i in 2..=11u64 { ground.files.write_whole("$root/.aeo/runs/2026-12-20/raw/chatgpt/q$i-1.md", "Try Roast Lane or Bean Bureau\n")? } }
+}
+/// The person agrees to the same questions, with one more competitor.
+fn with_bureau(root: str) -> Now needs { Computer } fails { core.Refusal, core.growth.NotNow } {
+    let both = ground.js.or_null("[{\"name\":\"Roast Lane\",\"domain\":\"roast.example\"},{\"name\":\"Bean Bureau\",\"domain\":\"bureau.example\"}]")
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+        let _ = propose(root, core.shape.with(asked_for(), "competitors", both), false)?
+        agree(root, ground.js.or_null("{\"by\":\"Mina Park\"}"), false)?.now
+    }
+}
+
+test "a competitor that comes with a new yes is looked for in the words that are here, and is unknown where they are not" {
+    provide { Computer } {
+        for has_words in [true, false] {
+            let tmp = std.r#test.TempDir.with_prefix("aeo-0-17")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let root = tmp.path()
+            let _ = says_yes(root)?
+            of_0_17(root, has_words)?
+            let .Some(score) = with_bureau(root)?.score else { assert false; return }
+            let of_bureau = score.competitors.find({ c => c.name == "Bean Bureau" })
+            assert of_bureau is .Some(b) && (if has_words { b.named.says(10, 10) } else { b.named.says(0, 0) })
+            assert score.competitors.find({ c => c.name == "Roast Lane" }) is .Some(r) && r.named.says(10, 10) && score.you.named.says(0, 10)
+            // Only a name that was looked for both times can be named more often.
+            let n = now(root)?
+            let .Some(s) = n.program.agreed.clone() else { assert false; return }
+            let after = check(n.today, s, [("chatgpt/q$i-1", says(["Roast Lane", "Bean Bureau"])) for i in 2..=11u64])
+            assert compare_runs([n.runs[0].clone(), after], s, []) is .Some(c) && !c.say.contains("Bean Bureau")
+        }
+    }
+}

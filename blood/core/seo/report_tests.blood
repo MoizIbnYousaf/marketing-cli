@@ -1,0 +1,64 @@
+/// What the report says beside the numbers: the first change that is left, how old each number is, and what nobody
+/// looked at.
+namespace core.seo
+
+fn page_at(address: str) -> Page { .{ address: address.clone(), title: "Beans", description: "", words: 300, schema: [] } }
+fn fault_on(id: str, level: str, pages: Vec<At>) -> Fault { .{ id: id.clone(), level: level.clone(), what: "Something", why: "It costs visitors.", fix: "Repair it", pages: pages.clone() } }
+fn stands_at(address: str, on: Vec<str> = []) -> At { .{ address: address.clone(), more: .None, on: on.clone() } }
+fn a_check(faults: Vec<Fault>, read: u64, fine: u64) -> Health {
+    .{ site: "https://harbor.example/", at: "2026-12-01T10:00:00.000Z", read, fine, faults: faults.clone(), stopped: .None, closed: 0, pages: [page_at("https://harbor.example/$n") for n in ["", "a", "b", "c", "d"]], before: .None }
+}
+
+test "a page with three faults is one page, by its worst, and what is no page that was read is not in the bar" {
+    let a = "https://harbor.example/a"
+    let counts = severity_of(a_check([
+        fault_on("not-https", "hurts", [stands_at("https://harbor.example/")]), fault_on("down", "stops", [stands_at("https://harbor.example/gone")])
+        fault_on("no-title", "stops", [stands_at(a)]), fault_on("thin", "hurts", [stands_at(a), stands_at("https://harbor.example/b")]), fault_on("slow", "tidy", [stands_at(a), stands_at("https://harbor.example/c")])
+    ], 6, 2))
+    assert counts is .Some(s) && s.stops == 1 && s.hurts == 1 && s.tidy == 1 && s.fine == 2 && s.pages() == 5
+    // Every page that has a dead link counts, also where an older check named only the first of them.
+    let link = At { address: a.clone(), more: .Some("leads to /old, also on /b"), leads_to: .Some("https://harbor.example/old"), on: [a, "https://harbor.example/b"] }
+    assert severity_of(a_check([fault_on("dead-link", "stops", [link.clone()])], 5, 3)) is .Some(s) && s.stops == 2 && s.fine == 3
+    link.on = []
+    assert severity_of(a_check([fault_on("dead-link", "stops", [link])], 5, 3)) is .Some(s) && s.stops == 2 && s.fine == 3
+    let older = a_check([], 5, 5)
+    older.pages = []
+    assert severity_of(older) is .None
+}
+
+test "the report opens with the first change that is left, and says how old its numbers are and what nobody looked at" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("seo-report")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let empty = build_editorial_report(root, .None, .None)?
+        assert empty.title == "SEO Report" && empty.verdict_headline == "Nothing is measured yet" && empty.moves.is_empty() && empty.nothing_to_do.contains("Say which site is yours") && empty.methodology.is_empty() && empty.since == ""
+        for line in ["nothing here says they are fine", "No numbers from Search Console are here", "nothing here says you are not found", "whether AI recommends you. No question was answered yet."] { assert empty.not_checked.any({ one => one.contains(line) }) }
+
+        let h = a_check([fault_on("no-title", "stops", [stands_at("https://harbor.example/a")]), fault_on("thin", "hurts", [stands_at("https://harbor.example/b")]), fault_on("slow", "tidy", [stands_at("https://harbor.example/c")])], 5, 3)
+        h.closed = 2
+        h.stopped = .Some("The site asked to be left alone for a while")
+        HEALTH.put(root, h.at, ground.js.of(h))?
+        let fixes = standing(root)?.fixes
+        assert fixes.len() == 3 && [m.title.clone() for m in steps_of(fixes)] == [fixes[0].name.clone(), fixes[1].name.clone()]
+        fixes[0].in_plan = .Some("skip")
+        assert [m.title.clone() for m in steps_of(fixes)] == [fixes[1].name.clone()]
+        fixes[0].in_plan = .Some("running")
+        assert steps_of(fixes)[0].state == "agreed, in work" && steps_of([]).is_empty()
+
+        let r = build_editorial_report(root, .None, .None)?
+        assert r.verdict_headline == "${fixes[0].name}." && r.verdict_summary.contains("harbor.example/a") && r.moves[0].priority == "P0" && r.moves[1].priority == "P1"
+        assert r.methodology == ["Your site: 5 pages checked on 1 Dec 2026. robots.txt closes 2 pages more, so nobody read them. It ended early: The site asked to be left alone for a while."]
+        assert r.metrics[0].label == "Healthy pages, 1 Dec 2026" && r.metrics[0].value == "3 of 5" && r.severity is .Some(s) && s.pages() == 5
+        assert r.data_tables.any({ t => t.title.ends_with(", 1 Dec 2026") })
+        let html = core.seo.report_html.render(r)
+        assert html.contains("Of 5 pages read.") && html.contains("<strong>Not checked:</strong>") && !html.contains("\u{2014}")
+
+        // Worse than the last time stands right under the first line.
+        h.at = "2026-12-08T10:00:00.000Z"
+        h.before = .Some(.{ at: "2026-12-01T10:00:00.000Z", read: 5, fine: 5, fixed: 0, fresh: 2 })
+        HEALTH.put(root, h.at, ground.js.of(h))?
+        let worse = build_editorial_report(root, .None, .None)?
+        assert worse.worse && worse.since.contains("Less healthy than") && worse.since.contains("0 faults fixed, 2 new")
+    }
+}

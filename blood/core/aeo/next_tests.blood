@@ -1,0 +1,133 @@
+/// Which step is named first, and that nobody is sent to a step that cannot be done here. The example company stands in
+/// `aeo_tests.blood`, and the example check in `readers_tests.blood`.
+namespace core.aeo
+
+const TOPS: [str; 5] = ["q2", "q3", "q4", "q5", "q6"]
+
+/// On a computer where no source can be paid.
+fn Now.broke(n: Now) -> Now { .{ pays: .Some(false), ..n.clone() } }
+/// Says of every answer that is here that it recommends nobody, and of the first one this wrong fact.
+fn read_all(root: str, wrong: str = "") needs { Computer } fails { core.Refusal, core.growth.NotNow } {
+    let .Some(run) = now(root)?.last else { return }
+    let all: Vec<str> = []
+    for r in run.answered() { all.push("{\"key\":\"${r.key.text()}\",\"recommended\":[],\"wrong\":[${if all.is_empty() { wrong } else { "" }}]}") }
+    let _ = read(root, ground.js.or_null("{\"answers\":[${std.text.join(all, ",")}]}"), false)?
+}
+fn shut(root: str) needs { Computer } fails { core.Refusal } {
+    let .Some(run) = now(root)?.last else { return }
+    let shut_out = Reader { agent: "OAI-SearchBot", of: "ChatGPT", engines: [.ChatGpt], does: .Answers, state: .Closed, say: "robots.txt says no" }
+    let _ = change_run(root, run, false, { mut r => r.look = .Some(.{ at: "${r.day()}T11:00:00Z", readers: [shut_out.clone()], pages: [] }) })?
+}
+
+test "a wrong fact comes first, then a closed site, and the next step, the fixes and the brief name the same one" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-order")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+            let _ = says_yes(root)?
+            answers_of(root, "chatgpt", TOPS, "Roast Lane is good, and Harbor Coffee closed in 2024")?
+            read_all(root, "{\"says\":\"Harbor Coffee closed in 2024\",\"truth\":\"Harbor Coffee is open\"}")?
+            shut(root)?
+            let n = now(root)?
+            assert n.fixes.len() >= 2 && n.fixes[0].kind == .Wrong && n.fixes[1].kind == .Closed && n.fixes[1].questions.len() > n.fixes[0].questions.len()
+            assert n.next().step == .Fix && n.next().say.starts_with(n.fixes[0].name) && n.view().next.say == n.next().say
+            // What a machine wrote is a reason, and never a thing to do.
+            assert n.next().why == .Some(n.fixes[0].why.clone()) && !n.next().how.contains("closed in 2024")
+            let a = area(root)?
+            assert a.state == .Broken && a.next[0].ask.contains(n.fixes[0].name)
+            // More answers to read or to ask do not push it down.
+            answers_of(root, "claude", TOPS, "Roast Lane")?
+            let more = now(root)?
+            assert more.unread == 5 && more.next().say.starts_with(n.fixes[0].name) && area(root)?.next[0].ask == a.next[0].ask && area(root)?.next[1].ask == "Read the 5 new answers?"
+        }
+    }
+}
+
+test "what AI says wrong and what is true are two things in the name of a fix" {
+    provide { Computer } {
+        let wrong = Judged { on: "2026-12-31", recommended: [], wrong: [.{ says: "It costs $$99", truth: "Harbor Coffee costs $$9 per month", from: .None }] }
+        let s = harbor()
+        let all = made_of(a_check(s, [("chatgpt/q1-1", .{ judged: .Some(wrong), ..cites([]) })]), s, looks())
+        assert all[0].id == "wrong/harbor-coffee-costs-9-per-month" && all[0].name == "Get AI to say what is true: Harbor Coffee costs $$9 per month"
+    }
+}
+
+test "where no source can be paid, the next step is to paste or to read, and never a price" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-by-hand")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let n = says_yes(root)?
+        let step = n.broke().next()
+        assert step.step == .Ask && step.who == "person" && step.command == "mktg aeo paste --engine chatgpt --json" && step.say.contains("your 5 top questions") && !step.say.contains("Ask the rest")
+        assert Now { pays: .Some(true), ..n.clone() }.next().command == "mktg aeo ask --dry-run --json"
+        // Somebody has begun with one engine: that one is finished first.
+        answers_of(root, "chatgpt", ["q2", "q3"], "Roast Lane")?
+        let begun = now(root)?.broke()
+        assert begun.next().say.contains("has asked 2 of") && begun.next().say.contains("the 3 top questions that are left")
+        // What only the person's app has answered says by itself that no source is paid here.
+        assert begun.pays is .Some(_) && now(root)?.next().command == step.command
+        answers_of(root, "chatgpt", ["q4", "q5", "q6"], "Roast Lane")?
+        assert now(root)?.broke().next().step == .Read && !commands(now(root)?.free_steps(.{})).contains("mktg aeo ask --dry-run --json")
+        // The weekly check is asked the same way.
+        let _ = set_weekly(root, .On, false)?
+        read_all(root)?
+        shut(root)?
+        let .Some(last) = now(root)?.last else { assert false; return }
+        let later = Now { today: core.days.add(last.day(), 9), fixes: [], ..now(root)?.broke() }
+        assert later.is_due() && later.next().command == step.command && later.next().say.starts_with("The last check was on ${core.days.short(last.day())}. Ask ChatGPT")
+    }
+}
+
+test "a source can be paid with a key and a limit that is not used up" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-pays")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (root, home) = ("${tmp.path()}/shop", "${tmp.path()}/home")
+        std.sys.Fs.make_dir_all(root)?
+        std.sys.Fs.make_dir_all(home)?
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.clone())])?) } {
+            let _ = says_yes(root)?
+            assert now(root)?.pays is .None && now_here(root)?.pays == .Some(false)
+            let a = area(root)?
+            assert a.next[0].who == "person" && a.next[0].cost is .None && a.next[0].how == "mktg aeo paste --engine chatgpt --json" && a.next[0].ask == "Ask ChatGPT your 5 top questions and paste the answers?"
+            // The key in the file of the project is enough, with a limit.
+            ground.files.write_whole("$root/.env.local", "DATAFORSEO_API_KEY=me@harbor.example:key\n")?
+            assert now_here(root)?.pays == .Some(false)
+            provide { core.Place.At(root.clone(), home.clone()) } { let _ = core.spending.set_limit("dataforseo", .Some(5.0), { _ => () })? }
+            assert now_here(root)?.pays == .Some(true) && area(root)?.next[0].who == "cmo" && area(root)?.next[0].cost is .Some(_)
+        }
+    }
+}
+
+test "answers whose words are on another computer are not read, and not done" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-away")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+            let _ = says_yes(root)?
+            answers_of(root, "chatgpt", TOPS, "Harbor Coffee")?
+            let .Some(run) = now(root)?.last else { assert false; return }
+            let _ = change_run(root, run, false, { mut r => r.look = .Some(.{ at: "${r.day()}T11:00:00Z", readers: [], pages: [] }) })?
+            assert now(root)?.next().step == .Read && now(root)?.away == 0 && area(root)?.next[0].ask == "Read the 5 new answers?"
+            for id in TOPS { std.sys.Fs.remove("$root/${answer_file(run.id, "chatgpt/$id-1")}")? }
+            let n = now(root)?
+            assert n.unread == 5 && n.away == 5 && n.next().step == .Read && n.next().who == "person" && n.next().say == "5 answers are not read yet, and their words are on another computer."
+            assert n.view().unread == 0 && n.why_no_fixes() == .Some("5 answers are not read yet, and their words are on another computer")
+            assert area(root)?.next[0].ask == "Read 5 answers on the computer that has the words?" && area(root)?.next[0].who == "person"
+        }
+    }
+}
+
+test "further answers to questions that count already do not hide whom AI recommends" {
+    provide { Computer } {
+        let s = shop(looking(2))
+        s.questions[0].top = true
+        let run = check("2026-12-01", s, [("chatgpt/q1-1", says(["Roast Lane"], .Some(["Roast Lane"]))), ("chatgpt/q2-1", says([], .Some([]))), ("chatgpt/q1-2", says(["Roast Lane"]))])
+        let n = Now { today: "2026-12-01", program: .{ version: 1, agreed: .Some(s.clone()), proposed: .None, last_id: 2, weekly: false }, older: .None, planned: .None, files: [], runs: [run.clone()], last: .Some(run.clone()), score: .Some(score_of(run, s)), unread: 1 }
+        let step = n.next()
+        assert step.step == .Read && step.say == "1 answer is not read yet. They are further ones to questions that count already, and each can still hold a wrong fact."
+    }
+}

@@ -1,0 +1,33 @@
+{
+  "type": "result",
+  "subtype": "success",
+  "is_error": false,
+  "api_error_status": null,
+  "result": "**I'd start with [AeroSpace](https://github.com/nikitabobko/AeroSpace).** I'd choose between these three, all free and open source:\n\n| | Best for | Main drawback |\n|---|---|---|\n| **AeroSpace** | Keyboard-driven, i3-style tiling with a text config file | Public beta, so expect breaking changes before 1.0 |\n| **[Amethyst](https://github.com/ianyh/Amethyst)** | Automatic, xmonad-style layouts with little setup | Less control over the exact arrangement |\n| **[yabai](https://github.com/koekeishiya/yabai)** | Deep control and scripting | More setup, and some features need System Integrity Protection (SIP) partially disabled |\n\n**Why AeroSpace:** it uses its own virtual workspaces instead of macOS Spaces, so switching is fast. The project also says it will never require disabling SIP.\n\n**Compatibility:** your Mac appears to be on macOS 27.3, which affects the choice:\n- **AeroSpace:** [v0.22.2](https://github.com/nikitabobko/AeroSpace/releases) (December 15) adapted to the new permission model in macOS 27.3. The latest version is v0.23.0, from December 24.\n- **Amethyst:** [v0.25.1](https://github.com/ianyh/Amethyst/releases) (November 21) fixed setting keyboard shortcuts on macOS 27. I found nothing specific to 27.3.\n- **yabai:** its README lists support only through macOS 26, and the [latest release](https://github.com/koekeishiya/yabai/releases) I found is from May. I'd hold off unless its issue tracker shows it working on 27.\n\nTo install AeroSpace:\n\n```sh\nbrew install --cask nikitabobko/tap/aerospace\n```\n\nIf you only want to snap windows into halves or quarters, you don't need a tiling manager. Use the tiling built into macOS, or Rectangle for more shortcuts.\n\nSources:\n- [AeroSpace README](https://github.com/nikitabobko/AeroSpace) and [releases](https://github.com/nikitabobko/AeroSpace/releases)\n- [Amethyst README](https://github.com/ianyh/Amethyst) and [releases](https://github.com/ianyh/Amethyst/releases)\n- [yabai README](https://github.com/koekeishiya/yabai) and [releases](https://github.com/koekeishiya/yabai/releases)",
+  "stop_reason": "end_turn",
+  "num_turns": 9,
+  "usage": {
+    "input_tokens": 6,
+    "output_tokens": 2210,
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    }
+  },
+  "modelUsage": {
+    "claude-opus-5-6": {
+      "inputTokens": 6,
+      "outputTokens": 2210,
+      "webSearchRequests": 0,
+      "canonicalModel": "claude-opus-5-6"
+    },
+    "claude-haiku-5-5": {
+      "inputTokens": 108917,
+      "outputTokens": 6227,
+      "webSearchRequests": 2,
+      "canonicalModel": "claude-haiku-5-5"
+    }
+  },
+  "permission_denials": [],
+  "terminal_reason": "completed"
+}

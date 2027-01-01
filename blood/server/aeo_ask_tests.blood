@@ -1,0 +1,69 @@
+/// The questions to the AI engines at the door of Studio: a yes holds for the price it was given for, and a week that was
+/// not asked says so.
+namespace server
+
+/// 20 questions the person said yes to, on Claude alone. Five of them matter most.
+fn agreed_questions(root: str) needs { ground.files.Turns, std.sys.Env, ground.text.Icu } fails { core.Refusal, core.growth.NotNow } {
+    let all = ["{\"text\":\"Where do I get good beans in town number $i?\",\"stage\":\"find\",\"buyer\":\"someone new\",\"top\":${i <= 5}}" for i in 1..=20]
+    let set = "{\"brand\":{\"name\":\"Harbor Coffee\",\"domain\":\"harbor.example\"},\"competitors\":[{\"name\":\"Roast Lane\"}],\"country\":\"CA\",\"engines\":[\"claude\"],\"questions\":[${std.text.join(all, ",")}]}"
+    let _ = core.aeo.propose(root, ground.js.or_null(set), false)?
+    let _ = core.aeo.agree(root, ground.js.or_null("{\"by\":\"Mina Park\"}"), false)?
+}
+
+test "a yes in Studio holds for the price and the check it was given for" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("search")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.path().clone()
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TOKEN.clone()))
+            ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), project.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None, server.limit.Limit.Kept, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept, server.ways.Ways.Kept, NoMktg
+            server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept, server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept, server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([]), ground.web.Curl, ground.web.MemoryFile, NoWay, core.calls.Kept, core.sources.Settings.Of(["DATAFORSEO_API_KEY=me@harbor.example:made-up"]), core.sources.Known.Here, server.seo.Check.One, server.leads.Jobs.Kept, server.aeo.Round.One, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            // Before there are any questions the page has something to do that is free.
+            let first = call(http.TestReq.get("/api/aeo").host("127.0.0.1:4900").bearer(TOKEN), project).body_text() ?? ""
+            assert first.contains("\"command\":\"mktg aeo look <address of the site> --json\"")
+            agreed_questions(project)?
+            let _ = core.spending.set_limit("dataforseo", .Some(5.0), { _ => () })?
+            let dry = said("aeo.ask", "{}", true, project, "?dryRun=true&confirm=true")
+            let list = ground.js.or_null(dry[4..dry.len()].clone())
+            let data = core.shape.child(list, "data")
+            let (check, sum) = (core.shape.said(data, "check"), core.shape.number(core.shape.list(data, "totals")[0], "most") ?? 0.0)
+            assert dry.starts_with("200 ") && check != "" && sum > 0.0 && core.shape.count(data, "left") == 30
+            assert said("aeo.ask", "{\"top\":true}", true, project, "?dryRun=true&confirm=true").contains("\"left\":5")
+
+            let dearer = said("aeo.ask", "{\"check\":\"$check\",\"most\":{\"dataforseo\":${sum / 2.0}}}", true, project, "?confirm=true")
+            assert dearer.starts_with("409 ") && dearer.contains("the yes was for") && dearer.contains("Nobody was asked") && server.aeo.Round.state().busy is .None
+            assert said("aeo.ask", "{\"most\":{\"dataforseo\":\"5\"}}", true, project, "?confirm=true").starts_with("400 ") && server.aeo.Round.state().busy is .None
+            assert said("aeo.ask", "{\"check\":\"$check\",\"most\":{\"dataforseo\":$sum}}", true, project, "?confirm=true").starts_with("200 ") && server.aeo.Round.state().busy == .Some(.Asking)
+        }
+    }
+}
+
+test "a week that could not be asked says why on the page" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("search")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.path().clone()
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TOKEN.clone()))
+            ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), project.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None, server.limit.Limit.Kept, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept, server.ways.Ways.Kept, NoMktg
+            server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept, server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept, server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([]), ground.web.Curl, ground.web.MemoryFile, NoWay, core.calls.Kept, core.sources.Settings.Of(["DATAFORSEO_API_KEY=me@harbor.example:made-up"]), core.sources.Known.Here, server.seo.Check.One, server.leads.Jobs.Kept, server.aeo.Round.One, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            agreed_questions(project)?
+            server.aeo.weekly()?
+            assert server.aeo.Round.state().trouble is .None
+            let _ = core.aeo.set_weekly(project, .On, false)?
+            // There is no monthly limit, so nobody may be paid.
+            server.aeo.weekly()?
+            assert server.aeo.Round.state().trouble is .Some(why) && why.starts_with("The weekly questions were not asked: ") && why.contains("limit")
+            let _ = core.spending.set_limit("dataforseo", .Some(5.0), { _ => () })?
+            server.aeo.weekly()?
+            assert server.aeo.Round.state().trouble is .None && server.aeo.Round.state().busy == .Some(.Asking)
+        }
+    }
+}

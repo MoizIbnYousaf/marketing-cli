@@ -16,12 +16,30 @@ pub struct SearchOpportunity {
     pub clicks: f64
     pub position: f64
     pub sessions: f64
-    pub business_value: f64
+    /// By the one measure of the whole list. Nothing when the source has none for this page: that is unknown and not 0,
+    /// and the score is then made of the other two parts.
+    pub business_value: Option<f64> = .None
     pub business_value_metric: str
     pub demand_pct: f64
-    pub business_value_pct: f64
+    pub business_value_pct: Option<f64> = .None
     pub reachability_pct: f64
     pub provider: str
+}
+
+/// What the business part of the score rests on, with its number: "key event rate 8.0%".
+pub fn SearchOpportunity.business_says(o: SearchOpportunity) -> str {
+    let name = measure_words(o.business_value_metric)
+    let .Some(n) = o.business_value else { return "$name unknown" }
+    match o.business_value_metric {
+        "sessions" | "visits" => "${core.say.commas(n)} $name"
+        "key_event_rate" | "engagement_rate" | "1 - bounce_rate" => "$name ${std.text.fmt_f64_fixed(n * 100.0, 1)}%"
+        _ => "$name ${core.say.commas(n)}"
+    }
+}
+
+/// How a measure is called where a person reads it.
+pub fn measure_words(metric: str) -> str {
+    match metric { "key_event_rate" => "key event rate", "engagement_rate" => "engagement", "1 - bounce_rate" => "visits that did not bounce", "sessions" | "visits" => "visits", _ => metric.replace("_", " ") }
 }
 
 /// Complete cross-source opportunity report with explicit join coverage, truncation, and honesty warnings.
@@ -35,8 +53,21 @@ pub struct OpportunityReport {
     pub join_coverage: f64
     pub business_value_metric: str
     pub truncated: bool
+    /// The analytics source left something out, so the scores rest on a part of the visits. `warnings` has what.
+    pub limited: bool = false
     pub warnings: Vec<str> = []
+    /// The pages with the most demand that no analytics page matched. Their score is unknown.
+    pub unscored: Vec<UnscoredPage> = []
+    /// What came of asking each source. Empty in an older file, where nobody wrote it down.
+    pub sources: Vec<SourceState> = []
+    pub start_date: Option<str> = .None
+    pub end_date: Option<str> = .None
 }
+
+/// A page at place 4 to 20 that the analytics source does not know.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct UnscoredPage { pub url: str, pub impressions: f64, pub clicks: f64, pub position: f64 }
 
 priv fn round_n(v: f64, scale: f64) -> f64 {
     if !std.f64.is_finite(v) { return 0.0 }
@@ -67,6 +98,8 @@ pub fn normalize_opportunity_url(raw: str, site_host: Option<str>) -> str {
     let query = if u.query is .Some(q) && q != "" { "?$q" } else { "" }
     if bare_host == "relative.invalid" { "$path$query" } else { "$bare_host$path$query" }
 }
+
+const MOST_UNSCORED: u64 = 10
 
 priv fn infer_gsc_site_host(gsc_pages: [GscPageRow]) -> Option<str> {
     let counts: ground.by_name.ByName<u64> = ground.by_name.ByName.new()
@@ -162,26 +195,25 @@ priv fn aggregate_analytics_pages(pages: [OrganicLandingPage], site_host: Option
     acc
 }
 
-priv fn AnalyticsPageAgg.business_value(a: AnalyticsPageAgg) -> (f64, str) {
-    if a.key_event_weight > 0.0 {
-        return (a.key_event_sum / a.key_event_weight, "key_event_rate")
+/// The one measure for a whole list: two of them in one list cannot be put in an order. A key event rate says something
+/// only when some page has one above 0, because GA4 gives 0 as well when a site has no key events at all.
+priv fn business_measure(pages: [AnalyticsPageAgg]) -> str {
+    if pages.is_empty() { return "none" }
+    if pages.any({ a => a.key_event_weight > 0.0 && a.key_event_sum > 0.0 }) { return "key_event_rate" }
+    if pages.any({ a => a.engage_weight > 0.0 }) { return "engagement_rate" }
+    if pages.any({ a => a.bounce_weight > 0.0 }) { return "1 - bounce_rate" }
+    // Umami counts visits and no rate.
+    if pages.any({ a => a.provider == "umami" }) { "visits" } else { "sessions" }
+}
+
+priv fn AnalyticsPageAgg.business_value(a: AnalyticsPageAgg, measure: str) -> Option<f64> {
+    match measure {
+        "key_event_rate" if a.key_event_weight > 0.0 => .Some(a.key_event_sum / a.key_event_weight)
+        "engagement_rate" if a.engage_weight > 0.0 => .Some(a.engage_sum / a.engage_weight)
+        "1 - bounce_rate" if a.bounce_weight > 0.0 => .Some(std.f64.clamp(1.0 - a.bounce_sum / a.bounce_weight, 0.0, 1.0))
+        "sessions" | "visits" => .Some(if a.visits > 0.0 { a.visits } else { a.sessions })
+        _ => .None
     }
-    if a.provider == "ga4" {
-        if a.engage_weight > 0.0 { return (a.engage_sum / a.engage_weight, "engagement_rate") }
-        if a.bounce_weight > 0.0 { return (std.f64.clamp(1.0 - a.bounce_sum / a.bounce_weight, 0.0, 1.0), "1 - bounce_rate") }
-        return (a.sessions, "sessions")
-    }
-    if a.provider == "posthog" || a.provider == "plausible" {
-        if a.bounce_weight > 0.0 { return (std.f64.clamp(1.0 - a.bounce_sum / a.bounce_weight, 0.0, 1.0), "1 - bounce_rate") }
-        if a.engage_weight > 0.0 { return (a.engage_sum / a.engage_weight, "engagement_rate") }
-        return (a.sessions, "sessions")
-    }
-    if a.provider == "umami" {
-        return (if a.visits > 0.0 { a.visits } else { a.sessions }, "visits")
-    }
-    if a.engage_weight > 0.0 { return (a.engage_sum / a.engage_weight, "engagement_rate") }
-    if a.bounce_weight > 0.0 { return (std.f64.clamp(1.0 - a.bounce_sum / a.bounce_weight, 0.0, 1.0), "1 - bounce_rate") }
-    (if a.visits > 0.0 { a.visits } else { a.sessions }, "visits")
 }
 
 /// Computes mid-rank percentile scores in `[0.0, 1.0]`:
@@ -213,22 +245,31 @@ struct JoinedCandidate {
     priv impressions: f64
     priv clicks: f64
     priv position: f64
-    priv sessions: f64
-    priv business_value: f64
-    priv metric: str
-    priv provider: str
+    priv page: AnalyticsPageAgg
 }
 
 /// Upstream truncation flags for honest opportunity reporting.
-@derive(Copy, std.Json)
+@derive(std.Json)
 @std.Json(rename_all: "camelCase")
 pub struct OpportunityOptions {
     pub gsc_truncated: bool = false
     pub analytics_truncated: bool = false
+    /// What the analytics report says about itself. See [[AnalyticsReport]].
+    pub analytics_limited: bool = false
+    pub analytics_warnings: Vec<str> = []
+    /// Whether the GA4 property has key events at all. Nothing: not asked, or GA4 did not say.
+    pub has_key_events: Option<bool> = .None
+}
+
+priv fn most_seen(pages: [UnscoredPage]) -> Vec<UnscoredPage> {
+    let out = pages.to_vec()
+    out.sort_by({ a, b => if a.impressions != b.impressions { by_most(a.impressions, b.impressions) } else { std.text.cmp(a.url, b.url) } })
+    [p.clone() for p in out[0..std.num.min(out.len(), MOST_UNSCORED)]]
 }
 
 /// Scores striking-distance GSC pages (position 4..20) joined against organic analytics landing pages using
 /// `score = round(100 * (0.5 * pct(log1p(impressions)) + 0.3 * pct(business_value) + 0.2 * pct(20.0 - position)))`.
+/// The business value is by one measure for all pages. A page without it is scored by the other two parts alone.
 pub fn score_search_opportunities(gsc_pages: [GscPageRow], analytics_pages: [OrganicLandingPage]) -> OpportunityReport {
     score_search_opportunities_with(gsc_pages, analytics_pages, OpportunityOptions {})
 }
@@ -242,46 +283,48 @@ pub fn score_search_opportunities_with(gsc_pages: [GscPageRow], analytics_pages:
     let analytics_map = aggregate_analytics_pages(analytics_pages, site_host)
 
     let joined: Vec<JoinedCandidate> = []
+    let unscored: Vec<UnscoredPage> = []
     let gsc_candidates: u64 = 0
     for (key, g) in gsc_map.entries() {
         let weight = if g.impressions > 0.0 { g.impressions } else { 1.0 }
         let pos = g.pos_weighted / weight
         if pos < 4.0 || pos > 20.0 || g.impressions <= 0.0 { continue }
         gsc_candidates += 1
-        let .Some(a) = analytics_map.lookup(key) else { continue }
-        let (bv, metric) = a.business_value()
+        let .Some(a) = analytics_map.lookup(key) else {
+            unscored.push(.{ url: g.display_url.clone(), impressions: g.impressions, clicks: g.clicks, position: round_n(pos, 100.0) })
+            continue
+        }
         joined.push(JoinedCandidate {
-            url: g.display_url.clone(), key: key.clone(), impressions: g.impressions, clicks: g.clicks, position: round_n(pos, 100.0)
-            sessions: if a.sessions > 0.0 { a.sessions } else { a.visits }, business_value: bv, metric, provider: a.provider
+            url: g.display_url.clone(), key: key.clone(), impressions: g.impressions, clicks: g.clicks, position: round_n(pos, 100.0), page: a
         })
     }
 
     let demand_raw = [std.f64.log1p(std.f64.max(0.0, j.impressions)) for j in joined]
-    let business_raw = [j.business_value for j in joined]
+    let measure = business_measure([j.page.clone() for j in joined])
+    let values = [j.page.business_value(measure) for j in joined]
     let reach_raw = [20.0 - j.position for j in joined]
 
     let demand_pcts = percentile_ranks(demand_raw)
-    let business_pcts = percentile_ranks(business_raw)
+    // Only the pages that have the measure stand against each other.
+    let business_pcts = percentile_ranks([v for known in values if known is .Some(v)])
     let reach_pcts = percentile_ranks(reach_raw)
 
     let opportunities: Vec<SearchOpportunity> = []
-    let metrics_seen: std.BTreeSet<str> = std.BTreeSet.new()
-    let ga4_fallback_used = false
+    let ranked: u64 = 0
     for i in 0..joined.len() {
         let j = joined[i]
         let dp = demand_pcts[i]
-        let bp = business_pcts[i]
+        let bp: Option<f64> = if values[i] is .Some(_) { ranked += 1; .Some(business_pcts[ranked - 1]) } else { .None }
         let rp = reach_pcts[i]
-        let raw_score = std.f64.round(100.0 * (0.5 * dp + 0.3 * bp + 0.2 * rp))
+        let raw_score = std.f64.round(100.0 * (if bp is .Some(b) { 0.5 * dp + 0.3 * b + 0.2 * rp } else { (0.5 * dp + 0.2 * rp) / 0.7 }))
         let score = std.f64.clamp(raw_score, 0.0, 100.0).to_u64()
-        // Track distinct metrics used across joined pages; duplicate insertions are expected.
-        let _new = metrics_seen.insert(j.metric.clone())
-        if j.provider == "ga4" && j.metric == "engagement_rate" { ga4_fallback_used = true }
         opportunities.push(SearchOpportunity {
             url: j.url.clone(), normalized_key: j.key.clone(), score, impressions: j.impressions, clicks: j.clicks
-            position: j.position, sessions: j.sessions, business_value: round_n(j.business_value, 10_000.0)
-            business_value_metric: j.metric.clone(), demand_pct: round_n(dp, 1_000.0)
-            business_value_pct: round_n(bp, 1_000.0), reachability_pct: round_n(rp, 1_000.0), provider: j.provider.clone()
+            position: j.position, sessions: if j.page.sessions > 0.0 { j.page.sessions } else { j.page.visits }
+            business_value: if values[i] is .Some(v) { .Some(round_n(v, 10_000.0)) } else { .None }
+            business_value_metric: measure.clone(), demand_pct: round_n(dp, 1_000.0)
+            business_value_pct: if bp is .Some(b) { .Some(round_n(b, 1_000.0)) } else { .None }
+            reachability_pct: round_n(rp, 1_000.0), provider: j.page.provider.clone()
         })
     }
 
@@ -295,23 +338,33 @@ pub fn score_search_opportunities_with(gsc_pages: [GscPageRow], analytics_pages:
     let joined_count = opportunities.len()
     let unmatched = gsc_candidates - joined_count
     let join_coverage = if gsc_candidates == 0 { 0.0 } else { round_n(joined_count.to_f64() / gsc_candidates.to_f64(), 1_000.0) }
-    let metric_list = metrics_seen.to_vec_cloned()
-    let business_value_metric = if metric_list.is_empty() { "none" } else if metric_list.len() == 1 { metric_list[0].clone() } else { "mixed" }
+    let business_value_metric = measure.clone()
     let truncated = gsc_truncated || analytics_truncated
     let warnings: Vec<str> = []
     if gsc_truncated { warnings.push("GSC page data was truncated at the row limit; additional striking-distance opportunities may exist") }
     if analytics_truncated { warnings.push("Analytics landing-page data was truncated at the row limit; some GSC pages may appear unmatched") }
-    if gsc_candidates > 0 && joined_count == 0 {
-        warnings.push("None of the $gsc_candidates striking-distance GSC pages matched analytics landing pages; verify site domain and URL paths")
+    for w in opts.analytics_warnings { warnings.push(w.clone()) }
+    if gsc_candidates > 0 && joined_count == 0 && !analytics_pages.is_empty() {
+        let theirs = infer_gsc_site_host([.{ page: p.path_or_url.clone(), clicks: 0.0, impressions: 0.0, position: 0.0 } for p in analytics_pages])
+        let hosts = if site_host is .Some(ours) && theirs is .Some(other) && ours != other { ": Search Console is about $ours, and the analytics about $other" } else { "" }
+        warnings.push("$gsc_candidates of your pages stand at place 4 to 20, and none of them is among the landing pages of the analytics. So there is no score, and that is not the same as no opportunities. The likely reason is that the two count different addresses$hosts")
+    } else if gsc_candidates > 0 && joined_count == 0 {
+        warnings.push("$gsc_candidates of your pages stand at place 4 to 20. They have no score, because there is no landing page from an analytics source to put beside them")
+    } else if !gsc_pages.is_empty() && gsc_candidates == 0 {
+        warnings.push("None of your pages stands at place 4 to 20, where a little work can move it up")
     } else if gsc_candidates > 0 && join_coverage < 0.5 {
         warnings.push("Low join coverage (${round_n(join_coverage * 100.0, 10.0)}%: $joined_count of $gsc_candidates striking-distance GSC pages matched analytics)")
     }
-    if ga4_fallback_used {
-        warnings.push("GA4 key_event_rate was absent on one or more pages; fell back to engagement_rate for business value")
+    if measure != "key_event_rate" && joined.any({ j => j.page.provider == "ga4" }) {
+        let why = if opts.has_key_events == .Some(false) { "GA4 has no key events set up" } else { "GA4 has no key event rate above 0 for any of these pages" }
+        warnings.push("$why, so the score uses ${measure_words(measure)}")
     }
+    let without = joined_count - ranked
+    if without > 0 { warnings.push("$without of $joined_count pages have no ${measure_words(measure)}. It is unknown there, and their score is made of demand and position alone") }
 
     OpportunityReport {
         opportunities, gsc_candidates, joined_count, unmatched_gsc_count: unmatched
-        join_coverage, business_value_metric, truncated, warnings
+        join_coverage, business_value_metric, truncated, limited: opts.analytics_limited, warnings
+        unscored: most_seen(unscored)
     }
 }

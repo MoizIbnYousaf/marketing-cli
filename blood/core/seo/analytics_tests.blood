@@ -70,8 +70,9 @@ test "ga4 data report and admin measurement health audit detect all misconfigura
         """))
         core.calls.Desk.says(ok_json("""
         {"rows":[
-            {"dimensionValues":[{"value":"/pricing"}],"metricValues":[{"value":"150"},{"value":"120"},{"value":"300"},{"value":"0.75"},{"value":"0.25"},{"value":"0.08"},{"value":"12"}]},
-            {"dimensionValues":[{"value":"(not set)"}],"metricValues":[{"value":"10"},{"value":"10"},{"value":"10"},{"value":"0.1"},{"value":"0.9"},{"value":"0"},{"value":"0"}]}
+            {"dimensionValues":[{"value":"harbor.example"},{"value":"/pricing"}],"metricValues":[{"value":"150"},{"value":"120"},{"value":"300"},{"value":"0.75"},{"value":"0.25"},{"value":"0.08"},{"value":"12"}]},
+            {"dimensionValues":[{"value":"harbor.example"},{"value":"(not set)"}],"metricValues":[{"value":"10"},{"value":"10"},{"value":"10"},{"value":"0.1"},{"value":"0.9"},{"value":"0"},{"value":"0"}]},
+            {"dimensionValues":[{"value":"harbor.example"},{"value":""}],"metricValues":[{"value":"10"},{"value":"10"},{"value":"10"},{"value":"0.1"},{"value":"0.9"},{"value":"0"},{"value":"0"}]}
         ]}
         """))
         core.calls.Desk.says(ok_json("""
@@ -81,11 +82,14 @@ test "ga4 data report and admin measurement health audit detect all misconfigura
         ]}
         """))
         let rep = ga4_organic_report(creds, "2026-01-01", "2026-01-02", 100)?
-        assert rep.provider == "ga4" && rep.overview.sessions == 420.0 && rep.overview.key_event_rate == .Some(0.055)
-        assert rep.landing_pages.len() == 1 && rep.landing_pages[0].path_or_url == "/pricing" && rep.landing_pages[0].key_event_rate == .Some(0.08)
+        assert rep.provider == "ga4" && rep.overview.sessions == .Some(420.0) && rep.overview.key_event_rate == .Some(0.055)
+        assert rep.landing_pages.len() == 1 && rep.landing_pages[0].path_or_url == "https://harbor.example/pricing" && rep.landing_pages[0].key_event_rate == .Some(0.08)
         assert rep.daily.len() == 2 && rep.daily[0].date == "2026-01-01" && rep.daily[1].date == "2026-01-02"
         assert core.seo.store.analytics_raw_history("ga4", .Some("organic_report"), .Some("123456"), 10)?.len() == 1
         assert latest_daily_organic("ga4", "123456")?.len() == 2
+
+        // The site is asked for with the page, and the page without its query.
+        assert core.calls.Desk.asked()[1].contains("{\"name\":\"hostName\"},{\"name\":\"landingPage\"}")
 
         // Health Case 1: missing web stream + 0 key events
         core.calls.Desk.says(ok_json("{\"dataStreams\":[{\"name\":\"properties/123456/dataStreams/9\",\"type\":\"IOS_APP_DATA_STREAM\"}]}"))
@@ -121,7 +125,7 @@ test "plausible, posthog, and umami share the exact uniform organic analytics co
         core.calls.Desk.says(ok_json("{\"results\":[{\"dimensions\":[\"/roast\"],\"metrics\":[120,100,28]}]}"))
         core.calls.Desk.says(ok_json("{\"results\":[{\"dimensions\":[\"2026-01-01\"],\"metrics\":[150,120]},{\"dimensions\":[\"2026-01-02\"],\"metrics\":[150,120]}]}"))
         let pl_rep = plausible_organic_report(pl, "2026-01-01", "2026-01-02", 50)?
-        assert pl_rep.provider == "plausible" && pl_rep.overview.sessions == 300.0 && pl_rep.overview.bounce_rate == .Some(0.35)
+        assert pl_rep.provider == "plausible" && pl_rep.overview.sessions == .Some(300.0) && pl_rep.overview.bounce_rate == .Some(0.35)
         assert pl_rep.landing_pages.len() == 1 && pl_rep.landing_pages[0].bounce_rate == .Some(0.28) && pl_rep.landing_pages[0].engagement_rate == .Some(0.72)
 
         // PostHog HogQL
@@ -130,7 +134,7 @@ test "plausible, posthog, and umami share the exact uniform organic analytics co
         core.calls.Desk.says(ok_json("{\"results\":[[\"/beans\",210,180,0.30]]}"))
         core.calls.Desk.says(ok_json("{\"results\":[[\"2026-01-01\",250,205],[\"2026-01-02\",250,205]]}"))
         let ph_rep = posthog_organic_report(ph, "2026-01-01", "2026-01-02", 50)?
-        assert ph_rep.provider == "posthog" && ph_rep.overview.sessions == 500.0 && ph_rep.overview.engagement_rate == .Some(0.60)
+        assert ph_rep.provider == "posthog" && ph_rep.overview.sessions == .Some(500.0) && ph_rep.overview.engagement_rate == .Some(0.60)
         assert ph_rep.landing_pages.len() == 1 && ph_rep.landing_pages[0].path_or_url == "/beans" && ph_rep.landing_pages[0].engagement_rate == .Some(0.70)
         assert core.seo.store.analytics_raw_history("posthog", .Some("organic_report"), .Some("42"), 10)?.len() == 1
         assert latest_daily_organic("posthog", "42")?.len() == 2
@@ -141,7 +145,7 @@ test "plausible, posthog, and umami share the exact uniform organic analytics co
         core.calls.Desk.says(ok_json("[{\"x\":\"/guide\",\"y\":95},{\"x\":\"/pricing\",\"y\":65}]"))
         core.calls.Desk.says(ok_json("{\"sessions\":[{\"x\":\"2026-01-01T00:00:00Z\",\"y\":90},{\"x\":\"2026-01-02T00:00:00Z\",\"y\":110}]}"))
         let um_rep = umami_organic_report(um, "2026-01-01", "2026-01-02", 50)?
-        assert um_rep.provider == "umami" && um_rep.overview.sessions == 200.0 && um_rep.overview.bounce_rate == .Some(0.25)
+        assert um_rep.provider == "umami" && um_rep.overview.sessions == .Some(200.0) && um_rep.overview.bounce_rate == .Some(0.25)
         assert um_rep.landing_pages.len() == 2 && um_rep.landing_pages[0].visits == 95.0 && um_rep.daily.len() == 2 && um_rep.daily[0].date == "2026-01-01"
         assert core.seo.store.analytics_raw_history("umami", .Some("organic_report"), .Some("site-uuid-1"), 10)?.len() == 1
         assert latest_daily_organic("umami", "site-uuid-1")?.len() == 2
@@ -173,7 +177,8 @@ test "ssrf guard blocks private and metadata endpoints while credential discover
             let status = discover_analytics_status(root)?
             assert !status.gsc.configured && !status.ga4.configured && !status.plausible.configured && !status.posthog.configured && !status.umami.configured
             assert status.active_analytics_provider is .None
-            assert fetch_configured_analytics(root, "2026-01-01", "2026-01-02", 50)? is .None
+            let (none, state, refused) = analytics_asked(root, .None, "2026-01-01", "2026-01-02", 50, false)?
+            assert none is .None && refused is .None && state.state == SOURCE_NOT_CONNECTED && state.fix is .Some(fix) && fix.contains("GA4_ACCESS_TOKEN")
         }
 
         // Configured via .seo/analytics.json + env token: never exposes secret in discovery status
@@ -185,8 +190,8 @@ test "ssrf guard blocks private and metadata endpoints while credential discover
             core.calls.Desk.says(ok_json("{\"results\":[{\"metrics\":[50,40,90,40]}]}"))
             core.calls.Desk.says(ok_json("{\"results\":[{\"dimensions\":[\"/\"],\"metrics\":[50,40,40]}]}"))
             core.calls.Desk.says(ok_json("{\"results\":[{\"dimensions\":[\"2026-01-01\"],\"metrics\":[50,40]}]}"))
-            let fetched = fetch_configured_analytics(root, "2026-01-01", "2026-01-01", 50)?
-            assert fetched is .Some(r) && r.provider == "plausible" && r.overview.sessions == 50.0
+            let (fetched, _state, _refused) = analytics_asked(root, .None, "2026-01-01", "2026-01-01", 50, false)?
+            assert fetched is .Some(r) && r.provider == "plausible" && r.overview.sessions == .Some(50.0)
         }
 
         // Untrusted custom API base URLs in .seo/analytics.json MUST be refused so shell API keys cannot be exfiltrated.
@@ -270,5 +275,72 @@ test "re-querying analytics for the same days keeps both raw and day observation
         core.calls.Desk.says(ok_json(gsc_raw_2))
         let _dry_pts = gsc_search_analytics_daily(gsc, "2026-01-01", "2026-01-02", true)?
         assert core.seo.store.analytics_raw_history("gsc", .Some("gsc_daily"), .Some(gsc.site_url.clone()), 10)?.len() == 2
+    } }
+}
+
+test "what Google left out of a report is said, and its days are a gap and not a number" {
+    provide { AnalyticsTestEnv } { provide { core.calls.Line.Made, ground.db.Db.Open(":memory:") } {
+        core.tables.bring_up()?
+        let creds = Ga4Credentials { property_id: "123456", access_token: std.Redacted.new<str>("ga4_secret_tok_abcdef") }
+        let cut = "\"dataTruncationReasons\":[{\"dataTruncationDateRanges\":[{\"startDate\":\"2026-01-03\",\"endDate\":\"2026-01-04\"}],\"dataTruncationType\":\"LATE_DATA\",\"dataTruncationMessage\":\"Data is still being processed.\"}]"
+        core.calls.Desk.says(ok_json("{\"metadata\":{$cut,\"samplingMetadatas\":[{\"samplesReadCount\":\"500\",\"samplingSpaceSize\":\"2000\"}]},\"rows\":[{\"metricValues\":[{\"value\":\"420\"},{\"value\":\"350\"}]}]}"))
+        core.calls.Desk.says(ok_json("{\"metadata\":{$cut,\"subjectToThresholding\":true,\"dataLossFromOtherRow\":true},\"rows\":[{\"dimensionValues\":[{\"value\":\"/pricing\"}],\"metricValues\":[{\"value\":\"150\"}]}]}"))
+        core.calls.Desk.says(ok_json("{\"metadata\":{$cut},\"rows\":[{\"dimensionValues\":[{\"value\":\"20260102\"}],\"metricValues\":[{\"value\":\"220\"},{\"value\":\"190\"}]},{\"dimensionValues\":[{\"value\":\"20260104\"}],\"metricValues\":[{\"value\":\"3\"},{\"value\":\"2\"}]},{\"dimensionValues\":[{\"value\":\"20260105\"}],\"metricValues\":[{\"value\":\"210\"},{\"value\":\"180\"}]}]}"))
+        let rep = ga4_organic_report(creds, "2026-01-02", "2026-01-05", 100)?
+        // All three answers say the same about the same days, and it is said once.
+        assert rep.limited && rep.omitted.len() == 1 && rep.omitted[0].from == "2026-01-03" && rep.omitted[0].to == "2026-01-04"
+        assert rep.warnings.len() == 4 && rep.warnings[0] == "Google Analytics left out 2026-01-03 to 2026-01-04: Data is still being processed."
+        assert rep.warnings.any({ w => w.contains("protect visitors") }) && rep.warnings.any({ w => w.contains("25.0% of the events") }) && rep.warnings.any({ w => w.contains("(other)") })
+        assert [d.date.clone() for d in rep.daily] == ["2026-01-02", "2026-01-05"] && rep.overview.sessions == .Some(420.0)
+        assert latest_daily_organic("ga4", "123456")?.len() == 2
+
+        // The answers of Google lie in SQLite, so an older report says the same without asking again.
+        let raw = core.seo.store.analytics_raw_history("ga4", .Some("organic_report"), .Some("123456"), 1)?[0].raw_json.clone()
+        let again = derive_ga4_organic_report("2026-01-02", "2026-01-05", 100, raw)
+        assert again.limited && again.omitted.len() == 1 && again.daily.len() == 2
+
+        // The scores rest on a part of the visits, and say so.
+        let scored = score_search_opportunities_with([GscPageRow { page: "https://harbor.example/pricing", clicks: 6.0, impressions: 900.0, position: 7.0 }], rep.landing_pages, .{ analytics_limited: rep.limited, analytics_warnings: rep.warnings })
+        assert scored.joined_count == 1 && scored.limited && scored.warnings.any({ w => w.contains("left out 2026-01-03 to 2026-01-04") })
+    } }
+}
+
+test "no row from an analytics source is unknown and never 0" {
+    let empty = "{\"overview\":{\"rows\":[],\"results\":[]},\"landingPages\":{},\"daily\":{}}"
+    for rep in [
+        derive_ga4_organic_report("2026-01-01", "2026-01-02", 50, empty), derive_plausible_organic_report("2026-01-01", "2026-01-02", 50, empty)
+        derive_posthog_organic_report("2026-01-01", "2026-01-02", 50, empty), derive_umami_organic_report("2026-01-01", "2026-01-02", 50, empty)
+    ] {
+        assert rep.overview.sessions is .None && rep.overview.users is .None && !rep.limited && rep.omitted.is_empty()
+        assert rep.warnings.len() == 1 && rep.warnings[0].contains("unknown, not 0")
+    }
+    // A source that counted nobody does say 0.
+    let none = derive_plausible_organic_report("2026-01-01", "2026-01-02", 50, "{\"overview\":{\"results\":[{\"metrics\":[0,0,0,null]}]},\"landingPages\":{},\"daily\":{}}")
+    assert none.overview.sessions == .Some(0.0) && none.overview.users == .Some(0.0) && none.overview.bounce_rate is .None && none.warnings.is_empty()
+    // Google may name no days.
+    let vague = derive_ga4_organic_report("2026-01-01", "2026-01-02", 50, "{\"overview\":{\"metadata\":{\"dataTruncationReasons\":[{\"dataTruncationType\":\"OTHER\"}]},\"rows\":[{\"metricValues\":[{\"value\":\"9\"},{\"value\":\"8\"}]}]},\"landingPages\":{},\"daily\":{}}")
+    assert vague.limited && vague.omitted.is_empty() && vague.warnings.len() == 1 && vague.warnings[0].contains("does not say for which days: OTHER")
+}
+
+test "GA4 is asked about key events only when no page has a rate above 0, and silence there stops nothing" {
+    provide { AnalyticsTestEnv } { provide { core.calls.Line.Made, ground.db.Db.Open(":memory:"), std.sys.Env.Fixed(std.sys.EnvMap.from([("GA4_ACCESS_TOKEN", "ga4_secret_tok_abcdef"), ("GA4_PROPERTY_ID", "123456")])?) } {
+        core.tables.bring_up()?
+        let tmp = std.r#test.TempDir.with_prefix("ga4-keys")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let rep = derive_ga4_organic_report("2026-01-01", "2026-01-02", 50, "{\"overview\":{},\"landingPages\":{\"rows\":[{\"dimensionValues\":[{\"value\":\"/a\"}],\"metricValues\":[{\"value\":\"9\"},{\"value\":\"8\"},{\"value\":\"9\"},{\"value\":\"0.5\"},{\"value\":\"0.5\"},{\"value\":\"0\"},{\"value\":\"0\"}]}]},\"daily\":{}}")
+        core.calls.Desk.says(ok_json("{\"dataStreams\":[]}"))
+        core.calls.Desk.says(ok_json("{\"keyEvents\":[]}"))
+        let about = rep.for_scores(root, false)
+        assert about.has_key_events == .Some(false) && core.calls.Desk.asked().len() == 2
+        let scored = score_search_opportunities_with([GscPageRow { page: "https://harbor.example/a", clicks: 6.0, impressions: 900.0, position: 7.0 }], rep.landing_pages, about)
+        assert scored.warnings.contains("GA4 has no key events set up, so the score uses engagement")
+
+        // The key may not read the settings.
+        core.calls.Desk.says(core.calls.made(403, [("content-type", "application/json")], "{}"))
+        assert rep.for_scores(root, false).has_key_events is .None && core.calls.Desk.asked().len() == 3
+        let sold = rep.clone()
+        sold.landing_pages[0].key_event_rate = .Some(0.02)
+        assert sold.for_scores(root, false).has_key_events is .None && core.calls.Desk.asked().len() == 3
     } }
 }

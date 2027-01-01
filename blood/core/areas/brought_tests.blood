@@ -15,6 +15,9 @@ test "a number went up or down by its size, and a share by its part of the whole
     }
     assert change_of(number(3.0), .Null) == .First && change_of(.Str { value: "live" }, .Str { value: "waiting" }) == .Same
     assert change_of(share(0, 0), share(0, 0)) == .Same
+    // 7 of 10 and then 8 of 10 is what chance does, and the part that counted it says so.
+    let named = AreaNumber { id: "aeo.named", name: "Answers that name you", value: share(8, 10), before: share(7, 10), at: "2026-12-08" }
+    assert named.moved() == .Up && AreaNumber { change: .Some(.Same), ..named.clone() }.moved() == .Same && !std.json.encode(named).contains("change")
 }
 
 test "what the work brought: a goal without a count is no zero, and what was learned stands with the newest first" {

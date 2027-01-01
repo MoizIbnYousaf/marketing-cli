@@ -2,6 +2,8 @@
 namespace studio
 
 pub const LOCAL_BANDS: [str; 7] = ["1-3", "4-5", "6-7", "8-10", "11-15", "16-20", "21+"]
+/// A pin whose search failed. That is not the last band, which says that the business is missing there.
+pub const LOCAL_NOT_READ: str = "not read"
 
 /// Visual colors for one of the 7 high-contrast Local SEO rank bands in Day or Night theme.
 pub struct LocalBandLook {
@@ -27,6 +29,12 @@ pub fn band_for_rank(rank: Option<u64>) -> str {
 /// Returns `band` when it is one of the 7 canonical labels, otherwise derives the band from `rank`.
 pub fn normalized_band(band: str, rank: Option<u64>) -> str {
     if LOCAL_BANDS.any({ b => b == band }) { band.clone() } else { band_for_rank(rank) }
+}
+
+/// The band of a pin. One without a point was not read either.
+pub fn band_of_pin(point: Option<SeoLocalPointView>) -> str {
+    let .Some(p) = point else { return LOCAL_NOT_READ.clone() }
+    if !p.read { LOCAL_NOT_READ.clone() } else { normalized_band(p.band, p.rank) }
 }
 
 /// High-contrast 7-band palette (emerald, lime, yellow, amber, orange, coral, muted) tuned for Day and Night.
@@ -68,6 +76,12 @@ pub fn local_band_look(look: Look, band: str) -> LocalBandLook {
             fill: hex(if is_day { 0xDC2626 } else { 0xF87171 })
             ink: hex(if is_day { 0xFFFFFF } else { 0x1C1917 })
             ring: hex(if is_day { 0x991B1B } else { 0xFCA5A5 })
+        }
+        "not read" => LocalBandLook {
+            label: "Not read"
+            fill: hex(if is_day { 0xE0E7FF } else { 0x1E2540 })
+            ink: hex(if is_day { 0x3730A3 } else { 0xA5B4FC })
+            ring: hex(if is_day { 0x818CF8 } else { 0x6366F1 })
         }
         _ => LocalBandLook {
             label: "21+"
@@ -122,6 +136,8 @@ pub fn local_solv_text(pct: f64) -> str {
     "${number(rounded_tenth)}%"
 }
 
+pub fn local_share_text(pct: Option<f64>) -> str { if pct is .Some(p) { local_solv_text(p) } else { "Unknown" } }
+
 pub fn local_avg_rank_text(avg: Option<f64>) -> str {
     let .Some(v) = avg else { return "Unranked" }
     if !std.f64.is_finite(v) || v <= 0.0 { return "Unranked" }
@@ -138,14 +154,17 @@ pub fn local_pin_label(rank: Option<u64>) -> str {
 priv fn band_counts(grid: SeoLocalGridView) -> Vec<(str, u64)> {
     let counts: Map<str, u64> = Map.new()
     for p in grid.points {
-        let b = normalized_band(p.band, p.rank)
+        let b = band_of_pin(.Some(p.clone()))
         let _ = counts.insert(b.clone(), (counts.lookup(b) ?? 0) + 1)
     }
-    [(b.clone(), counts.lookup(b) ?? 0) for b in LOCAL_BANDS]
+    let out = [(b.clone(), counts.lookup(b) ?? 0) for b in LOCAL_BANDS]
+    if counts.lookup(LOCAL_NOT_READ) is .Some(n) { out.push((LOCAL_NOT_READ.clone(), n)) }
+    out
 }
 
 priv fn pin_spoken(row: u64, col: u64, is_center: bool, rank: Option<u64>, band: str, comp: Option<str>) -> str {
     let where = if is_center { "Row ${row + 1} col ${col + 1}, storefront center" } else { "Row ${row + 1} col ${col + 1}" }
+    if band == LOCAL_NOT_READ { return "$where: not read" }
     let rank_say = match rank {
         .Some(r) if r >= 1 && r <= 20 => "rank $r, band $band"
         _ => "not in top 20, band 21+"
@@ -172,7 +191,12 @@ pub fn local_part(s: Studio, mut v: ui.View<Msg>, now: Seo, room: f32) {
     let n = effective_grid_size(grid)
     let heading = if grid.keyword.trim().is_empty() { "Local map grid" } else { grid.keyword.trim().clone() }
     let total_shown = if grid.total > 0 { grid.total } else { n * n }
-    top_with(mut v, look, [quiet(look, now.about())], heading, [quiet(look, "${n}x${n} geo-grid · ${count(grid.found)} of ${count(total_shown)} pins ranked in top 20.")], .Nothing, room)
+    let missing = std.num.min(grid.not_read, total_shown)
+    let said: Vec<str> = ["${n}x${n} geo-grid", "${count(grid.found)} of ${count(total_shown - missing)} pins ranked in top 20"]
+    if missing > 0 { said.push("${count(missing)} of ${count(total_shown)} not read") }
+    let note = "${std.text.join(said, " · ")}."
+    if grid.change is .Some(change) { note.push(" ${ended(change)}") }
+    top_with(mut v, look, [quiet(look, now.about())], heading, [quiet(look, note)], .Nothing, room)
     seo_goes_on(s, mut v, now, room)
     local_kpi_strip(mut v, look, grid, n, total_shown, room)
     local_map_card(s, mut v, grid, n, room)
@@ -181,14 +205,16 @@ pub fn local_part(s: Studio, mut v: ui.View<Msg>, now: Seo, room: f32) {
 priv struct LocalKpi { key: str, label: str, val: str, sub: str, ink: ui.Color }
 
 priv fn local_kpi_strip(mut v: ui.View<Msg>, look: Look, grid: SeoLocalGridView, n: u64, total_shown: u64, room: f32) {
-    let solv = local_solv_text(grid.top3_percent)
-    let solv_ink = if std.f64.is_finite(grid.top3_percent) && grid.top3_percent >= 50.0 { look.up } else { look.ink }
+    let solv = local_share_text(grid.top3_percent)
+    let solv_ink = if grid.top3_percent is .Some(share) && std.f64.is_finite(share) && share >= 50.0 { look.up } else { look.ink }
+    let missing = std.num.min(grid.not_read, total_shown)
     let avg = local_avg_rank_text(grid.average_rank)
-    let cov = "${count(grid.found)} / ${count(total_shown)}"
+    let cov = "${count(grid.found)} / ${count(total_shown - missing)}"
+    let cov_sub = if missing > 0 { "${count(missing)} of ${count(total_shown)} not read" } else { "${n}x${n} grid pins" }
     let tiles: [LocalKpi; 3] = [
         LocalKpi { key: "solv", label: "SoLV (Top 3)", val: solv, sub: "Top 3 map share", ink: solv_ink }
         LocalKpi { key: "avg", label: "Average rank", val: avg, sub: "Across found pins", ink: look.ink }
-        LocalKpi { key: "found", label: "Coverage", val: cov, sub: "${n}x${n} grid pins", ink: look.ink }
+        LocalKpi { key: "found", label: "Coverage", val: cov, sub: cov_sub, ink: look.ink }
     ]
     v.spacer("before-kpi", .Fill, .Fixed(18.0))
     if room >= 380.0 {
@@ -296,7 +322,7 @@ priv fn local_map_stage(mut v: ui.View<Msg>, look: Look, grid: SeoLocalGridView,
                     for c in 0..n {
                         let pt = pin_at(grid, r, c)
                         let rank: Option<u64> = if pt is .Some(p) { p.rank } else { .None }
-                        let band = normalized_band(if pt is .Some(p) { p.band } else { "21+" }, rank)
+                        let band = band_of_pin(pt)
                         let comp: Option<str> = if pt is .Some(p) { p.top_competitor.clone() } else { .None }
                         let bl = local_band_look(look, band)
                         let is_center = r == center && c == center
@@ -320,7 +346,7 @@ priv fn local_map_stage(mut v: ui.View<Msg>, look: Look, grid: SeoLocalGridView,
                             let disc = v.style(ui.Style { corners: .Circle, bg: .Some(bl.fill), border: .Some(bl.ring), border_w: 1.0 })
                             v.row( "disc-wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
                                 v.row( "disc", ui.Box { style: disc, w: .Fixed(pin_d), h: .Fixed(pin_d), align: .Center, justify: .Center }) { mut v =>
-                                    words(mut v, "rank", local_pin_label(rank), STRONG, pin_pt, bl.ink)
+                                    words(mut v, "rank", if band == LOCAL_NOT_READ { "?" } else { local_pin_label(rank) }, STRONG, pin_pt, bl.ink)
                                 }
                             }
                         }
@@ -334,16 +360,17 @@ priv fn local_map_stage(mut v: ui.View<Msg>, look: Look, grid: SeoLocalGridView,
 priv fn local_pin_inspector(mut v: ui.View<Msg>, look: Look, grid: SeoLocalGridView, row: u64, col: u64, center: u64, inner: f32) {
     let pt = pin_at(grid, row, col)
     let rank: Option<u64> = if pt is .Some(p) { p.rank } else { .None }
-    let band = normalized_band(if pt is .Some(p) { p.band } else { "21+" }, rank)
+    let band = band_of_pin(pt)
+    let is_read = band != LOCAL_NOT_READ
     let comp: Option<str> = if pt is .Some(p) { p.top_competitor.clone() } else { .None }
     let bl = local_band_look(look, band)
     let is_center = row == center && col == center
     let coord_label = if is_center { "Row ${row + 1}, Col ${col + 1} · Storefront center" } else { "Row ${row + 1}, Col ${col + 1}" }
     let rank_pill = match rank {
         .Some(r) if r >= 1 && r <= 20 => "Rank #$r · Band $band"
-        _ => "Unranked · Band 21+"
+        _ => if is_read { "Unranked · Band 21+" } else { "Not read" }
     }
-    let comp_line = if comp is .Some(name) && !name.trim().is_empty() { "Top competitor: ${name.trim()}" } else { "No competitor recorded for this pin." }
+    let comp_line = if !is_read { "The search for this pin failed, so nobody knows who comes up here. It does not count in the numbers above." } else if comp is .Some(name) && !name.trim().is_empty() { "Top competitor: ${name.trim()}" } else { "No competitor recorded for this pin." }
 
     v.col( "pin-inspector", ui.Box { style: v.style(ui.Style { bg: .Some(look.soft), radius: 12.0 }), w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets.xy(14.0, 11.0) }) { mut v =>
         if inner >= 340.0 {
@@ -364,17 +391,22 @@ priv fn local_pin_inspector(mut v: ui.View<Msg>, look: Look, grid: SeoLocalGridV
     }
 }
 
+priv fn band_label(band: str, n: u64) -> str {
+    let name = if band == LOCAL_NOT_READ { "Not read" } else { band.clone() }
+    if n > 0 { "$name ($n)" } else { name }
+}
+
 priv fn local_band_legend(mut v: ui.View<Msg>, look: Look, grid: SeoLocalGridView, inner: f32) {
     let counts = band_counts(grid)
     let wides: Vec<f32> = []
     for (b, n) in counts {
-        let label = if n > 0 { "$b ($n)" } else { b.clone() }
+        let label = band_label(b, n)
         wides.push(16.0 + v.measure_text(label, ui.Font.sized(12.0, TEXT)))
     }
     wrapped(mut v, "band-legend", wides, 12.0, 6.0, inner) { mut v, i =>
         let (b, n) = counts[i]
         let bl = local_band_look(look, b)
-        let label = if n > 0 { "$b ($n)" } else { b.clone() }
+        let label = band_label(b, n)
         v.row( "band-$b", ui.Box { w: .Hug, h: .Fixed(18.0), gap: 5.0, align: .Center }) { mut v =>
             v.rect("swatch", ui.Box { style: v.style(ui.Style { corners: .Circle, bg: .Some(bl.fill), border: .Some(bl.ring), border_w: 1.0 }), w: .Fixed(10.0), h: .Fixed(10.0) })
             words(mut v, "lbl", label, TEXT, 12.0, look.ink_3)

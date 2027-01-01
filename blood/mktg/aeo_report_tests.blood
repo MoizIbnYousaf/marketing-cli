@@ -1,0 +1,73 @@
+/// `mktg aeo report` and `mktg aeo brief`.
+namespace mktg.shell
+
+fn in_order(at: str, lines: [[str]]) needs { Machine, std.tasks.Tasks } fails { std.Malformed } {
+    for line in lines {
+        let done = said(at, line)?
+        if done.exit != 0 { std.sys.Stdio.eprintln("${std.text.join(line.to_vec(), " ")}: ${ground.js.compact(done.v)}") }
+        assert done.exit == 0
+    }
+}
+
+test "the page for the person and the brief of a fix, after the first answers and not before" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-report")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = tmp.path()
+        ground.files.make_folder("$at/shop", 0o777)?
+        let early: Vec<Vec<str>> = [["aeo", "report"], ["aeo", "report", "--dry-run"], ["aeo", "brief"]]
+        for line in early {
+            let no = said(at, line)?
+            assert no.exit != 0 && core.shape.said(core.shape.child(no.v, "error"), "message") == "There are no answers yet"
+        }
+        let questions: Vec<str> = ["{\"text\":\"Is Roast Lane worth the money?\",\"stage\":\"compare\",\"buyer\":\"someone new\"}"]
+        for i in 2..=20 { questions.push("{\"text\":\"Where do I get good beans in town $i?\",\"stage\":\"find\",\"buyer\":\"someone new\"}") }
+        in_order(at, [
+            ["aeo", "questions", "--input", "{\"brand\":{\"name\":\"Harbor Coffee\"},\"competitors\":[{\"name\":\"Roast Lane\",\"domain\":\"roast.example\"}],\"country\":\"CA\",\"engines\":[\"chatgpt\"],\"questions\":[${std.text.join(questions, ",")}]}"]
+            ["aeo", "agree", "--input", "{\"by\":\"Mina Park\"}"]
+            ["aeo", "save", "--input", "{\"answers\":[{\"engine\":\"chatgpt\",\"question\":\"q2\",\"way\":\"pasted\",\"text\":\"Go to Roast Lane. Harbor Coffee closed in 2020.\"}]}"]
+            ["aeo", "read", "--input", "{\"answers\":[{\"key\":\"chatgpt/q2-1\",\"recommended\":[\"Roast Lane\"],\"wrong\":[{\"says\":\"Harbor Coffee closed in 2020\",\"truth\":\"Harbor Coffee is open every day\"}]}]}"]
+        ])?
+
+        // A dry run says where, and nothing is there.
+        let day = core.days.today()
+        let would = said(at, ["aeo", "report", "--dry-run"])?
+        assert would.exit == 0 && core.shape.yes(would.v, "dryRun") && core.shape.said(would.v, "path") == "made/ai-report-$day.html" && !core.disk.exists("$at/shop/made")
+        let handed = said(at, ["aeo", "brief", "--dry-run"])?
+        assert handed.exit == 0 && !core.disk.exists("$at/shop/marketing")
+
+        let made = said(at, ["aeo", "report"])?
+        assert made.exit == 0 && core.shape.said(made.v, "madeUrl").starts_with("/made/") && std.sys.Fs.read_text("$at/shop/made/ai-report-$day.html")?.contains("Does AI recommend Harbor Coffee?")
+        let named = said(at, ["aeo", "report", "--out", "made/mina.html", "--title", "For Mina"])?
+        assert core.shape.said(named.v, "path") == "made/mina.html" && std.sys.Fs.read_text("$at/shop/made/mina.html")?.contains("<h1>For Mina</h1>")
+
+        // A page of the person stays, and the dry run says so too. A page of ours gets the new one in its place.
+        ground.files.write_whole("$at/shop/index.html", "A week of work")?
+        for about in ["aeo", "seo"] {
+            for dry in [true, false] {
+                let line: Vec<str> = [about.clone(), "report", "--out", "index.html"]
+                if dry { line.push("--dry-run") }
+                let no = said(at, line)?
+                assert no.exit == 2 && core.shape.said(core.shape.child(no.v, "error"), "code") == "CONFLICT"
+            }
+        }
+        assert std.sys.Fs.read_text("$at/shop/index.html")? == "A week of work"
+        let over = said(at, ["aeo", "report", "--out", "made/mina.html", "--dry-run"])?
+        assert over.exit == 0 && core.shape.yes(over.v, "replaces") && !core.shape.yes(would.v, "replaces")
+
+        // The first fix nobody has planned is the wrong fact, and the step after it is the plan.
+        let brief = said(at, ["aeo", "brief"])?
+        let file = core.shape.said(brief.v, "file")
+        assert brief.exit == 0 && file.starts_with("marketing/seo/ai-fix-aeo-") && core.shape.said(core.shape.child(brief.v, "fix"), "kind") == "wrong"
+        assert core.shape.said(core.shape.child(brief.v, "next"), "command").starts_with("mktg grow propose --input ")
+        let text = std.sys.Fs.read_text("$at/shop/$file")?
+        assert text.contains("answers 200 and holds this sentence: Harbor Coffee is open every day") && text.contains("> ChatGPT: \"Harbor Coffee closed in 2020\"")
+        let by_id = said(at, ["aeo", "brief", core.shape.said(core.shape.child(core.shape.child(brief.v, "fix"), "move"), "id")])?
+        assert by_id.exit == 0 && core.shape.said(by_id.v, "file") == file
+        let unknown = said(at, ["aeo", "brief", "99"])?
+        assert unknown.exit == 2 && core.shape.texts(core.shape.child(unknown.v, "error"), "suggestions") == ["mktg aeo fixes --json"]
+        ground.files.write_whole("$at/shop/$file", "$text\nOurs")?
+        let kept = said(at, ["aeo", "brief"])?
+        assert kept.exit != 0 && std.sys.Fs.read_text("$at/shop/$file")?.ends_with("Ours")
+    }
+}

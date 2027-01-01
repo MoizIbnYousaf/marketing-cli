@@ -1,0 +1,425 @@
+/// What a number of a check rests on, and what the files of a check say to people on other versions.
+namespace core.aeo
+
+/// A check of a version after this one: it knows more about an answer, and about the whole check.
+const NEWER: str = r#"{"schemaVersion":2,"id":"2026-12-01","country":"CA","version":1,"mood":{"of":[1]},"questions":{"q2":"Where do I get good beans in town number 1?"},"asks":["chatgpt/q2-1","chatgpt/q2-2"],"answers":{"chatgpt/q2-1":{"at":"2026-12-01T10:00:00Z","way":"treg","state":"answered","say":null,"searched":true,"sources":[{"url":"https://harbor.example/beans","title":null}],"names":[{"name":"Harbor Coffee","at":5}],"judged":{"on":"2026-12-01","recommended":[],"wrong":[],"passed_over":"It is far away","weather":"rain"},"surface":"cloro/answers/chatgpt","model":"gpt-5","looked_for":["Harbor Coffee"],"doubt":"cut off"},"chatgpt/q2-2":{"at":"2026-12-01T10:01:00Z","way":"treg","state":"answered","say":null,"searched":null,"sources":[],"names":[],"judged":null}}}"#
+
+test "a run.json with a field this version does not know is read" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let _ = says_yes(root)?
+        ground.files.write_whole("$root/.aeo/runs/2026-12-01/run.json", NEWER)?
+        let n = now(root)?
+        let (.Some(run), .Some(score)) = (n.last, n.score) else { assert false; return }
+        let .Some(a) = run.answers.lookup("chatgpt/q2-1") else { assert false; return }
+        assert a.surface == .Some("cloro/answers/chatgpt") && a.model == .Some("gpt-5") && a.looked_for == ["Harbor Coffee"]
+        assert a.judged is .Some(j) && j.passed_over == .Some("It is far away")
+        assert score.you.named.n == 1 && score.you.cited.n == 0 && score.read == 1
+        // The second is the same question again, so it is not counted, and everything that counts is read.
+        assert score.counted == 1 && score.repeats == 1 && score.all_read && score.nobody is .Some(nobody) && nobody.n == 1
+    }
+}
+
+/// The same check as 0.17.1 wrote it.
+const OLDER: str = r#"{"schemaVersion":2,"id":"2026-12-01","country":"CA","version":1,"questions":{"q2":"Where do I get good beans in town number 1?"},"asks":["chatgpt/q2-1"],"answers":{"chatgpt/q2-1":{"at":"2026-12-01T10:00:00Z","way":"treg","state":"answered","say":null,"searched":true,"sources":[{"url":"https://roast.example/beans","title":null}],"names":[{"name":"Roast Lane","at":5}],"judged":null}}}"#
+
+test "an older run.json without the new fields gives the same names and citations" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let _ = says_yes(root)?
+        ground.files.write_whole("$root/.aeo/runs/2026-12-01/run.json", OLDER)?
+        let n = now(root)?
+        let (.Some(run), .Some(score)) = (n.last, n.score) else { assert false; return }
+        let rival = score.competitors[0]
+        assert rival.named.n == 1 && rival.named.of == 1 && rival.cited.n == 1 && rival.cited.of == 1 && score.you.named.n == 0 && score.you.named.of == 1
+        // What answered and its model stay unknown. It names both of them, so both were looked for.
+        assert score.engines[0].ways.is_empty() && said_about(root, run, "q2").all({ s => s.surface is .None && s.model is .None })
+        assert run.answers.lookup("chatgpt/q2-1") is .Some(a) && a.looked_for == ["Harbor Coffee", "Roast Lane"]
+    }
+}
+
+test "what nobody knows about an answer is left out of the file, and what is known comes back" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        pasted_by(root, .None, .None)?
+        let file = "$root/.aeo/runs/2026-12-01/run.json"
+        let plain = std.sys.Fs.read_text(file)?
+        for name in ["surface", "model", "passed_over"] { assert !plain.contains(name) }
+        assert run_in(root, "2026-12-01")? is .Some(first) && first.answers.lookup("chatgpt/q2-1") is .Some(a) && a.looked_for == ["Harbor Coffee", "Roast Lane"]
+        pasted_by(root, .Some("app"), .Some("gpt-5"))?
+        let .Some(run) = run_in(root, "2026-12-01")? else { assert false; return }
+        assert said_about(root, run, "q2").any({ s => s.surface == .Some("app") && s.model == .Some("gpt-5") })
+    }
+}
+/// One answer to q2, as the source `surface` and the model `model` gave it.
+fn pasted_by(root: str, surface: Option<str>, model: Option<str>) needs { Computer } fails { core.Refusal, core.growth.NotNow } {
+    let program = load(root)?.program
+    if program.agreed is .None { program = says_yes(root)?.program }
+    let .Some(s) = program.agreed.clone() else { return }
+    let run = new_run(s, program.version, [], "2026-12-01")
+    let answer = NewAnswer { at: "2026-12-01T10:00:00Z", way: "treg", state: .Answered, say: .None, searched: .None, sources: [], text: "Pick Harbor Coffee", surface: surface.clone(), model: model.clone() }
+    let _ = keep(root, run, s, false, { _ => [Placed { key: "chatgpt/q2-1", answer: answer.clone() }] })?
+}
+
+/// A shop with one rival and these questions, as their id, stage and buyer. None of them names anybody.
+fn shop(questions: Vec<(str, Stage, str)>, engines: Vec<core.sources.Engine> = [.ChatGpt]) -> Setup {
+    .{
+        brand: .{ name: "Harbor Coffee", domain: "harbor.example" }, competitors: [.{ name: "Roast Lane", domain: "roast.example" }], country: "US", engines: engines.clone()
+        questions: [.{ id: id.clone(), text: "Where do I get good beans, question $id?", stage, buyer: buyer.clone() } for (id, stage, buyer) in questions]
+    }
+}
+/// So many questions of somebody who looks for the best.
+fn looking(n: u64) -> Vec<(str, Stage, str)> { [("q$i", Stage.Find, "a buyer") for i in 1..=n] }
+fn in_order(names: Vec<str>) -> Vec<Seen> { [.{ name: names[i].clone(), at: i * 10 } for i in 0..names.len()] }
+/// An answer that names these in this order, and recommends `picks` once somebody has read it.
+fn says(names: Vec<str>, picks: Option<Vec<str>> = .None) -> Answer {
+    .{
+        at: "2026-12-01T10:00:00Z", way: "treg", state: .Answered, say: .None, searched: .None, sources: [], names: in_order(names)
+        judged: if picks is .Some(all) { .Some(.{ on: "2026-12-01", recommended: in_order(all), wrong: [] }) } else { .None }
+    }
+}
+fn check(id: str, s: Setup, answers: Vec<(str, Answer)>) -> Run {
+    let r = new_run(s, 1, [], id)
+    for (key, a) in answers { r.answers.insert(key.clone(), a.clone()) }
+    r
+}
+
+test "a question asked three times counts once in the headline" {
+    provide { Computer } {
+        let s = shop(looking(2))
+        s.questions[0].top = true
+        let us: Vec<str> = ["Harbor Coffee"]
+        let run = check("2026-12-01", s, [("chatgpt/q1-1", says([])), ("chatgpt/q1-2", says(us, .Some(["Bean Barn"]))), ("chatgpt/q1-3", says(us)), ("chatgpt/q2-1", says(us))])
+        let n = score_of(run, s)
+        assert n.answered == 4 && n.counted == 2 && n.repeats == 2 && n.you.named.n == 1 && n.you.named.of == 2 && n.engines[0].named.of == 2
+        // What asking again is for still sees every answer.
+        assert n.repeated.of == 1 && n.repeated.mixed == 1 && n.questions[0].cells[0].answers == 3 && n.questions[0].cells[0].named == 2 && n.untracked[0].name == "Bean Barn"
+        // The first one failed: then the next one stands for the question.
+        run.answers.insert("chatgpt/q1-1", Answer { state: .Failed, ..says([]) })
+        assert score_of(run, s).you.named.n == 2
+    }
+}
+
+test "a competitor nobody looked for is not 0 of 40" {
+    provide { Computer } {
+        let s = shop(looking(6))
+        let run = check("2026-12-01", s, [("chatgpt/q$i-1", Answer { looked_for: if i == 1 { ["Harbor Coffee", "Roast Lane"] } else { ["Harbor Coffee"] }, ..says([]) }) for i in 1..=6u64])
+        let rival = score_of(run, s).competitors[0]
+        assert rival.named.n == 0 && rival.named.of == 1 && score_of(run, s).you.named.of == 6
+        let none = check("2026-12-01", s, [("chatgpt/q1-1", Answer { looked_for: ["Harbor Coffee"], ..says([]) })])
+        assert score_of(none, s).competitors[0].named.of == 0 && score_of(none, s).competitors[0].share is .None
+        // Two checks side by side: only where somebody looked both times.
+        let later = Run { id: "2026-12-08", ..run.clone() }
+        assert compare_runs([run, later], s, []) is .Some(c) && c.named.now.of == 6 && c.others.is_empty()
+    }
+}
+
+test "who is followed later is looked for where the words are, and the others say that nobody looked" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let _ = says_yes(root)?
+        ground.files.write_whole("$root/.aeo/runs/2026-12-01/run.json", OLDER)?
+        // Its words are on another computer.
+        let away = track(root, ground.js.or_null("{\"name\":\"Bean Barn\"}"), false)?.now
+        assert away.score is .Some(score) && score.competitors.any({ c => c.name == "Bean Barn" && c.named.of == 0 }) && score.competitors.any({ c => c.name == "Roast Lane" && c.named.of == 1 })
+        ground.files.write_whole("$root/.aeo/runs/2026-12-01/raw/chatgpt/q2-1.md", "Mill & Moon, or Bean Barn")?
+        let here = track(root, ground.js.or_null("{\"name\":\"Mill & Moon\"}"), false)?.now
+        assert here.score is .Some(then) && then.competitors.any({ c => c.name == "Mill & Moon" && c.named.n == 1 }) && then.competitors.any({ c => c.name == "Bean Barn" && c.named.n == 1 })
+    }
+}
+
+test "a stranger followed later under an alias is no longer a stranger" {
+    provide { Computer } {
+        let s = shop(looking(1))
+        let run = check("2026-12-01", s, [("chatgpt/q1-1", says(["Harbor Coffee"], .Some(["ROASTLANE", "Roast Lane", "harborco", "Bean Barn"])))])
+        let before = score_of(run, s)
+        assert before.untracked.len() == 3 && before.competitors[0].recommended.n == 1 && before.you.recommended.n == 0
+        s.competitors[0].aliases = ["RoastLane"]
+        s.brand.aliases = ["HarborCo"]
+        let n = score_of(run, s)
+        assert n.untracked.len() == 1 && n.untracked[0].name == "Bean Barn" && n.competitors[0].recommended.n == 1 && n.you.recommended.n == 1
+        // One brand under two names in one answer is one recommendation, and it is not among "others" of itself.
+        assert n.you.picks is .Some(p) && p.of == 3 && n.competitors[0].first is .Some(f) && f.n == 1 && n.questions[0].cells[0].recommended == .Some(1) && n.questions[0].cells[0].others == ["Bean Barn", "Roast Lane"]
+    }
+}
+
+test "a brand without a site has no citation rate" {
+    provide { Computer } {
+        let s = shop(looking(6))
+        s.brand.domain = ""
+        let run = check("2026-12-01", s, [("chatgpt/q$i-1", Answer { sources: [.{ url: "https://roast.example/", title: .None }], ..says(["Harbor Coffee"]) }) for i in 1..=6u64])
+        let n = score_of(run, s)
+        assert n.you.cited.n == 0 && n.you.cited.of == 0 && n.by_stage[0].cited.of == 0 && n.competitors[0].cited.n == 6 && n.competitors[0].cited.of == 6
+        let trend = trend_of([run.clone(), Run { id: "2026-12-08", ..run }], s)
+        assert trend.status == .Comparable && trend.named is .Some(_) && trend.cited is .None && trend.engines[0].cited is .None
+    }
+}
+
+/// Six answers. `read`: how many of them somebody has read.
+fn six(s: Setup, read: u64) -> Run {
+    let picks: Vec<Vec<str>> = [["Harbor Coffee", "Roast Lane"], ["Roast Lane", "Harbor Coffee", "Bean Barn"], [], ["Roast Lane"], ["Bean Barn"], []]
+    check("2026-12-01", s, [("chatgpt/q${i + 1}-1", says(["Roast Lane", "Harbor Coffee"], if i < read { .Some(picks[i].clone()) } else { .None })) for i in 0..6u64])
+}
+
+test "no interval, no first place and no nobody before every counted answer is read" {
+    provide { Computer } {
+        let s = shop(looking(6))
+        let n = score_of(six(s, 5), s)
+        assert !n.all_read && n.you.recommended.n == 2 && n.you.recommended.of == 5 && n.you.recommended.low is .None && n.you.recommended.high is .None && n.you.named.low is .Some(_)
+        assert n.nobody is .None && n.you.first is .None && n.you.picks is .None && n.competitors[0].first is .None && n.by_stage[0].recommended.low is .None && n.engines[0].recommended.low is .None
+        // Whoever was read about first would stand first.
+        s.competitors.push(.{ name: "Mill & Moon" })
+        let run = six(s, 1)
+        run.answers.insert("chatgpt/q1-1", says([], .Some(["Mill & Moon"])))
+        assert score_of(run, s).competitors[0].name == "Roast Lane"
+        assert score_of(six(s, 6), s).all_read && !score_of(check("2026-12-01", s, []), s).all_read
+    }
+}
+
+test "first, picks and nobody add up" {
+    provide { Computer } {
+        let s = shop(looking(6))
+        let n = score_of(six(s, 6), s)
+        let (.Some(nobody), .Some(us), .Some(ours)) = (n.nobody, n.you.first, n.you.picks) else { assert false; return }
+        let (.Some(them), .Some(theirs)) = (n.competitors[0].first, n.competitors[0].picks) else { assert false; return }
+        assert nobody.n == 2 && nobody.of == 6 && us.n == 1 && us.of == 6 && them.n == 2
+        // One answer picks a stranger first, and two of the seven recommendations are for strangers.
+        assert nobody.n + us.n + them.n + 1 == n.counted && ours.n == 2 && theirs.n == 3 && ours.of == 7 && theirs.of == 7 && ours.n + theirs.n + 2 == 7
+        assert n.you.recommended.n == 2 && n.you.recommended.low is .Some(_)
+    }
+}
+
+test "stages and buyers split the same answers" {
+    provide { Computer } {
+        let s = shop([("q1", .Compare, "a cafe"), ("q2", .Learn, "a home"), ("q3", .Learn, "a cafe"), ("q4", .Find, "a cafe"), ("q5", .Learn, "an office"), ("q6", .Learn, "a home")])
+        let n = score_of(six(s, 6), s)
+        assert [p.key.clone() for p in n.by_stage] == ["learn", "find", "compare"] && [p.key.clone() for p in n.by_buyer] == ["a cafe", "a home", "an office"]
+        for parts in [n.by_stage.clone(), n.by_buyer.clone()] {
+            let (answers, named, picked): (u64, u64, u64) = (0, 0, 0)
+            for p in parts { answers += p.answers; named += p.named.n; picked += p.recommended.n; assert p.named.low is .None }
+            assert answers == n.counted && named == n.you.named.n && picked == n.you.recommended.n
+        }
+        // A question that left the set since has no stage any more, and nobody makes one up.
+        s.questions = [q.clone() for q in s.questions if q.id != "q1"]
+        assert [p.key.clone() for p in score_of(six(shop(looking(6)), 6), s).by_stage] == ["learn", "find"]
+    }
+}
+
+test "unread answers are handed out in turns across engines, top questions first" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let s = shop(looking(3), [.ChatGpt, .Claude])
+        s.questions[2].top = true
+        let run = new_run(s, 1, [], "2026-12-01")
+        for key in run.asks { ground.files.write_whole("$root/${answer_file(run.id, key)}", "Words")?; run.answers.insert(key.clone(), says([])) }
+        let first = to_read(root, run)
+        assert first.left == 10 && [a.key.clone() for a in first.answers] == ["chatgpt/q3-1", "claude/q3-1", "chatgpt/q1-1", "claude/q1-1", "chatgpt/q2-1", "claude/q2-1"]
+        for a in first.answers { run.answers.insert(a.key.clone(), says([], .Some([]))) }
+        assert [a.key.clone() for a in to_read(root, run).answers] == ["chatgpt/q3-2", "claude/q3-2", "chatgpt/q3-3", "claude/q3-3"]
+        // Words that are on another computer are not handed out, and their answer stays unread.
+        assert to_read("$root/elsewhere", run).left == 0 && !score_of(check("2026-12-01", s, [("claude/q1-1", says([]))]), s).all_read
+    }
+}
+
+fn reads_as(q: str, picks: str, words: str) -> str { "{\"answers\":[{\"key\":\"chatgpt/$q-1\",\"recommended\":[$picks],\"passedOver\":${std.json.encode(words)}}]}" }
+test "passedOver must stand in the answer, and only where the brand is named and not picked" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let _ = says_yes(root)?
+        let long = "and far ".repeat(80)
+        pasted(root, "q2", "Harbor Coffee is **fine**, but it does not ship on weekends. Pick Roast Lane $long")?
+        pasted(root, "q3", "Pick Roast Lane")?
+        let ours = "is only for an answer that names the brand and does not recommend it"
+        assert why(root, "read", reads_as("q2", "\"Harbor Coffee\"", "does not ship on weekends")).contains(ours) && why(root, "read", reads_as("q3", "", "Pick Roast Lane")).contains(ours)
+        assert why(root, "read", reads_as("q2", "", "is too dear")).contains("passedOver is not in the answer. Copy its exact words from .aeo/runs/")
+        assert why(root, "read", reads_as("q2", "", "Roast Lane $long")).contains("is longer than 600 letters")
+        assert now(root)?.score is .Some(before) && before.read == 0 && before.passed.is_empty()
+        assert why(root, "read", reads_as("q2", "\"Roast Lane\"", "is fine, but it does not ship on weekends")) == ""
+        assert now(root)?.score is .Some(n) && n.passed.len() == 1 && n.passed[0].key == "chatgpt/q2-1" && n.passed[0].says == "is fine, but it does not ship on weekends"
+        assert READ_INPUT.contains("passedOver")
+    }
+}
+
+test "an engine says what answered for it, and in how many answers it looked on the web" {
+    provide { Computer } {
+        let s = shop(looking(4), [.ChatGpt, .Claude])
+        let run = check("2026-12-01", s, [
+            ("chatgpt/q1-1", Answer { surface: .Some("cloro.chatgpt"), searched: .Some(true), ..says([]) }), ("chatgpt/q2-1", Answer { surface: .Some("cloro.chatgpt"), searched: .Some(false), ..says([]) })
+            ("chatgpt/q3-1", Answer { way: "pasted", ..says([]) }), ("claude/q1-1", says([]))
+        ])
+        let n = score_of(run, s)
+        assert n.engines[0].ways == ["cloro.chatgpt", "app"] && n.engines[1].ways.is_empty()
+        assert n.engines[0].searched is .Some(a) && a.n == 1 && a.of == 2 && a.unknown == 1 && n.engines[1].searched is .Some(b) && b.of == 0 && b.unknown == 1
+    }
+}
+
+/// So many answers of an engine to the first questions, the first `named` of them with the brand in it.
+fn many(engine: str, n: u64, named: u64) -> Vec<(str, Answer)> { [("$engine/q$i-1", says(if i <= named { ["Harbor Coffee"] } else { [] })) for i in 1..=n] }
+fn why_not(t: TrendReport, why: str) -> u64 { for d in t.dropped { if d.why == why { return d.cells } } ; 0 }
+
+/// Six answers of ChatGPT that this tool gave, five of them with the brand in it.
+fn by_tool(tool: str, way: str) -> Vec<(str, Answer)> { [(key.clone(), Answer { way: way.clone(), surface: .Some(tool.clone()), ..a.clone() }) for (key, a) in many("chatgpt", 6, 5)] }
+test "other country, other way and other words do not pair, and say so" {
+    provide { Computer } {
+        let s = shop(looking(6))
+        let before = check("2026-12-01", s, many("chatgpt", 6, 1))
+        let abroad = trend_of([before.clone(), Run { country: "GB", ..check("2026-12-08", s, many("chatgpt", 6, 5)) }], s)
+        assert abroad.status == .ScopeChanged && abroad.say.contains("from US") && abroad.say.contains("from GB") && why_not(abroad, OTHER_COUNTRY) == 6
+
+        let by_hand = [(key.clone(), Answer { way: "pasted", ..a.clone() }) for (key, a) in many("chatgpt", 6, 5)]
+        let another_way = trend_of([before.clone(), check("2026-12-08", s, by_hand)], s)
+        assert another_way.status == .TooFew && why_not(another_way, OTHER_WAY) == 6 && another_way.say.contains("6 asked in another way")
+        // Two tools are two ways. The same one of cloro has one name at treg and another at Firecrawl.
+        assert trend_of([check("2026-12-01", s, by_tool("cloro.chatgpt", "treg")), check("2026-12-08", s, by_tool("other.chatgpt", "treg"))], s).matched_cells == 0
+        assert trend_of([check("2026-12-01", s, by_tool("cloro.chatgpt", "treg")), check("2026-12-08", s, by_tool("cloro/answers/chatgpt", "firecrawl"))], s).status == .Comparable
+        // Who answered is unknown in an older file, and that keeps no two apart.
+        assert trend_of([before.clone(), check("2026-12-08", s, by_tool("cloro.chatgpt", "treg"))], s).status == .Comparable
+
+        let other = shop(looking(6))
+        other.questions[0].text = "Who roasts beans well nowadays?"
+        let other_words = trend_of([before, check("2026-12-08", other, many("chatgpt", 6, 5))], other)
+        assert other_words.matched_cells == 5 && why_not(other_words, OTHER_WORDS) == 1 && other_words.status == .Incomplete && other_words.say.contains("1 with other words")
+    }
+}
+
+test "an older ChatGPT answer that may be the second one is not put beside a first one" {
+    provide { Computer } {
+        let s = shop(looking(6))
+        let older = [(key.clone(), Answer { searched: .Some(true), ..a.clone() }) for (key, a) in many("chatgpt", 6, 1)]
+        let newer = [(key.clone(), Answer { surface: .Some("cloro.chatgpt"), ..a.clone() }) for (key, a) in older]
+        let t = trend_of([check("2026-12-01", s, older), check("2026-12-08", s, newer)], s)
+        assert t.matched_cells == 0 && why_not(t, OTHER_WAY) == 6
+        assert trend_of([check("2026-12-01", s, older), check("2026-12-08", s, older)], s).status == .Comparable
+    }
+}
+
+test "two checks with only Claude can be compared" {
+    provide { Computer } {
+        let s = shop(looking(8), [.ChatGpt, .Claude])
+        let (first, then) = (many("claude", 8, 0), many("claude", 8, 8))
+        first.append_move(many("chatgpt", 8, 0))
+        let runs = [check("2026-12-01", s, first), check("2026-12-08", s, then)]
+        // ChatGPT was asked both times and answered once: it is left out, and takes nothing away from Claude.
+        let t = trend_of(runs, s)
+        assert t.status == .Comparable && t.expected_cells == 8 && t.coverage == 1.0 && why_not(t, NOT_BOTH) == 8 && t.engines.len() == 1 && t.named is .Some(d) && d.is == .Up && d.delta == 1.0 && d.of == 8
+        assert compare_runs(runs, s, []) is .Some(c) && c.named.way == .Up && c.say.contains("You are named more often: 8 of 8 answers, 0 of 8 before")
+        // An engine that the set did not have before.
+        let only = shop(looking(8), [.Claude])
+        assert why_not(trend_of([check("2026-12-01", only, many("claude", 8, 0)), check("2026-12-08", s, first)], s), ONE_CHECK) == 8
+    }
+}
+
+test "four pairs are too few, whatever the difference" {
+    provide { Computer } {
+        let s = shop(looking(4))
+        let runs = [check("2026-12-01", s, many("chatgpt", 4, 0)), check("2026-12-08", s, many("chatgpt", 4, 4))]
+        let .Some(c) = compare_runs(runs, s, []) else { assert false; return }
+        assert c.named.way == .TooFew && c.named.now.n == 4 && c.say == "Only 4 answers can be put side by side, which is too few to say anything"
+        assert c.trend is .Some(t) && t.status == .TooFew && t.named is .None
+    }
+}
+
+test "one verdict: what chance explains is no clear change, and nothing moves while too little stands side by side" {
+    provide { Computer } {
+        let s = shop(looking(10))
+        let before = check("2026-12-01", s, many("chatgpt", 10, 3))
+        assert compare_runs([before.clone(), check("2026-12-08", s, many("chatgpt", 10, 4))], s, []) is .Some(a) && a.named.way == .Noise && a.say == "No clear change: you are named in 4 of 10 answers, 3 of 10 before"
+        // Eight of ten would be "more often", and 80% is not enough to tell.
+        let .Some(b) = compare_runs([check("2026-12-01", s, many("chatgpt", 10, 0)), check("2026-12-08", s, many("chatgpt", 8, 8))], s, []) else { assert false; return }
+        assert b.named.way == .TooFew && b.engines[0].named.way == .TooFew && b.trend is .Some(t) && t.status == .Incomplete && b.say == t.say && b.say.contains("8 of 10") && b.say.contains("90%")
+        // A check that nobody can be put beside is passed over, by the comparison and the trend alike.
+        let runs = [before, check("2026-12-04", s, [("gemini/q1-1", says([]))]), check("2026-12-08", s, many("chatgpt", 10, 4))]
+        assert compare_runs(runs, s, []) is .Some(c) && c.before == "2026-12-01" && trend_of(runs, s).previous_run_id == .Some("2026-12-01")
+    }
+}
+
+/// Ten answers, `of` of them read, and the first `n` recommend the brand.
+fn read_of(n: u64, of: u64) -> Vec<(str, Answer)> { [("chatgpt/q$i-1", says([], if i > of { .None } else if i <= n { .Some(["Harbor Coffee"]) } else { .Some([]) })) for i in 1..=10u64] }
+test "whom they recommend is compared once this check is read" {
+    provide { Computer } {
+        let s = shop(looking(10))
+        let before = check("2026-12-01", s, read_of(0, 10))
+        assert compare_runs([before.clone(), check("2026-12-08", s, read_of(9, 9))], s, []) is .Some(a) && a.recommended.way == .TooFew && a.recommended.now.n == 9 && a.trend is .Some(t) && t.recommended is .None
+        assert compare_runs([before, check("2026-12-08", s, read_of(9, 10))], s, []) is .Some(b) && b.recommended.way == .Up && b.trend is .Some(u) && u.recommended is .Some(d) && d.is == .Up
+    }
+}
+
+fn by_model(model: Option<str>, named: u64) -> Vec<(str, Answer)> { [(key.clone(), Answer { model: model.clone(), ..a.clone() }) for (key, a) in many("claude", 6, named)] }
+test "another model is one line beside the change, and keeps no two answers apart" {
+    provide { Computer } {
+        let s = shop(looking(6), [.Claude])
+        let runs = [check("2026-12-01", s, by_model(.Some("claude-sonnet-4-5"), 0)), check("2026-12-08", s, by_model(.Some("claude-sonnet-5"), 6))]
+        let .Some(c) = compare_runs(runs, s, []) else { assert false; return }
+        assert c.answers == 6 && c.named.way == .Up && c.models == ["Claude answers with a newer model since 8 Dec 2026"] && c.say.ends_with(c.models[0]) && c.trend is .Some(t) && t.dropped.is_empty()
+        // The same one, and one that nobody knows.
+        assert compare_runs([runs[1].clone(), Run { id: "2026-12-15", ..runs[1].clone() }], s, []) is .Some(same) && same.models.is_empty()
+        assert compare_runs([check("2026-12-01", s, by_model(.None, 0)), runs[1].clone()], s, []) is .Some(older) && older.answers == 6 && older.models == ["The model of the earlier answers of Claude is not known"]
+        assert compare_runs([check("2026-12-01", s, by_model(.None, 0)), check("2026-12-08", s, by_model(.None, 0))], s, []) is .Some(never) && never.models.is_empty()
+    }
+}
+
+/// Half of the answers from one model and half from the other, as an engine with two models gives them.
+fn by_two(first: str, second: str) -> Vec<(str, Answer)> { [("claude/q$i-1", Answer { model: .Some(if i <= 3 { first.clone() } else { second.clone() }), ..says([]) }) for i in 1..=6u64] }
+test "a model that gave an answer before is no newer one" {
+    provide { Computer } {
+        let s = shop(looking(6), [.Claude])
+        let before = check("2026-12-01", s, by_two("claude-a", "claude-b"))
+        for model in ["claude-a", "claude-b"] { assert compare_runs([before.clone(), check("2026-12-08", s, by_model(.Some(model.clone()), 0))], s, []) is .Some(c) && c.models == ["Claude gives some answers with another model since 1 Dec 2026"] }
+        assert compare_runs([before.clone(), check("2026-12-08", s, by_model(.Some("claude-c"), 0))], s, []) is .Some(newer) && newer.models == ["Claude answers with a newer model since 8 Dec 2026"]
+        // Back to the one of two checks ago.
+        let runs = [check("2026-11-24", s, by_model(.Some("claude-c"), 0)), before.clone(), check("2026-12-08", s, by_model(.Some("claude-c"), 0))]
+        assert compare_runs(runs, s, []) is .Some(back) && !back.models[0].contains("newer")
+        // The day it came, also when that check could not be put beside this one.
+        let between = Run { country: "CA", ..check("2026-12-04", s, [("claude/q1-1", Answer { model: .Some("claude-c"), ..says([]) })]) }
+        assert compare_runs([before, between, check("2026-12-08", s, by_model(.Some("claude-c"), 0))], s, []) is .Some(since) && since.models == ["Claude answers with a newer model since 4 Dec 2026"]
+    }
+}
+
+test "what the CMO is told uses the numbers of the whole check when too few answers stand side by side" {
+    provide { Computer } {
+        let s = shop(looking(10))
+        let before = check("2026-12-01", s, [("chatgpt/q$i-1", says([], .Some([]))) for i in 1..=3u64])
+        let now = check("2026-12-08", s, [("chatgpt/q$i-1", says(if i <= 8 { ["Harbor Coffee"] } else { [] }, .Some(if i <= 5 { ["Harbor Coffee"] } else { [] }))) for i in 1..=10u64])
+        let n = after_checks([before, now.clone()], s)
+        assert n.comparison is .Some(c) && c.named.way == .TooFew
+        let (picked, named) = (n.numbers()[0].clone(), n.numbers()[1].clone())
+        assert picked.value == ground.js.of("5 of 10") && named.value == ground.js.of("8 of 10") && picked.before is .Null && named.before is .Null && named.change is .None
+        // A difference that chance explains is there, and is no rise.
+        let same = after_checks([check("2026-12-01", s, many("chatgpt", 10, 7)), now], s).numbers().find({ one => one.id == "aeo.named" })
+        assert same is .Some(one) && one.before == ground.js.of("7 of 10") && one.change == .Some(.Same)
+    }
+}
+fn after_checks(runs: Vec<Run>, s: Setup) -> Now needs { Computer } {
+    let last = runs[runs.len() - 1].clone()
+    .{ today: last.day(), program: .{ version: 1, agreed: .Some(s.clone()), proposed: .None, last_id: 10, weekly: false }, older: .None, planned: .None, files: [], runs: runs.clone(), last: .Some(last.clone()), score: .Some(score_of(last, s)), comparison: compare_runs(runs, s, []) }
+}
+
+fn a_question(stage: Stage, text: str) -> Question { .{ id: "q", text: text.clone(), stage, buyer: "a buyer" } }
+test "before the yes, notes say what the set leaves out, and nothing waits for them" {
+    provide { Computer } {
+        let s = shop([])
+        for i in 1..=8u64 { s.questions.push(a_question(.Find, "Where do I get good beans in town $i?")) }
+        assert s.notes().is_empty()
+        for text in ["Is Roast Lane better than Harbor Coffee?", "Harbor Coffee or Roast Lane for a cafe?"] { s.questions.push(a_question(.Check, text)) }
+        // Two of ten are a fifth, and not more.
+        assert s.notes().is_empty()
+        s.questions.push(a_question(.Check, "Roast Lane against Harbor Coffee on price?"))
+        assert s.notes().len() == 1 && s.notes()[0].starts_with("3 of 11 questions name two brands")
+        s.questions = [a_question(.Learn, "What is the BEST way to brew?"), a_question(.Learn, "Which grinder is best?"), a_question(.Find, "Where do I get beans?")]
+        assert s.notes().len() == 1 && s.notes()[0].contains("the best one")
+        s.questions.push(a_question(.Learn, "Why is my coffee bitter, bestie?"))
+        assert s.notes().is_empty()
+    }
+}

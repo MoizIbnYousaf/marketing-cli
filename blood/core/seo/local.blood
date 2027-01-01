@@ -16,6 +16,15 @@ const LOCAL_SCANS_DIR: str = ".seo/local/scans"
 const LOCAL_MAX_SCANS_PER_GRID: u64 = 24
 const LOCAL_DFS_DEFAULT_BASE: str = "https://api.dataforseo.com"
 const LOCAL_MAPS_ENDPOINT: str = "/v3/serp/google/maps/live/advanced"
+/// The most one point can cost, in dollars. Said before the yes, and put aside until DataForSEO says what it charged.
+pub const LOCAL_POINT_MOST: f64 = 0.004
+/// After so many points in a row without any answer, the rest is not asked: each may cost money, and takes half a minute.
+const LOCAL_SILENT_MOST: u64 = 3
+pub const LOCAL_ANSWERED: str = "answered"
+pub const LOCAL_EMPTY: str = "empty"
+pub const LOCAL_FAILED: str = "failed"
+/// The band of a point that nobody read. It is not the last band, which says that the business is missing there.
+pub const LOCAL_NOT_READ: str = "not read"
 
 /// Configuration for one Local SEO geo-grid tracker.
 @derive(std.Json)
@@ -30,7 +39,7 @@ pub struct LocalGridConfig {
     pub center_lng: f64
     /// Must be an odd grid size: 3, 5, or 7.
     pub grid_size: u64 = 5
-    /// Half-width in km from center to outer edge (full grid edge = 2 * radius_km).
+    /// Km from the centre to the outer row or column of points, so the grid is twice as wide.
     pub radius_km: f64 = 5.0
     pub language_code: str = "en"
 }
@@ -97,9 +106,14 @@ pub struct LocalGridPoint {
     pub lat: f64
     pub lng: f64
     pub rank: Option<u64> = .None
-    /// 7-band classifier: "1-3", "4-5", "6-7", "8-10", "11-15", "16-20", or "21+".
+    /// 7-band classifier: "1-3", "4-5", "6-7", "8-10", "11-15", "16-20", or "21+". "not read" for a point that failed.
     pub band: str
     pub competitors: Vec<LocalPointRank> = []
+    /// What came of asking: "answered", "empty" when Google shows no business there, or "failed". "" in a file of an
+    /// older version, which wrote a failed point down as a business that is missing. See [[LocalGridPoint.is_read]].
+    pub state: str = ""
+    /// Why it failed.
+    @std.Json(omit_empty) pub say: Option<str> = .None
 }
 
 /// Aggregate Local SEO visibility metrics across the grid (SoLV, ARP, found count, 7-band counts).
@@ -107,14 +121,16 @@ pub struct LocalGridPoint {
 @std.Json(rename_all: "camelCase")
 pub struct LocalSummary {
     pub total_points: u64
+    /// Points that failed. They stand outside of everything below, because nobody knows what Google shows there.
+    pub not_read: u64 = 0
     pub found: u64
     pub top3: u64
-    /// Share of Local Voice (SoLV): percentage of grid points ranked in positions 1..3.
-    pub top3_percent: f64
+    /// Share of Local Voice (SoLV): percentage of the points that were read where it ranks 1 to 3. `.None` without any.
+    pub top3_percent: Option<f64> = .None
     /// Mean rank across found points (`.None` when unranked at every point).
     pub average_rank: Option<f64> = .None
-    /// Mean rank across all points counting unranked points as 21.
-    pub average_rank_all: f64
+    /// Mean rank across the points that were read, where a missing business counts as 21. `.None` without any.
+    pub average_rank_all: Option<f64> = .None
     pub bands: Map<str, u64>
 }
 
@@ -131,7 +147,16 @@ pub struct LocalGridScan {
     pub points: Vec<LocalGridPoint>
     pub businesses: Vec<LocalBusinessSnapshot>
     pub summary: LocalSummary
+    /// What it cost in dollars, and the most it can have cost where DataForSEO did not say.
+    @std.Json(omit_empty) pub cost: Option<f64> = .None
 }
+
+/// What came of one point. `say`: why it failed.
+pub struct LocalPointAnswer { pub coord: LocalGridCoord, pub state: str, pub items: Vec<LocalMapsItem> = [], pub say: Option<str> = .None }
+
+/// What came of a whole scan. `cost` is to be paid whether or not there is a scan. `scan`: `.None` when no point could be
+/// read, and then `trouble` says why.
+pub struct LocalGridRun { pub scan: Option<LocalGridScan>, pub cost: f64, pub trouble: Option<core.Refusal> }
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
@@ -175,9 +200,9 @@ pub fn validate_local_grid_config(config: LocalGridConfig) fails { core.Refusal 
     }
 }
 
-/// Computes OpenSEO's exact Google Maps viewport zoom from full grid edge length `edge_km`:
-/// `clamp(4, 18, floor(log2(24045.0 * cos(lat) / edge_km)))`.
-/// Prevents outer grid columns from dropping the center storefront outside a mobile viewport.
+/// OpenSEO's Google Maps zoom for a grid: `clamp(4, 18, floor(log2(24045.0 * cos(lat) / edge_km)))`. `edge_km` is the
+/// way from the centre to the outer column, not the width of the grid: the constant already leaves about a quarter more
+/// than that on each side of a phone screen.
 pub fn local_grid_zoom_for_edge(center_lat: f64, edge_km: f64) -> u64 {
     if !std.f64.is_finite(edge_km) || edge_km <= 0.0 { return LOCAL_ZOOM_MAX.to_u64() }
     let lat_rad = std.f64.clamp(center_lat, -85.0, 85.0) * (std.f64.PI / 180.0)
@@ -186,9 +211,10 @@ pub fn local_grid_zoom_for_edge(center_lat: f64, edge_km: f64) -> u64 {
     std.f64.clamp(raw, LOCAL_ZOOM_MIN, LOCAL_ZOOM_MAX).to_u64()
 }
 
-/// Computes Google Maps viewport zoom for a grid with half-width `radius_km` (`edge_km = 2.0 * radius_km`).
+/// The zoom for a grid of this `radius_km`, the way from the centre to the outer column. A scan keeps the zoom it was
+/// made with: the first ones were made one level wider.
 pub fn local_grid_zoom(center_lat: f64, radius_km: f64) -> u64 {
-    local_grid_zoom_for_edge(center_lat, radius_km * 2.0)
+    local_grid_zoom_for_edge(center_lat, radius_km)
 }
 
 /// Generates row-major spherical NxN coordinates (`110.574 km/deg lat`, `111.32 * cos(lat) km/deg lng`)
@@ -232,17 +258,23 @@ pub fn local_rank_band(rank: Option<u64>) -> str {
     }
 }
 
+/// Whether Google's answer for this point is known. In an older file a business on it, ours or another, proves that it
+/// was read. An empty one there can be either, so it is not known.
+pub fn LocalGridPoint.is_read(p: LocalGridPoint) -> bool {
+    if p.state == "" { p.rank is .Some(_) || p.competitors.len() > 0 } else { p.state == LOCAL_ANSWERED || p.state == LOCAL_EMPTY }
+}
+
 /// Summarizes a list of grid points into SoLV (`top3_percent`), `top3`, `found`, `average_rank`,
-/// `average_rank_all` (unranked = 21), and 7-band distribution.
+/// `average_rank_all` (unranked = 21), and 7-band distribution. Only the points that were read count.
 pub fn summarize_local_points(points: [LocalGridPoint]) -> LocalSummary {
     let bands: Map<str, u64> = Map.new()
     for b in ["1-3", "4-5", "6-7", "8-10", "11-15", "16-20", "21+"] { bands.insert(b.clone(), 0) }
-    let total = points.len()
-    let found: u64 = 0
-    let top3: u64 = 0
+    let (read, found, top3): (u64, u64, u64) = (0, 0, 0)
     let found_sum: u64 = 0
     let all_sum: u64 = 0
     for p in points {
+        if !p.is_read() { continue }
+        read += 1
         let band = local_rank_band(p.rank)
         bands.insert(band.clone(), (bands.lookup(band) ?? 0) + 1)
         if p.rank is .Some(r) && r >= 1 && r <= LOCAL_DEFAULT_DEPTH {
@@ -254,10 +286,65 @@ pub fn summarize_local_points(points: [LocalGridPoint]) -> LocalSummary {
             all_sum += LOCAL_DEFAULT_DEPTH + 1
         }
     }
-    let top3_percent = if total == 0 { 0.0 } else { local_round((top3.to_f64() / total.to_f64()) * 100.0, 10.0) }
+    let top3_percent: Option<f64> = if read == 0 { .None } else { .Some(local_round((top3.to_f64() / read.to_f64()) * 100.0, 10.0)) }
     let average_rank: Option<f64> = if found > 0 { .Some(local_round(found_sum.to_f64() / found.to_f64(), 100.0)) } else { .None }
-    let average_rank_all = if total == 0 { 0.0 } else { local_round(all_sum.to_f64() / total.to_f64(), 100.0) }
-    LocalSummary { total_points: total, found, top3, top3_percent, average_rank, average_rank_all, bands }
+    let average_rank_all: Option<f64> = if read == 0 { .None } else { .Some(local_round(all_sum.to_f64() / read.to_f64(), 100.0)) }
+    LocalSummary { total_points: points.len(), not_read: points.len() - read, found, top3, top3_percent, average_rank, average_rank_all, bands }
+}
+
+/// "3 of 9 points not read", or "" when all were.
+pub fn LocalSummary.missing(s: LocalSummary) -> str { if s.not_read == 0 { "" } else { "${s.not_read} of ${s.total_points} points not read" } }
+/// "SoLV 33.3%, found 5 of 8, 1 of 9 points not read".
+pub fn LocalSummary.says(s: LocalSummary) -> str {
+    let share = if s.top3_percent is .Some(p) { "${std.text.fmt_f64_fixed(p, 1)}%" } else { "unknown" }
+    "SoLV $share, found ${s.found} of ${s.total_points - s.not_read}${if s.not_read == 0 { "" } else { ", ${s.missing()}" }}"
+}
+
+// --- What changed since the scan before
+
+/// A scan beside the one before it, over the points that both of them read.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct LocalGridChange {
+    pub since: str
+    /// `false`: the two did not measure the same thing, and `say` has the reason. The counts are 0 then.
+    pub comparable: bool
+    /// How many points both of them read.
+    pub points: u64 = 0
+    pub up: u64 = 0
+    pub down: u64 = 0
+    pub top3: u64 = 0
+    pub top3_before: u64 = 0
+    pub say: str
+}
+
+priv fn is_same_grid(a: LocalGridConfig, b: LocalGridConfig) -> bool {
+    a.keyword == b.keyword && a.business_name == b.business_name && a.place_id == b.place_id && a.cid == b.cid && a.language_code == b.language_code
+        && a.center_lat == b.center_lat && a.center_lng == b.center_lng && a.grid_size == b.grid_size && a.radius_km == b.radius_km
+}
+
+pub fn LocalGridScan.change_since(now: LocalGridScan, before: LocalGridScan) -> LocalGridChange needs { std.sys.Clock } {
+    let when = since(before.at, now.at)
+    let out = LocalGridChange { since: before.at.clone(), comparable: false, say: "" }
+    if !is_same_grid(now.config, before.config) { out.say = "The grid was set up differently for the scan $when, so the two are not compared"; return out }
+    if now.zoom != before.zoom { out.say = "The scan $when was measured with another map width, so the two are not compared"; return out }
+    for p in now.points {
+        if !p.is_read() { continue }
+        for b in before.points {
+            if b.row != p.row || b.col != p.col || !b.is_read() { continue }
+            let (is, was) = (p.rank ?? LOCAL_DEFAULT_DEPTH + 1, b.rank ?? LOCAL_DEFAULT_DEPTH + 1)
+            out.points += 1
+            if is < was { out.up += 1 }
+            if is > was { out.down += 1 }
+            if is <= 3 { out.top3 += 1 }
+            if was <= 3 { out.top3_before += 1 }
+        }
+    }
+    if out.points == 0 { out.say = "No point was read both now and in the scan $when, so the two are not compared"; return out }
+    out.comparable = true
+    let part = if out.points < now.points.len() { ". Only the points that both scans read are compared" } else { "" }
+    out.say = "Against the scan $when: up at ${out.up} and down at ${out.down} of ${out.points} points, top 3 at ${out.top3}, before ${out.top3_before}$part"
+    out
 }
 
 // --- DataForSEO Google Maps SERP request + parser (`depth=20`)
@@ -276,16 +363,19 @@ pub fn local_maps_request_body(keyword: str, lat: f64, lng: f64, zoom: u64, lang
 }
 
 /// Parses a DataForSEO Google Maps SERP response, skipping paid map ads and returning up to `depth=20` organic
-/// `maps_search` listings ordered by rank ascending.
+/// `maps_search` listings ordered by rank ascending. A listing without `rank_group` gets its place among the listings
+/// that are not paid: `rank_absolute` counts the ads too.
 pub fn parse_dataforseo_maps_serp(answer: std.json.Value) -> Vec<LocalMapsItem> {
     let task = core.searches.task_of(answer)
     let result = core.shape.list(task, "result").get_cloned(0) ?? .Null
     let items = core.shape.list(result, "items")
     let out: Vec<LocalMapsItem> = []
+    let nth: u64 = 0
     for item in items {
         let kind = core.shape.said(item, "type")
-        if kind != "" && kind != "maps_search" { continue }
-        let raw_rank = core.shape.number(item, "rank_group") ?? core.shape.number(item, "rank_absolute") ?? continue
+        if (kind != "" && kind != "maps_search") || core.shape.yes(item, "is_paid") { continue }
+        nth += 1
+        let raw_rank = core.shape.number(item, "rank_group") ?? nth.to_f64()
         if !std.f64.is_finite(raw_rank) || raw_rank < 1.0 { continue }
         let rank = raw_rank.to_u64()
         if rank > LOCAL_DEFAULT_DEPTH { continue }
@@ -311,29 +401,29 @@ priv fn business_key_of(item: LocalMapsItem) -> str {
     "name:${std.text.ascii_lower_str(ground.text.trim(item.title))}"
 }
 
-priv fn matches_target_business(config: LocalGridConfig, item: LocalMapsItem) -> bool {
-    if config.place_id is .Some(target_pid) && ground.text.trim(target_pid) != "" {
-        if item.place_id is .Some(pid) && ground.text.trim(pid) == ground.text.trim(target_pid) { return true }
+/// Whether a listing is the business of this grid. Its name counts only when the grid has no id of Google: with one,
+/// the same name on another id is another branch, or a namesake.
+pub fn LocalGridConfig.is_ours(config: LocalGridConfig, place_id: Option<str>, cid: Option<str>, title: str) -> bool {
+    let (want_place, want_cid) = (ground.text.trim(config.place_id ?? ""), ground.text.trim(config.cid ?? ""))
+    if want_place != "" || want_cid != "" {
+        return (want_place != "" && ground.text.trim(place_id ?? "") == want_place) || (want_cid != "" && ground.text.trim(cid ?? "") == want_cid)
     }
-    if config.cid is .Some(target_cid) && ground.text.trim(target_cid) != "" {
-        if item.cid is .Some(c) && ground.text.trim(c) == ground.text.trim(target_cid) { return true }
-    }
-    let target_name = std.text.ascii_lower_str(ground.text.trim(config.business_name))
-    target_name != "" && std.text.ascii_lower_str(ground.text.trim(item.title)) == target_name
+    let name = std.text.ascii_lower_str(ground.text.trim(config.business_name))
+    name != "" && std.text.ascii_lower_str(ground.text.trim(title)) == name
 }
 
 /// Assembles a complete `LocalGridScan` with deduplicated business snapshots, per-point target & competitor
 /// rankings, 7-band classifications, and SoLV/ARP summary.
-pub fn build_local_grid_scan(config: LocalGridConfig, at: str, point_items: [(LocalGridCoord, Vec<LocalMapsItem>)]) -> LocalGridScan fails { core.Refusal } {
+pub fn build_local_grid_scan(config: LocalGridConfig, at: str, answers: [LocalPointAnswer]) -> LocalGridScan fails { core.Refusal } {
     validate_local_grid_config(config)?
     let zoom = local_grid_zoom(config.center_lat, config.radius_km)
     let businesses_map: ground.by_name.ByName<LocalBusinessSnapshot> = ground.by_name.ByName.new()
     let points: Vec<LocalGridPoint> = []
 
-    for (coord, items) in point_items {
+    for a in answers {
         let target_rank: Option<u64> = .None
         let competitors: Vec<LocalPointRank> = []
-        for item in items {
+        for item in a.items {
             let bkey = business_key_of(item)
             if !businesses_map.contains(bkey) {
                 businesses_map.insert(bkey.clone(), LocalBusinessSnapshot {
@@ -342,7 +432,7 @@ pub fn build_local_grid_scan(config: LocalGridConfig, at: str, point_items: [(Lo
                     rating: item.rating, reviews_count: item.reviews_count
                 })
             }
-            if target_rank is .None && matches_target_business(config, item) {
+            if target_rank is .None && config.is_ours(item.place_id, item.cid, item.title) {
                 target_rank = .Some(item.rank)
             }
             competitors.push(LocalPointRank {
@@ -351,8 +441,9 @@ pub fn build_local_grid_scan(config: LocalGridConfig, at: str, point_items: [(Lo
             })
         }
         points.push(LocalGridPoint {
-            index: coord.index, row: coord.row, col: coord.col, lat: coord.lat, lng: coord.lng
-            rank: target_rank, band: local_rank_band(target_rank), competitors
+            index: a.coord.index, row: a.coord.row, col: a.coord.col, lat: a.coord.lat, lng: a.coord.lng
+            rank: target_rank, band: if a.state == LOCAL_FAILED { LOCAL_NOT_READ.clone() } else { local_rank_band(target_rank) }, competitors
+            state: a.state.clone(), say: a.say.clone()
         })
     }
 
@@ -361,8 +452,42 @@ pub fn build_local_grid_scan(config: LocalGridConfig, at: str, point_items: [(Lo
     LocalGridScan { version: 1, id: config.id.clone(), at: at.clone(), config: config.clone(), zoom, depth: LOCAL_DEFAULT_DEPTH, points, businesses, summary }
 }
 
-/// Runs a live geo-grid scan across every coordinate in `config` through DataForSEO Maps SERP (`core.calls.Ask`).
-pub fn run_local_grid_scan(config: LocalGridConfig, api_key: std.Redacted<str>, base_url: Option<str>) -> LocalGridScan needs { core.calls.Calls, ground.text.Icu, std.sys.Clock } fails { core.Refusal } {
+struct PointCame { priv state: str, priv items: Vec<LocalMapsItem>, priv say: Option<str>, priv cost: f64, priv is_silent: bool, priv is_shut: bool }
+
+/// Asks for one point. What DataForSEO refuses comes inside an answer that is fine by its HTTP status, so its own number
+/// decides, as it does in [[core.dataforseo.read]]. Without a cost the point counts as the most it can cost.
+priv fn ask_local_point(url: str, auth: str, body: std.json.Value) -> PointCame needs { core.calls.Calls, ground.text.Icu } {
+    let came = core.calls.Ask { url: url.clone(), headers: [("Authorization", "Basic $auth")], send: .Json { value: ground.js.list([body.clone()]) }, timeout_ms: ANALYTICS_TIMEOUT_MS }.go()
+    let is_shut = if came is .Reply { reply } { reply.status == 401 || reply.status == 403 || core.dataforseo.is_shut(reply.json) } else { false }
+    let sent = match came {
+        .Reply { reply } => core.dataforseo.read(reply.status, reply.json)
+        .NoAnswer { .. } => core.sources.unsure("DataForSEO did not answer in time")
+        _ => core.sources.no("DataForSEO cannot be reached")
+    }
+    let out = PointCame { state: LOCAL_FAILED.clone(), items: [], say: .None, cost: 0.0, is_silent: !(came is .Reply { .. }), is_shut }
+    let cost: Option<f64> = match sent {
+        .Done { data, cost } => {
+            if core.shape.list(core.searches.task_of(data), "result").is_empty() {
+                out.say = .Some("DataForSEO answered without a result")
+            } else {
+                out.items = parse_dataforseo_maps_serp(data)
+                out.state = if out.items.is_empty() { LOCAL_EMPTY.clone() } else { LOCAL_ANSWERED.clone() }
+            }
+            cost
+        }
+        .Empty { cost, .. } => { out.state = LOCAL_EMPTY.clone(); cost }
+        .Failed { say, cost, unsure } => { out.say = .Some(say.clone()); if unsure { .None } else { cost } }
+        .Closed { say, cost } => { out.say = .Some(say.clone()); cost }
+        .Terms { say, .. } => { out.say = .Some(say.clone()); .Some(0.0) }
+    }
+    out.cost = if cost is .Some(n) && core.money.is_amount(n) { n } else { LOCAL_POINT_MOST }
+    out
+}
+
+/// Asks Google Maps through DataForSEO for every point of the grid. A point that fails does not end the scan: it is
+/// written down as failed, and the points that were paid for are kept. The rest is not asked any more when the key or the
+/// money is refused, or when nothing answers.
+pub fn run_local_grid_scan(config: LocalGridConfig, api_key: std.Redacted<str>, base_url: Option<str>) -> LocalGridRun needs { core.calls.Calls, ground.text.Icu, std.sys.Clock } fails { core.Refusal } {
     validate_local_grid_config(config)?
     let base = validated_analytics_base(base_url ?? "", LOCAL_DFS_DEFAULT_BASE)?
     remember_redacted(api_key)
@@ -370,13 +495,27 @@ pub fn run_local_grid_scan(config: LocalGridConfig, api_key: std.Redacted<str>, 
     let encoded_key = if raw_key.contains(":") { std.enc.base64_str(std.bytes.of_str(raw_key), .Standard) } else { raw_key }
     let coords = generate_local_grid(config)?
     let zoom = local_grid_zoom(config.center_lat, config.radius_km)
-    let point_items: Vec<(LocalGridCoord, Vec<LocalMapsItem>)> = []
+    let answers: Vec<LocalPointAnswer> = []
+    let (cost, silent): (f64, u64) = (0.0, 0)
+    let (over, first): (Option<str>, Option<str>) = (.None, .None)
     for coord in coords {
-        let payload = ground.js.list([local_maps_request_body(config.keyword, coord.lat, coord.lng, zoom, config.language_code)])
-        let json = analytics_ask("DataForSEO Maps", "POST", "$base$LOCAL_MAPS_ENDPOINT", [("Authorization", "Basic $encoded_key")], .Json { value: payload })?
-        point_items.push((coord, parse_dataforseo_maps_serp(json)))
+        if over is .Some(why) { answers.push(.{ coord, state: LOCAL_FAILED.clone(), say: .Some("Not asked. $why") }); continue }
+        let one = ask_local_point("$base$LOCAL_MAPS_ENDPOINT", encoded_key, local_maps_request_body(config.keyword, coord.lat, coord.lng, zoom, config.language_code))
+        cost = core.money.clean(cost + one.cost)
+        silent = if one.is_silent { silent + 1 } else { 0 }
+        if first is .None { first = one.say.clone() }
+        if one.state == LOCAL_FAILED && (one.is_shut || silent >= LOCAL_SILENT_MOST) { over = one.say.clone() }
+        answers.push(.{ coord, state: one.state, items: one.items, say: one.say })
     }
-    build_local_grid_scan(config, core.now(), point_items)?
+    if !answers.any({ a => a.state != LOCAL_FAILED }) {
+        return LocalGridRun { scan: .None, cost, trouble: .Some(core.Refusal {
+            code: "UPSTREAM_FAILED", exit: 5, message: "No point of the grid could be read. ${first ?? "DataForSEO did not say why"}"
+            fixes: ["Look at the key and the money left at DataForSEO, then run it again"]
+        }) }
+    }
+    let scan = build_local_grid_scan(config, core.now(), answers)?
+    scan.cost = .Some(cost)
+    LocalGridRun { scan: .Some(scan), cost, trouble: .None }
 }
 
 // --- Persistence under `.seo/local/`
@@ -430,8 +569,8 @@ pub fn remove_local_grid_config(root: str, id: str, dry: bool) -> bool needs { g
 
 priv fn local_scan_files(root: str, grid_id: str) -> Vec<str> needs { std.sys.Fs } {
     let prefix = "$grid_id-"
-    let dated = ground.rx.of(r"-\d{4}-[\dT-]+\.json$", "")
-    let out = [n.clone() for n in core.disk.names_or_none("$root/$LOCAL_SCANS_DIR") if n.starts_with(prefix) && dated.test(n)]
+    let dated = ground.rx.of(r"^\d{4}-\d{2}-\d{2}T[\d-]+\.json$", "")
+    let out = [n.clone() for n in core.disk.names_or_none("$root/$LOCAL_SCANS_DIR") if n.starts_with(prefix) && dated.test(n[prefix.len()..])]
     out.sort()
     out.reverse()
     out
@@ -456,17 +595,29 @@ pub fn save_local_grid_scan(root: str, scan: LocalGridScan, dry: bool) -> str ne
     })?
 }
 
+/// A file of an older version counted a point that failed as one where the business is missing. Its numbers are worked
+/// out again from the points that are known.
+priv fn LocalGridScan.known(scan: LocalGridScan) -> LocalGridScan {
+    if !scan.points.any({ p => p.state == "" }) { return scan.clone() }
+    let out = scan.clone()
+    for i in 0..out.points.len() { if !out.points[i].is_read() { out.points[i].band = LOCAL_NOT_READ.clone() } }
+    out.summary = summarize_local_points(out.points)
+    out
+}
+
+priv fn read_local_scan(root: str, file: str) -> Option<LocalGridScan> needs { std.sys.Fs } fails { core.Refusal } {
+    let rel = "$LOCAL_SCANS_DIR/$file"
+    let .Some(v) = core.project.read_json(root, rel)? else { return .None }
+    let scan = ground.js.decoded<LocalGridScan>(ground.js.compact(v)) ?? fail core.project.damaged(rel)
+    if scan.version != 1 { fail core.project.damaged(rel) }
+    .Some(scan.known())
+}
+
 /// Lists persisted scans for `grid_id`, newest first.
 pub fn list_local_grid_scans(root: str, grid_id: str) -> Vec<LocalGridScan> needs { std.sys.Fs } fails { core.Refusal } {
     core.resource_id(grid_id, "local grid")?
     let out: Vec<LocalGridScan> = []
-    for f in local_scan_files(root, grid_id) {
-        let rel = "$LOCAL_SCANS_DIR/$f"
-        let .Some(v) = core.project.read_json(root, rel)? else { continue }
-        let scan = ground.js.decoded<LocalGridScan>(ground.js.compact(v)) ?? fail core.project.damaged(rel)
-        if scan.version != 1 { fail core.project.damaged(rel) }
-        out.push(scan)
-    }
+    for f in local_scan_files(root, grid_id) { if read_local_scan(root, f)? is .Some(scan) { out.push(scan) } }
     out
 }
 
@@ -475,9 +626,15 @@ pub fn latest_local_grid_scan(root: str, grid_id: str) -> Option<LocalGridScan> 
     core.resource_id(grid_id, "local grid")?
     let files = local_scan_files(root, grid_id)
     if files.is_empty() { return .None }
-    let rel = "$LOCAL_SCANS_DIR/${files[0]}"
-    let .Some(v) = core.project.read_json(root, rel)? else { return .None }
-    let scan = ground.js.decoded<LocalGridScan>(ground.js.compact(v)) ?? fail core.project.damaged(rel)
-    if scan.version != 1 { fail core.project.damaged(rel) }
-    .Some(scan)
+    read_local_scan(root, files[0])?
+}
+
+/// What changed between the last two scans. `.None` with fewer than two.
+pub fn local_grid_change(root: str, grid_id: str) -> Option<LocalGridChange> needs { std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    core.resource_id(grid_id, "local grid")?
+    let files = local_scan_files(root, grid_id)
+    if files.len() < 2 { return .None }
+    let .Some(now) = read_local_scan(root, files[0])? else { return .None }
+    let .Some(before) = read_local_scan(root, files[1])? else { return .None }
+    .Some(now.change_since(before))
 }

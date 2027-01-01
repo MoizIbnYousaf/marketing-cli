@@ -6,9 +6,10 @@ const AT_ONCE: u64 = 4
 /// As many as the line of a search shows.
 const LINE: u64 = 12
 
-/// `missed`: searches that nobody answered this time. They keep what was known.
+/// `missed`: searches that nobody answered this time. They keep what was known. `next`: what to do about an AI Overview
+/// that cites others.
 @derive(std.Json)
-pub struct Looked { pub places: Vec<Followed>, pub missed: Vec<str> }
+pub struct Looked { pub places: Vec<Followed>, pub missed: Vec<str>, pub next: Vec<str> = [] }
 
 priv fn change_of(now: Option<f64>, before: Option<f64>) -> str {
     match (now, before) {
@@ -36,7 +37,11 @@ pub fn followed(history: [Places], searches: [str]) -> Vec<Followed> {
         let at = line[0].at.clone()
         line.truncate(LINE)
         line.reverse()
-        out.push(Followed { words: words.clone(), place: row.place, page: row.page.clone(), sites: row.sites.clone(), at, change, line })
+        out.push(Followed {
+            words: words.clone(), place: row.place, page: row.page.clone(), sites: row.sites.clone(), at, change, line
+            overview: row.overview.clone(), overview_say: if row.overview is .Some(o) { o.says() } else { "" }
+            blocks: row.blocks.clone(), questions: row.questions.clone(), pages: row.pages.clone()
+        })
     }
     out
 }
@@ -44,20 +49,60 @@ pub fn followed(history: [Places], searches: [str]) -> Vec<Followed> {
 /// The site, or one below it such as blog.example.com.
 priv fn is_of(host: str, site: str) -> bool { host == site || host.ends_with(".$site") }
 
-priv fn row_of(words: str, results: [core.searches.Shown], mine: str) -> PlaceRow {
-    let row = PlaceRow { words: words.clone(), place: .None, page: .None, sites: [] }
-    for r in results {
+/// One sentence, without a full stop.
+pub fn Overview.says(o: Overview) -> str {
+    if !o.shown { return "An AI Overview was not seen in this answer" }
+    let stands = match o.above_us { .Some(true) => "is above you", .Some(false) => "is below you", .None => "answers this search" }
+    match o.cites_us {
+        .Some(true) => "An AI Overview $stands and cites you"
+        .Some(false) => "An AI Overview $stands and does not cite you"
+        .None => "An AI Overview $stands. Whether it cites you did not come with this answer"
+    }
+}
+
+/// The searches where an AI Overview cites others, with what to do about it.
+priv fn next_for(places: [Followed]) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in places {
+        let .Some(o) = p.overview else { continue }
+        if !o.shown || o.cites_us != .Some(false) { continue }
+        let sites = o.sites.clone()
+        sites.truncate(3)
+        out.push("${p.overview_say} for \"${p.words}\". It cites ${std.text.join(sites, ", ")}. Answer the search in the first lines of ${if p.page is .Some(page) { page } else { "a page of yours" }}, clearly and with facts that can be checked")
+    }
+    out
+}
+
+priv fn overview_of(seen: Option<core.searches.SeenOverview>, place: Option<f64>, mine: str) -> Overview {
+    let .Some(o) = seen else { return Overview { shown: false } }
+    let sites: Vec<str> = []
+    let (is_ours, is_hidden) = (false, o.cites.is_empty())
+    for c in o.cites {
+        let .Some(u) = core.site.address.read(c) else { is_hidden = true; continue }
+        let host = core.site.address.site_of(u.text)
+        if is_of(host, mine) { is_ours = true }
+        if sites.len() < 10 && !sites.contains(host) { sites.push(host) }
+    }
+    let above: Option<bool> = if place is .Some(p) { .Some(o.after < p) } else { .None }
+    Overview { shown: true, cites_us: if is_ours { .Some(true) } else if is_hidden { .None } else { .Some(false) }, above_us: above, sites }
+}
+
+priv fn row_of(words: str, came: core.searches.ResultPage, mine: str) -> PlaceRow {
+    let row = PlaceRow { words: words.clone(), place: .None, page: .None, sites: [], blocks: came.blocks.clone(), questions: came.questions.clone() }
+    for r in came.shown {
         let .Some(u) = core.site.address.read(r.url) else { continue }
         let host = core.site.address.site_of(u.text)
         if row.page is .None && is_of(host, mine) { row.place = .Some(r.place); row.page = .Some(r.url.clone()) }
         if row.sites.len() < 10 && !row.sites.contains(host) { row.sites.push(host) }
+        if r.place <= 10.0 && !row.pages.contains(r.url) { row.pages.push(r.url.clone()) }
     }
+    row.overview = .Some(overview_of(came.overview, row.place, mine))
     row
 }
 
 struct Seen { priv source: str, priv row: PlaceRow }
 priv fn look_up(words: str, country: str, mine: str) -> Bought<Seen> needs { core.sources.Asks } fails { core.Refusal } {
-    match bought(core.sources.ask(results_for(words, country), FROM, 1, { v => core.searches.read_results(v) })?) {
+    match bought(core.sources.ask(results_for(words, country), FROM, 1, { v => core.searches.read_result_page(v) })?) {
         .No(no) => .No(no)
         .Got(got) => .Got(Seen { source: got.source.id(), row: row_of(words, got.value, mine) })
     }
@@ -91,5 +136,6 @@ pub fn check_places(root: str) -> Bought<Looked> needs { Buying, std.tasks.Tasks
     let places = Places { at: core.now(), source: from, country: me.country.clone(), site: me.site.clone(), rows }
     PLACES.put(root, places.at, ground.js.of(places))?
     if broken is .Some(r) { fail r }
-    .Got(Looked { places: followed(PLACES.all<Places>(root)?, s.searches), missed })
+    let all = followed(PLACES.all<Places>(root)?, s.searches)
+    .Got(Looked { next: next_for(all), places: all, missed })
 }

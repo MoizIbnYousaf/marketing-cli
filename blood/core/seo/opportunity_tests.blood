@@ -67,7 +67,7 @@ test "opportunity scorer handles GA4 engagement fallback, PostHog/Plausible 1-bo
     ]
     let r_ga4 = score_search_opportunities_with(gsc, ga4_no_ke, OpportunityOptions { gsc_truncated: true })
     assert r_ga4.business_value_metric == "engagement_rate" && r_ga4.join_coverage == 0.4 && r_ga4.truncated
-    assert r_ga4.warnings.any({ w => w.contains("engagement_rate") })
+    assert r_ga4.warnings.any({ w => w == "GA4 has no key event rate above 0 for any of these pages, so the score uses engagement" })
     assert r_ga4.warnings.any({ w => w.contains("Low join coverage") })
     assert r_ga4.warnings.any({ w => w.contains("truncated") })
 
@@ -77,7 +77,7 @@ test "opportunity scorer handles GA4 engagement fallback, PostHog/Plausible 1-bo
         OrganicLandingPage { provider: "posthog", path_or_url: "/p2", sessions: 50.0, bounce_rate: .Some(0.80) }
     ]
     let r_ph = score_search_opportunities(gsc[0..2], ph)
-    assert r_ph.business_value_metric == "1 - bounce_rate" && r_ph.opportunities[0].business_value == 0.8 && r_ph.opportunities[1].business_value == 0.2
+    assert r_ph.business_value_metric == "1 - bounce_rate" && r_ph.opportunities[0].business_value == .Some(0.8) && r_ph.opportunities[1].business_value == .Some(0.2)
 
     // Umami uses visits
     let um: Vec<OrganicLandingPage> = [
@@ -85,5 +85,45 @@ test "opportunity scorer handles GA4 engagement fallback, PostHog/Plausible 1-bo
         OrganicLandingPage { provider: "umami", path_or_url: "/p2", sessions: 300.0, visits: 300.0 }
     ]
     let r_um = score_search_opportunities(gsc[0..2], um)
-    assert r_um.business_value_metric == "visits" && r_um.opportunities.any({ o => o.normalized_key == "harbor.example/p2" && o.business_value == 300.0 })
+    assert r_um.business_value_metric == "visits" && r_um.opportunities.any({ o => o.normalized_key == "harbor.example/p2" && o.business_value == .Some(300.0) })
+}
+
+test "one measure stands for the whole list, and key events count only when a visit had one" {
+    let gsc: Vec<GscPageRow> = [
+        GscPageRow { page: "https://harbor.example/a", clicks: 9.0, impressions: 3000.0, position: 6.0 }
+        GscPageRow { page: "https://harbor.example/b", clicks: 9.0, impressions: 2000.0, position: 9.0 }
+        GscPageRow { page: "https://harbor.example/c", clicks: 9.0, impressions: 1000.0, position: 12.0 }
+    ]
+    // GA4 gives 0 for a site without key events. That is no reason to put all pages on one place.
+    let none: Vec<OrganicLandingPage> = [OrganicLandingPage { provider: "ga4", path_or_url: p.clone(), sessions: 50.0, key_event_rate: .Some(0.0), engagement_rate: .Some(e) } for (p, e) in [("/a", 0.2f64), ("/b", 0.5), ("/c", 0.9)]]
+    let r = score_search_opportunities_with(gsc, none, .{ has_key_events: .Some(false) })
+    assert r.business_value_metric == "engagement_rate" && r.opportunities.all({ o => o.business_value_metric == "engagement_rate" })
+    assert r.warnings.any({ w => w == "GA4 has no key events set up, so the score uses engagement" })
+    // a: 50 + 0 + 20, b: 25 + 15 + 10, c: 0 + 30 + 0
+    assert [o.score for o in r.opportunities] == [70u64, 50, 30] && r.opportunities[2].business_says() == "engagement 90.0%"
+
+    // One page with a rate above 0 is enough, and a page without the measure is unknown and not last.
+    let some: Vec<OrganicLandingPage> = [
+        OrganicLandingPage { provider: "ga4", path_or_url: "/a", sessions: 50.0, key_event_rate: .Some(0.0), engagement_rate: .Some(0.9) }
+        OrganicLandingPage { provider: "ga4", path_or_url: "/b", sessions: 50.0, key_event_rate: .Some(0.04), engagement_rate: .Some(0.1) }
+        OrganicLandingPage { provider: "ga4", path_or_url: "/c", sessions: 50.0, engagement_rate: .Some(0.7) }
+    ]
+    let m = score_search_opportunities(gsc, some)
+    assert m.business_value_metric == "key_event_rate" && m.opportunities.all({ o => o.business_value_metric == "key_event_rate" })
+    let .Some(c) = m.opportunities.find({ o => o.normalized_key == "harbor.example/c" }) else { assert false; return }
+    assert c.business_value is .None && c.business_value_pct is .None && c.score == 0 && c.business_says() == "key event rate unknown"
+    let .Some(a) = m.opportunities.find({ o => o.normalized_key == "harbor.example/a" }) else { assert false; return }
+    assert a.business_value == .Some(0.0) && a.business_value_pct == .Some(0.0) && a.score == 70
+    assert m.warnings.any({ w => w.contains("1 of 3 pages have no key event rate") }) && !m.warnings.any({ w => w.contains("uses engagement") })
+    // Without the unknown part the other two make the whole score: 100 * (0.5 * 1 + 0.2 * 1) / 0.7.
+    some[0].key_event_rate = .None
+    some[2].key_event_rate = .Some(0.01)
+    let .Some(best) = score_search_opportunities(gsc, some).opportunities.find({ o => o.normalized_key == "harbor.example/a" }) else { assert false; return }
+    assert best.score == 100 && best.business_value is .None
+}
+
+test "an opportunity of an older file still opens" {
+    let old = "{\"opportunities\":[{\"url\":\"https://harbor.example/a\",\"normalizedKey\":\"harbor.example/a\",\"score\":50,\"impressions\":10,\"clicks\":1,\"position\":5,\"sessions\":3,\"businessValue\":0.08,\"businessValueMetric\":\"key_event_rate\",\"demandPct\":0.5,\"businessValuePct\":0.5,\"reachabilityPct\":0.5,\"provider\":\"ga4\"}],\"gscCandidates\":1,\"joinedCount\":1,\"unmatchedGscCount\":0,\"joinCoverage\":1,\"businessValueMetric\":\"mixed\",\"truncated\":false}"
+    let .Some(r) = ground.js.decoded<OpportunityReport>(old) else { assert false; return }
+    assert r.opportunities[0].business_value == .Some(0.08) && r.opportunities[0].business_says() == "key event rate 8.0%" && !r.limited
 }

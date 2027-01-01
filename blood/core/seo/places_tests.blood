@@ -1,0 +1,80 @@
+namespace core.seo
+
+const PAGE: str = """
+{"items":[
+{"type":"ai_overview","rank_group":1,"rank_absolute":1,"references":[{"type":"ai_overview_reference","domain":"roast.example","url":"https://www.roast.example/guide"}],
+ "items":[{"type":"ai_overview_element","references":[{"domain":"beans.example","url":"https://www.google.com/goto?url=x"}],"links":[{"url":"https://www.google.com/search?ibp=oshop"}]}]},
+{"type":"organic","rank_group":1,"url":"https://roast.example/","title":"Roast"},
+{"type":"people_also_ask","items":[{"type":"people_also_ask_element","title":"Are fresh beans better?"},{"type":"people_also_ask_element","title":" How long do beans last? "},{"type":"people_also_ask_element","title":"Are fresh beans better?"}]},
+{"type":"organic","rank_group":2,"url":"https://www.harbor.example/club","title":"Club"},
+{"type":"video","items":[]},{"type":"people_also_ask","items":null},
+{"type":"organic","rank_group":11,"url":"https://late.example/","title":"Late"}]}
+"""
+const CITED: str = r#"{"items":[{"type":"organic","rank_group":1,"url":"https://harbor.example/tea","title":"Tea"},{"type":"ai_overview","references":[{"url":"https://blog.harbor.example/tea"},{"url":"https://roast.example/tea"}]}]}"#
+const HIDDEN: str = r#"{"items":[{"type":"ai_overview","references":null,"items":null},{"type":"organic","rank_group":1,"url":"https://roast.example/","title":"Roast"}]}"#
+const PLAIN: str = r#"{"items":[{"type":"organic","rank_group":1,"url":"https://harbor.example/","title":"Harbor"}]}"#
+
+priv fn answer_of(page: str) -> str { "{\"status_code\":20000,\"tasks\":[{\"status_code\":20000,\"cost\":0.002,\"result\":[$page]}]}" }
+
+layer Line.Pages: core.calls.Line {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        let body = if r.body is .Bytes { data } { std.text.from_utf8_lossy(data) } else { "" }
+        let page = if body.contains("fresh beans") { PAGE } else if body.contains("green tea") { CITED } else if body.contains("cold brew") { HIDDEN } else { PLAIN }
+        ground.web.Answer { status: 200, headers: [], body: std.bytes.of_str(answer_of(page)) }
+    }
+}
+
+test "what stands around the results is kept from the answer that was paid for" {
+    provide { Computer, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("places")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/shop"
+        provide { core.Place.At(root, tmp.path()), core.sources.Settings.Of([LOGIN]), Line.Pages } {
+            core.sources.set_limit("dataforseo", .Some(1.0), .{ by_person: true })?
+            says(root, .{ site: .Some("harbor.example"), follow: ["fresh beans", "green tea", "cold brew", "coffee club"] })?
+            let .Got(l) = check_places(root)? else { assert false; return }
+            assert l.places.len() == 4
+
+            let .Some(beans) = l.places[0].overview else { assert false; return }
+            assert beans.shown && beans.cites_us == .Some(false) && beans.above_us == .Some(true) && beans.sites == ["roast.example", "beans.example"]
+            assert l.places[0].overview_say == "An AI Overview is above you and does not cite you"
+            assert l.places[0].blocks == ["ai_overview", "people_also_ask", "video"]
+            assert l.places[0].questions == ["Are fresh beans better?", "How long do beans last?"]
+            // The first ten only. The eleventh comes up, and is not among them.
+            assert l.places[0].pages == ["https://roast.example/", "https://www.harbor.example/club"] && l.places[0].sites.contains("late.example")
+
+            // A page below the site is the site.
+            assert l.places[1].overview_say == "An AI Overview is below you and cites you"
+            // It is there, and its sites did not come. That is not "does not cite you".
+            let .Some(brew) = l.places[2].overview else { assert false; return }
+            assert brew.shown && brew.cites_us is .None && brew.above_us is .None && l.places[2].overview_say.contains("did not come with this answer")
+            // None came. The words never say that there is none.
+            let .Some(club) = l.places[3].overview else { assert false; return }
+            assert !club.shown && l.places[3].overview_say == "An AI Overview was not seen in this answer"
+
+            // Only what is known becomes a step.
+            assert l.next.len() == 1 && l.next[0].starts_with("An AI Overview is above you and does not cite you for \"fresh beans\". It cites roast.example, beans.example. ")
+            assert l.next[0].contains("https://www.harbor.example/club")
+        }
+    }
+}
+
+test "an AI Overview whose sources are partly hidden is not said to leave the site out" {
+    let .Some(page) = core.searches.read_result_page(ground.js.or_null(answer_of(r#"{"items":[{"type":"organic","rank_group":1,"url":"https://a.example/"},{"type":"ai_overview","references":[{"url":"https://roast.example/"},{"url":"https://www.google.com/goto?url=x"}]}]}"#))) else { assert false; return }
+    let o = overview_of(page.overview, .None, "harbor.example")
+    assert o.shown && o.cites_us is .None && o.above_us is .None && o.sites == ["roast.example"]
+    assert core.searches.read_result_page(ground.js.or_null(answer_of(r#"{"items":[{"type":"ai_overview"}]}"#))) is .None
+}
+
+test "places that an older version saved are read, and what it did not keep is unknown" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("places-old")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/shop"
+        let old = r#"{"at":"2026-11-01T10:00:00.000Z","source":"treg","country":"US","site":"https://harbor.example","rows":[{"words":"tea","place":4,"page":"https://harbor.example/tea","sites":["roast.example"]}]}"#
+        PLACES.put(root, "2026-11-01T10:00:00.000Z", ground.js.or_null(old))?
+        let rows = followed(PLACES.all<Places>(root)?, ["tea"])
+        assert rows.len() == 1 && rows[0].place == .Some(4.0) && rows[0].overview is .None && rows[0].overview_say == "" && rows[0].questions.is_empty() && rows[0].pages.is_empty()
+        assert ground.js.compact(ground.js.of(rows[0])).contains("\"overview\":null") && next_for(rows).is_empty()
+    }
+}

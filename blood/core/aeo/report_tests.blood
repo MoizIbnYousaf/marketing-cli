@@ -1,0 +1,424 @@
+/// The page a founder reads. Its numbers are made here by hand, so a test says what the page does with them and not how
+/// they are counted.
+namespace core.aeo
+
+fn company(domain: str = "harbor.example") -> Setup {
+    .{
+        brand: .{ name: "Harbor Coffee", domain: domain.clone() }, competitors: [.{ name: "Roast Lane", domain: "roast.example" }, .{ name: "Bean Barn" }]
+        country: "CA", engines: [.ChatGpt, .Claude]
+        questions: [
+            .{ id: "q1", text: "Where do I get good beans?", stage: .Find, buyer: "someone new", top: true }
+            .{ id: "q2", text: "How do I keep beans fresh?", stage: .Learn, buyer: "someone new" }
+            .{ id: "q3", text: "Is Harbor Coffee any good?", stage: .Check, buyer: "someone new" }
+        ]
+    }
+}
+fn stood(name: str, recommended: u64, named: u64, cited: u64, read: u64 = 60) -> Standing {
+    .{ name: name.clone(), named: count_of(named, 60), cited: count_of(cited, 60), recommended: count_of(recommended, read), share: .None, place: .None }
+}
+fn cell_of(engine: core.sources.Engine, answers: u64, named: u64, recommended: Option<u64>, others: Vec<str>) -> Cell { .{ engine, answers, named, cited: 0, recommended, others: others.clone(), say: .None } }
+fn gave(way: str, surface: Option<str> = .None, model: Option<str> = .None) -> Answer {
+    .{ at: "2026-12-01T10:00:00Z", way: way.clone(), state: .Answered, say: .None, searched: .None, sources: [], names: [], judged: .None, surface: surface.clone(), model: model.clone() }
+}
+
+/// The same, and somebody has read it.
+fn read_now(a: Answer) -> Answer { .{ judged: .Some(.{ on: "2026-12-02", recommended: [], wrong: [] }), ..a.clone() } }
+
+/// 60 counted answers, all of them read: Roast Lane is ahead, and a third of them pick nobody.
+fn all_read() -> Score {
+    let you = stood("Harbor Coffee", 4, 9, 5)
+    you.first = .Some(.{ n: 1, of: 60 })
+    let lane = stood("Roast Lane", 31, 44, 12)
+    lane.first = .Some(.{ n: 28, of: 60 })
+    .{
+        id: "2026-12-01", asked: 70, answered: 66, silent: 1, failed: 3, counted: 60, read: 66, you, competitors: [lane, stood("Bean Barn", 0, 2, 0)]
+        engines: [
+            .{ engine: .ChatGpt, named: count_of(6, 40), cited: count_of(3, 40), recommended: count_of(3, 40), searched: .Some(.{ n: 33, of: 38, unknown: 2 }) }
+            .{ engine: .Claude, named: count_of(3, 20), cited: count_of(2, 20), recommended: count_of(1, 20) }
+        ]
+        untracked: [.{ name: "Cup House", answers: 1, questions: 1 }]
+        wrong: [.{ key: "chatgpt/q3-1", engine: .ChatGpt, question: "q3", says: "It closed in 2020", truth: "Harbor Coffee is open every day", from: .Some("https://news.example/old") }]
+        repeated: .{ of: 1, mixed: 1 }, pages: [], repeats: 4, all_read: true, nobody: .Some(.{ n: 20, of: 60 })
+        questions: [
+            .{ id: "q1", text: "Where do I get good beans?", stage: .Find, buyer: "someone new", top: true, not_counted: .None, cells: [cell_of(.ChatGpt, 3, 1, .Some(0), ["Roast Lane"]), cell_of(.Claude, 1, 0, .Some(0), [])] }
+            .{ id: "q2", text: "How do I keep beans fresh?", stage: .Learn, buyer: "someone new", top: false, not_counted: .None, cells: [cell_of(.ChatGpt, 1, 1, .Some(1), []), cell_of(.Claude, 1, 0, .None, [])] }
+            .{ id: "q3", text: "Is Harbor Coffee any good?", stage: .Check, buyer: "someone new", top: false, not_counted: .Some(.You), cells: [cell_of(.ChatGpt, 1, 1, .Some(0), []), cell_of(.Claude, 1, 1, .Some(1), [])] }
+        ]
+        by_stage: [.{ key: "find", answers: 50, named: count_of(7, 50), cited: count_of(4, 50), recommended: count_of(3, 50) }]
+        by_buyer: [.{ key: "someone new", answers: 60, named: count_of(9, 60), cited: count_of(5, 60), recommended: count_of(4, 60) }]
+        passed: [.{ key: "chatgpt/q1-1", engine: .ChatGpt, question: "q1", says: "It is small and far away" }]
+    }
+}
+fn a_fix(id: str, kind: FixKind, name: str, in_plan: Option<str> = .None) -> Fix {
+    .{ id: id.clone(), kind, name: name.clone(), skill: "ai-seo", why: "AI reads it and picks Roast Lane.", how: "Say it in the first lines", who: "cmo", questions: ["q1", "q2"], evidence: ["chatgpt/q1-1", "https://harbor.example/beans"], in_plan: in_plan.clone() }
+}
+/// A check with `score`, asked through a source and through Claude Code.
+fn checked(score: Score) -> Now {
+    let run = Run { id: "2026-12-01", country: "CA", version: 1, questions: Map.new(), asks: ["chatgpt/q1-1", "claude/q1-1"], answers: Map.new() }
+    run.answers.insert("chatgpt/q1-1", read_now(gave("treg", .Some("cloro/answers/chatgpt"), .Some("gpt-9"))))
+    run.answers.insert("claude/q1-1", read_now(gave("own-engine", .Some("claude-code"))))
+    .{
+        today: "2026-12-03", program: .{ version: 1, agreed: .Some(company()), proposed: .None, last_id: 3, weekly: false }, older: .None, planned: .None, files: []
+        last: .Some(run), score: .Some(score.clone())
+        fixes: [
+            a_fix("page/no", .Page, "Get on a page that was refused", .Some("skip")), a_fix("yours/work", .Yours, "Make /beans the answer", .Some("running"))
+            a_fix("missing/find", .Missing, "Make a page for new buyers"), a_fix("wrong/x", .Wrong, "Correct the opening hours"), a_fix("page/four", .Page, "Get on list four")
+            a_fix("page/five", .Page, "Get on list five"), a_fix("page/six", .Page, "Get on list six")
+        ]
+    }
+}
+fn with_look(n: Now, look: Look) -> Option<Run> { if n.last is .Some(run) { .Some(Run { look: .Some(look.clone()), ..run.clone() }) } else { .None } }
+fn shown(n: Now, s: Setup) -> str needs { Computer } fails { core.Refusal } { core.seo.report_html.render(ai_report(n, s)?) }
+fn first_line(score: Score) -> str needs { Computer } fails { core.Refusal } { ai_report(checked(score), company())?.verdict_headline }
+
+test "every number in the report is a number of the score" {
+    provide { Computer } {
+        let n = checked(all_read())
+        let moved = Change { before: .{ n: 2, of: 58 }, now: .{ n: 4, of: 58 }, way: .Up }
+        let same = Change { before: .{ n: 8, of: 58 }, now: .{ n: 9, of: 58 }, way: .Noise }
+        n.comparison = .Some(.{ before: "2026-11-02", days: 29, answers: 58, named: same, cited: same, recommended: moved, engines: [], others: [], fresh: [], moves: [.{ name: "The new page", on: "2026-11-09" }], say: "You are recommended more often: 4 of 58 answers, 2 of 58 before" })
+        let html = shown(n, company())?
+        let score = all_read()
+        let known: std.BTreeSet<str> = std.BTreeSet.new()
+        let pairs = ground.rx.of(r#""n":(\d+),"of":(\d+)"#, "g")
+        for json in [std.json.encode(score), std.json.encode(n.comparison)] { for f in pairs.all(json) { let _ = known.insert("${f.text(json, 1)} of ${f.text(json, 2)}") } }
+        for q in score.questions { for c in q.cells { let _ = known.insert("${c.named} of ${c.answers}"); if c.recommended is .Some(r) { let _ = known.insert("$r of ${c.answers}") } } }
+        // Answers that came, that are wrong, and that the check itself holds: somebody nobody follows is in one of the two,
+        // and one of the two was asked from a country.
+        for more in ["${score.answered} of ${score.asked}", "1 of ${score.read}", "1 of 2"] { let _ = known.insert(more.clone()) }
+        for c in [score.you.recommended, score.competitors[0].recommended, score.competitors[1].recommended] { let _ = known.insert(c.range()) }
+        let plain = core.html.words(html, 1_000_000)
+        let seen: u64 = 0
+        for f in ground.rx.of(r"(?:\d+ to )?\d+ of \d+", "g").all(plain) { assert known.contains(f.text(plain, 0)); seen += 1 }
+        assert seen > 25 && html.contains("2 of 58 before") && html.contains("no clear change") && html.contains("That does not prove a cause")
+        // No share without what it is out of.
+        assert !ground.rx.of(r"\d%", "").test(plain)
+        // The first line, the cards, and whose words they are.
+        assert html.contains("AI recommends Harbor Coffee in 4 of 60 answers, and Roast Lane in 31.") && html.contains("In 20 of 60 answers nobody is recommended, so that place is free.")
+        assert html.contains("1 answer says something wrong about Harbor Coffee.") && html.contains("The answer says: &quot;It is small and far away&quot;")
+        assert html.contains("33 of 38, not known for 2") && html.contains("Check of 1 Dec 2026") && html.contains("1 of 2 answers were asked from Canada.")
+    }
+}
+
+test "the headline does not name a winner before all is read" {
+    provide { Computer } {
+        let score = all_read()
+        score.all_read = false
+        score.read = 12
+        score.you = stood("Harbor Coffee", 2, 9, 5, 12)
+        score.competitors[0] = stood("Roast Lane", 7, 44, 12, 12)
+        score.nobody = .None
+        assert first_line(score)? == "AI names Harbor Coffee in 9 of 60 answers. 12 of 60 are read, so nobody knows yet whom it recommends."
+        let html = shown(checked(score), company())?
+        assert html.contains("Who AI names") && !html.contains("Who AI recommends") && html.contains("not known yet") && !html.contains("7 of 12") && !html.contains("Nobody recommended") && !html.contains("Cup House")
+        assert html.contains("54 of 66 answers are not read yet")
+    }
+}
+
+test "equal first is not more, nobody ahead is said, and three answers are a story" {
+    provide { Computer } {
+        let score = all_read()
+        score.you = stood("Harbor Coffee", 31, 40, 5)
+        assert first_line(score)? == "AI recommends Harbor Coffee in 31 of 60 answers, as often as Roast Lane."
+        score.you = stood("Harbor Coffee", 32, 40, 5)
+        assert first_line(score)? == "AI recommends Harbor Coffee in 32 of 60 answers, more than anyone it is compared with."
+        score.competitors = []
+        assert first_line(score)? == "AI recommends Harbor Coffee in 32 of 60 answers."
+        score.competitors = [stood("Roast Lane", 0, 4, 0)]
+        score.you = stood("Harbor Coffee", 0, 3, 0)
+        assert first_line(score)? == "AI recommends neither Harbor Coffee nor anyone it is compared with, in 60 answers."
+        score.counted = 3
+        assert first_line(score)? == "Only 3 answers are here. That is a story, not a number." && !ai_report(checked(score), company())?.verdict_summary.contains("nobody is recommended")
+        score.answered = 0
+        assert (ai_report(checked(score), company()) catch { core.Refusal { message, fixes, .. } => { assert message == "There are no answers yet" && fixes == ["mktg aeo --json"]; return } }).title == ""
+    }
+}
+
+test "what was not asked, not read and not looked at is listed, and how it was asked" {
+    provide { Computer } {
+        let n = checked(all_read())
+        let html = shown(n, company())?
+        for line in [
+            "Gemini, Google AI Overviews, Google AI Mode, Copilot", "and Perplexity. Nobody asked them.", "3 answers that failed. That does not say you are left out of them."
+            "the pages behind the answers, and whether AI can open your site. Nobody has looked yet.", "the apps themselves. An answer through a source or Claude Code can differ from what the app shows."
+            "Claude Code: answers came through Claude Code on this computer. The model is not known.", "ChatGPT: answers came through treg (cloro/answers/chatgpt). The model: gpt-9."
+            "Each question counts once for each engine. Repeats are shown with the question.", "One check is one day. It is not a trend."
+        ] { assert html.contains(line) }
+        assert html.contains(core.seo.report_html.render(.{ title: "", site: "", generated_at: "", verdict_headline: CLAUDE_CODE_KNOWS, verdict_summary: "" }).split("verdict-lead\">")[1].split("</p>")[0])
+        // What was read is not in the list, and a page that could not be read is no page that leaves them out.
+        let look = Look { at: "2026-12-01T12:00:00Z", readers: [.{ agent: "OAI-SearchBot", of: "ChatGPT", engines: [.ChatGpt], does: .Answers, state: .Unsure, say: "A request in its name was refused" }], pages: [.{ url: "https://list.example/a", read: false, names: [], updated: .None }, .{ url: "https://list.example/b", read: true, names: ["Roast Lane"], updated: .None }], own: [.{ url: "https://harbor.example/beans", state: "unread", status: 0, noindex: false, no_snippet: false, say: "The site did not answer" }] }
+        n.last = with_look(n, look)
+        let then = shown(n, company())?
+        assert then.contains("1 of 2 cited pages. It could not be read, so nobody knows whether it names you.") && !then.contains("Nobody has looked yet") && then.contains("not sure") && then.contains("Your pages that AI cites")
+        assert names_you("https://list.example/a", .Some(look.clone()), "Harbor Coffee") == "not read" && names_you("https://list.example/b", .Some(look.clone()), "Harbor Coffee") == "no" && names_you("https://list.example/b", .None, "Harbor Coffee") == "not read"
+        // A row shows one page and speaks of that one alone, whatever is known of the others.
+        let other = Look { pages: [look.pages[0].clone(), look.pages[1].clone(), .{ url: "https://list.example/c", read: true, names: ["Harbor Coffee"], updated: .None }], ..look }
+        for (first, is) in [("https://list.example/a", "not read"), ("https://list.example/b", "no"), ("https://list.example/c", "yes")] {
+            let site = SourceRow { domain: "list.example", owner: .Other, name: .None, kind: .None, answers: .{ n: 2, of: 2 }, engines: [], pages: [first.clone(), "https://list.example/b", "https://list.example/c"] }
+            assert rests_on([site], .Some(other.clone()), "Harbor Coffee").rows[0][4] == is
+        }
+        // Pasted from the app, the app itself was asked.
+        let answers: Map<str, Answer> = Map.new()
+        answers.insert("chatgpt/q1-1", gave("pasted", .Some("app")))
+        if n.last is .Some(run) { n.last = .Some(Run { answers, ..run.clone() }) }
+        let pasted = shown(n, company())?
+        assert !pasted.contains("the apps themselves") && !pasted.contains("Claude Code") && pasted.contains("Google AI Mode, Copilot Search in Bing, Claude and Perplexity. Nobody asked them.")
+    }
+}
+
+test "the steps leave out what was refused, say what is in work, and end with the day to ask again" {
+    provide { Computer } {
+        let n = checked(all_read())
+        let r = ai_report(n, company())?
+        assert [m.priority.clone() for m in r.moves] == ["P0", "P1", "P1", "P2", "P2"] && r.moves[0].title == "Make /beans the answer" && r.moves[0].state == "agreed, in work" && r.moves[1].state == ""
+        assert !r.moves.any({ m => m.title.contains("refused") }) && r.verdict_summary.ends_with("Agreed and in work: Make /beans the answer.") && r.moves[0].impact == "Could move 2 questions"
+        assert r.moves[0].facts == ["ChatGPT, asked \"Where do I get good beans?\"", "https://harbor.example/beans"]
+        n.fixes = [n.fixes[0].clone()]
+        let done = ai_report(n, company())?
+        assert done.moves.is_empty() && done.nothing_to_do == "No fix is open. Look at the pages behind the answers next. It is free."
+        n.last = with_look(n, .{ at: "2026-12-01T12:00:00Z", readers: [], pages: [] })
+        let html = shown(n, company())?
+        assert html.contains("Ask the same questions again between 15 Dec 2026 and 29 Dec 2026.") && !html.contains("id=\"moves\"")
+        // Worse stands right under the first line, and better under the plan.
+        for (way, at) in [(Direction.Down, "id=\"verdict\""), (.Up, "id=\"plan\"")] {
+            let c = Change { before: .{ n: 9, of: 30 }, now: .{ n: 1, of: 30 }, way }
+            n.comparison = .Some(.{ before: "2026-11-02", days: 29, answers: 30, named: c, cited: c, recommended: c, engines: [], others: [], fresh: [], moves: [], say: "It moved" })
+            let page = shown(n, company())?
+            let from = ground.text.place(page, at) ?? 0
+            let part = page[from..page.len()].clone()
+            assert part.split("</section>")[0].contains("Since last time:")
+        }
+    }
+}
+
+test "a model that changed is said in the words of the comparison, and nothing is added to them" {
+    provide { Computer } {
+        let n = checked(all_read())
+        let same = Change { before: .{ n: 4, of: 30 }, now: .{ n: 4, of: 30 }, way: .Noise }
+        n.comparison = .Some(.{ before: "2026-11-02", days: 29, answers: 30, named: same, cited: same, recommended: same, engines: [], others: [], fresh: [], moves: [], say: "Nothing moved. ChatGPT gives some answers with another model since 2 Nov 2026" })
+        let older = Run { id: "2026-11-02", questions: Map.new(), asks: [], answers: Map.new() }
+        older.answers.insert("chatgpt/q1-1", gave("treg", .None, .Some("gpt-8")))
+        older.answers.insert("claude/q1-1", gave("own-engine", .Some("claude-code")))
+        n.runs = [older]
+        // The comparison knows the checks before that one too, and this one does not.
+        assert ai_report(n, company())?.since == "Compared with the check of 2 Nov 2026. Nothing moved. ChatGPT gives some answers with another model since 2 Nov 2026."
+    }
+}
+
+test "words of an answer with tags and a script stay text, and the page names no other maker and loads nothing" {
+    provide { Computer } {
+        let score = all_read()
+        score.wrong[0].says = "<script>alert(1)</script><img src=https://evil.example/x.png>"
+        score.questions[0].text = "</title><b onclick=x>beans"
+        score.passed[0].says = "\"><iframe src=https://evil.example>"
+        let html = shown(checked(score), company())?
+        for bad in ["<script", "<img", "<iframe", "<b onclick", "<link", "src=\"", "href=\"http", "url("] { assert !html.contains(bad) }
+        assert html.contains("&lt;script&gt;alert(1)") && html.contains("default-src 'none'")
+        let small = ground.text.lower(html)
+        for other in ["openaeo", "openseo", "spread\u{6a}am", "jam.dev", "utm\u{5f}"] { assert !small.contains(other) }
+        assert !html.contains("\u{2014}") && !html.contains("&mdash;")
+    }
+}
+
+test "a business without a site has no citation card" {
+    provide { Computer } {
+        let r = ai_report(checked(all_read()), company(""))?
+        assert !r.metrics.any({ m => m.label.contains("site") }) && r.metrics.any({ m => m.label == "Recommended first" && m.value == "1 of 60" }) && r.site == ""
+        assert r.data_tables[0].rows[0][5] == "no site" && r.data_tables[0].rows[1][5] == "12 of 60" && r.data_tables[0].rows[3][0] == "Cup House (not followed)"
+        assert r.not_checked.any({ line => line == "the pages behind the answers. Nobody has looked yet." })
+        assert ai_report(checked(all_read()), company())?.metrics.any({ m => m.label == "AI cites your site" && m.value == "5 of 60" })
+    }
+}
+
+test "the report on everything keeps its path and gets the AI part" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-report")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let refused = try core.seo.write_editorial_report(root, .None, .None, .None, false, .Ai)
+        assert refused is .Err(r) && r.message == "There are no answers yet" && !core.disk.exists("$root/made")
+        let _ = says_yes(root)?
+        let before = core.seo.build_editorial_report(root, .None, .None)?
+        assert before.title == "SEO Report" && before.metrics.is_empty() && !before.verdict_headline.contains("Harbor")
+        for i in 2..=7 { pasted(root, "q$i", if i < 4 { "Pick Harbor Coffee" } else { "Pick Roast Lane" })? }
+
+        let (ai, all) = (core.seo.write_editorial_report(root, .None, .None, .None, false, .Ai)?, core.seo.write_editorial_report(root, .None, .None, .None, false)?)
+        assert ai.path == "made/ai-report-${core.days.today()}.html" && all.path == "made/seo-report-${core.days.today()}.html"
+        let made_files = core.made.list(root, []).made
+        for one in [ai.path.clone(), all.path.clone()] { assert made_files.any({ m => m.path == one }) }
+        let page = std.sys.Fs.read_text("$root/${ai.path}")?
+        assert page.contains("Does AI recommend Harbor Coffee?") && page.contains("AI names Harbor Coffee in 2 of 6 answers. 0 of 6 are read, so nobody knows yet whom it recommends.")
+        let whole = std.sys.Fs.read_text("$root/${all.path}")?
+        for words in ["SEO and AEO Report", "AI recommends you, ", "AI names you, ", "2 of 6", "Who AI names, ", "<strong>Not checked:</strong> Gemini, "] { assert whole.contains(words) }
+        let named = core.seo.write_editorial_report(root, .Some("made/for-mina.html"), .Some("For Mina"), .None, true, .Ai)?
+        assert named.path == "made/for-mina.html" && named.dry_run && !core.disk.exists("$root/made/for-mina.html")
+    }
+}
+
+/// The check of `asks` with these answers, counted as the program counts them.
+fn stands(asks: [str], answers: [(str, Answer)]) -> Now needs { Computer } {
+    let run = Run { id: "2026-12-01", country: "CA", version: 1, questions: Map.new(), asks: asks.to_vec(), answers: Map.new() }
+    for q in company().questions { run.questions.insert(q.id.clone(), q.text.clone()) }
+    for (key, a) in answers { run.answers.insert(key.clone(), a.clone()) }
+    let score = score_of(run, company())
+    Now { last: .Some(run), score: .Some(score), fixes: [], ..checked(all_read()) }
+}
+fn table_of(r: core.seo.report_html.Report, title: str) -> core.seo.report_html.Table { for one in r.data_tables { if one.title.starts_with(title) { return one.clone() } } ; .{ title: "", headers: [], rows: [] } }
+fn naming(a: Answer, names: [str]) -> Answer { .{ names: [.{ name: names[i].clone(), at: i } for i in 0..names.len()], ..a.clone() } }
+
+test "what nobody asked says so, and only who was asked can have given no answer" {
+    provide { Computer } {
+        let asks = ["chatgpt/q1-1", "chatgpt/q2-1", "chatgpt/q3-1", "claude/q1-1", "claude/q2-1", "claude/q3-1"]
+        let n = stands(asks, [("claude/q1-1", gave("own-engine", .Some("claude-code")))])
+        let r = ai_report(n, company())?
+        let cells = table_of(r, "Every question")
+        assert cells.title == "Every question" && cells.headers == ["Question", "Kind", "Counted", "ChatGPT", "Claude Code"]
+        assert cells.rows[0][3] == "not asked" && cells.rows[0][4] == "named 0 of 1, not read" && cells.rows[1][3] == "not asked" && cells.rows[1][4] == "not asked"
+        assert r.methodology[0] == "The check of 1 Dec 2026: 1 of 3 questions so far on Claude Code. 1 of 6 answers came."
+        assert r.not_checked[0].starts_with("ChatGPT, Gemini, ") && r.not_checked[0].ends_with("Nobody asked them.") && r.not_checked.contains("5 of 6 answers. Nobody has asked for them yet.")
+        assert !std.json.encode(r.not_checked).contains("no answer came") && !std.json.encode(cells).contains("no answer")
+
+        // ChatGPT was asked twice: once it shows nothing, and once it failed.
+        let silent = Answer { state: .None, ..gave("treg") }
+        let failed = Answer { state: .Failed, say: .Some("It had an error"), ..gave("treg") }
+        let asked = ai_report(stands(asks, [("chatgpt/q1-1", silent), ("chatgpt/q2-1", failed), ("claude/q1-1", gave("own-engine", .Some("claude-code")))]), company())?
+        let then = table_of(asked, "Every question")
+        assert then.rows[0][3] == "no answer" && then.rows[1][3] == "no answer: It had an error" && then.rows[2][3] == "not asked"
+        assert asked.not_checked.contains("ChatGPT. It was asked, and no answer came.") && asked.methodology[0].contains("2 of 3 questions so far on ChatGPT and Claude Code.")
+    }
+}
+
+/// The report on q1, answered once in each of two ways.
+fn answered_by_two(a: Answer, b: Answer) -> core.seo.report_html.Report needs { Computer } fails { core.Refusal } { ai_report(stands(["chatgpt/q1-1", "claude/q1-1"], [("chatgpt/q1-1", a.clone()), ("claude/q1-1", b.clone())]), company())? }
+
+test "a country is named only for answers that were asked from there" {
+    provide { Computer } {
+        let (own, paid, by_hand) = (gave("own-engine", .Some("claude-code")), gave("treg"), gave("pasted", .Some("app")))
+        let none = answered_by_two(by_hand, own)?
+        assert none.period == "Check of 1 Dec 2026" && none.methodology.contains("None of them was asked from Canada, because nobody set a country for them.")
+        let some = answered_by_two(paid, own)?
+        assert some.period == "Check of 1 Dec 2026" && some.methodology.contains("1 of 2 answers were asked from Canada. Nobody set a country for the others.")
+        let all = answered_by_two(paid, gave("dataforseo"))?
+        assert all.period == "Check of 1 Dec 2026, asked from Canada" && all.methodology.contains("All of them were asked from Canada.")
+    }
+}
+
+test "nobody is called picked while an answer waits, and an unread answer is in no share" {
+    provide { Computer } {
+        let (judged, waits) = (naming(read_now(gave("treg")), ["Roast Lane", "Bean Barn"]), naming(gave("treg"), ["Roast Lane", "Bean Barn"]))
+        let cup = Answer { judged: .Some(.{ on: "2026-12-02", recommended: [.{ name: "Cup House", at: 0 }], wrong: [] }), ..gave("treg") }
+        let n = stands(["chatgpt/q1-1", "chatgpt/q1-2", "chatgpt/q1-3", "claude/q1-1", "chatgpt/q2-1", "claude/q2-1"], [
+            ("chatgpt/q1-1", judged.clone()), ("chatgpt/q1-2", waits.clone()), ("chatgpt/q1-3", waits), ("claude/q1-1", judged), ("chatgpt/q2-1", cup.clone()), ("claude/q2-1", cup.clone())
+            ("chatgpt/q3-1", cup)
+        ])
+        let (.Some(score), .Some(run)) = (n.score.clone(), n.last.clone()) else { assert false; return }
+        // Every first answer is read, and both of them to q1 pick nobody.
+        assert score.all_read && asked_said(score, "q1") == .Some("Asked: \"Where do I get good beans?\" Named there: Bean Barn and Roast Lane")
+        assert asked_said(score, "q2") == .Some("Asked: \"How do I keep beans fresh?\" Picked instead: Cup House")
+        // Four answers that count were read. Two wait, and one more is to a question that names the business.
+        let rows = who(run, score, company()).rows
+        assert rows[3][0] == "Cup House (not followed)" && rows[3][1] == "2 of 4"
+    }
+}
+
+fn a_reader(agent: str, state: Door, say: str) -> Reader { .{ agent: agent.clone(), of: "x", engines: [], does: .Answers, state, say: say.clone() } }
+
+test "a reader that an older look called shut out is not sure where nobody can know" {
+    provide { Computer } {
+        let rows = doors(.{ at: "2026-12-01T12:00:00Z", pages: [], readers: [
+            a_reader("Claude-SearchBot", .Refused, "It was refused, 403"), a_reader("Claude-User", .Refused, "It was refused, 403"), a_reader("Perplexity-User", .Closed, "robots.txt closes the site to it")
+            a_reader("PerplexityBot", .Closed, "robots.txt closes the site to it"), a_reader("meta-webindexer", .Refused, "robots.txt lets it in, and a request in its name was refused"), a_reader("OAI-SearchBot", .Open, "It got the page")
+        ] }).rows
+        assert [row[2].clone() for row in rows] == ["not sure", "not sure", "not sure", "no", "no", "yes"]
+        assert rows[0][3] == "It was refused, 403. Our address is not theirs, so the real one may still get in." && rows[2][3].ends_with("so robots.txt may not hold it back.") && rows[3][3] == "robots.txt closes the site to it."
+    }
+}
+
+fn gets_it_wrong(a: Answer, says: str) -> Answer { .{ judged: .Some(.{ on: "2026-12-02", recommended: [], wrong: [.{ says: says.clone(), truth: "Harbor Coffee is open", from: .None }] }), ..naming(a, ["Roast Lane"]) } }
+
+test "each answer has the name of what gave it, also where one engine was asked in two ways" {
+    provide { Computer } {
+        let n = stands(["claude/q1-1", "claude/q2-1"], [("claude/q1-1", gets_it_wrong(gave("own-engine", .Some("claude-code")), "It closed")), ("claude/q2-1", gets_it_wrong(gave("pasted", .Some("app")), "It is gone"))])
+        let r = ai_report(n, company())?
+        assert [row[2].clone() for row in table_of(r, "What AI gets wrong").rows] == ["Claude Code", "Claude"]
+        assert [row[1].clone() for row in table_of(r, "Where a competitor is named").rows] == ["Claude Code", "Claude"]
+        let (.Some(score), .Some(run)) = (n.score.clone(), n.last.clone()) else { assert false; return }
+        assert in_plain_words("claude/q1-1", run, score).starts_with("Claude Code, asked") && in_plain_words("claude/q2-1", run, score).starts_with("Claude, asked")
+        let fix = Fix { evidence: ["claude/q1-1", "claude/q2-1"], ..a_fix("wrong/harbor-coffee-is-open", .Wrong, "Correct it") }
+        let brief = part_of(n, fix, "What was seen")?
+        for line in ["- `claude/q1-1`: Claude Code, asked", "- `claude/q2-1`: Claude, asked", "> Claude Code: \"It closed\"", "> Claude: \"It is gone\""] { assert brief.contains(line) }
+    }
+}
+
+test "answers that wait on another computer are not called done" {
+    provide { Computer } {
+        let n = stands(["chatgpt/q1-1", "claude/q1-1"], [("chatgpt/q1-1", gave("treg")), ("claude/q1-1", read_now(gave("treg")))])
+        n.unread = 1
+        n.away = 1
+        assert ai_report(n, company())?.nothing_to_do == "No fix is open. 1 answer is not read yet, and the words are on the computer that asked. Read them there first."
+        // What can be read here comes first, and only that is counted.
+        n.unread = 3
+        assert ai_report(n, company())?.nothing_to_do == "No fix is open. 2 answers are not read yet, and reading comes first."
+    }
+}
+
+test "a mistake in many answers is one row with how many make it" {
+    provide { Computer } {
+        let n = stands(["chatgpt/q1-1", "claude/q1-1", "claude/q2-1", "chatgpt/q3-1"], [
+            ("chatgpt/q1-1", gets_it_wrong(gave("treg"), "It closed")), ("claude/q1-1", gets_it_wrong(gave("own-engine", .Some("claude-code")), "It closed"))
+            ("claude/q2-1", gets_it_wrong(gave("own-engine", .Some("claude-code")), "It closed")), ("chatgpt/q3-1", gets_it_wrong(gave("treg"), "It is gone"))
+        ])
+        let table = table_of(ai_report(n, company())?, "What AI gets wrong")
+        let .Some(score) = n.score.clone() else { assert false; return }
+        assert [row[0].clone() for row in table.rows] == ["It closed", "It is gone"] && table.rows[0][2] == "ChatGPT and Claude Code" && table.rows[0][3] == "3 of ${score.read}" && table.rows[1][3] == "1 of ${score.read}"
+    }
+}
+
+test "a check of the older version says what it knows of the business and that the rest is not known" {
+    provide { Computer } {
+        let score = all_read()
+        score.all_read = false
+        score.read = 0
+        score.competitors = [stood("Roast Lane", 0, 44, 12, 0)]
+        score.nobody = .None
+        assert first_line(score)? == "AI recommends Harbor Coffee in 4 of 60 answers. Whom else it recommends is not known."
+        let r = ai_report(checked(score), company())?
+        let rows = table_of(r, "Who AI recommends").rows
+        assert rows[0][1] == "4 of 60" && rows[1][1] == "not known" && rows[1][2] != "" && !rows[1][2].contains("of") && r.metrics.any({ m => m.label == "AI recommends you" && m.value == "4 of 60" })
+    }
+}
+
+test "what a page of yours asks of search engines is said once" {
+    let own = OwnPage { url: "https://harbor.example/beans", state: "open", status: 200, moved_to: .Some("https://harbor.example/b"), noindex: true, no_snippet: true, say: "It opens, at https://harbor.example/b. It asks search engines to leave it out (noindex). It asks search engines to quote nothing of it (nosnippet)" }
+    assert pages_cited_table(.{ at: "", readers: [], pages: [], own: [own.clone()] }).rows[0][3] == "${own.say}."
+}
+
+test "after from, a country has its article where it has one" {
+    provide { Computer } { assert country_after_from("US") == "the United States" && country_after_from("GB") == "the United Kingdom" && country_after_from("CA") == "Canada" }
+}
+
+fn made_at(root: str, out: str, dry: bool, about: core.seo.About) -> Result<core.seo.EditorialReportResult, core.Refusal> needs { Computer } { try core.seo.write_editorial_report(root, .Some(out.clone()), .None, .None, dry, about) }
+
+test "a page that was there stays, and only an untouched report of ours gets a new one in its place" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-report-out")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let _ = says_yes(root)?
+        pasted(root, "q2", "Pick Roast Lane")?
+        for about in [core.seo.About.Ai, .All] {
+            for theirs in ["My landing page, a week of work", ""] {
+                ground.files.write_whole("$root/index.html", theirs)?
+                for dry in [true, false] { assert made_at(root, "index.html", dry, about) is .Err(r) && r.code == "CONFLICT" && r.message.starts_with("index.html is there already") && r.fixes[0].contains("--out ") }
+                assert std.sys.Fs.read_text("$root/index.html")? == theirs
+            }
+            let mine = "made/for-mina-${if about == .Ai { "ai" } else { "all" }}.html"
+            assert made_at(root, mine, false, about) is .Ok(first) && !first.replaces && made_at(root, mine, true, about) is .Ok(would) && would.replaces && would.dry_run
+            assert made_at(root, mine, false, about) is .Ok(again) && again.replaces && again.bytes == std.sys.Fs.read_text("$root/$mine")?.len()
+            // Somebody wrote into it, so it is theirs now.
+            let changed = std.sys.Fs.read_text("$root/$mine")?.replace("<main>", "<main><p>A note of mine</p>")
+            ground.files.write_whole("$root/$mine", changed)?
+            assert made_at(root, mine, false, about) is .Err(r) && r.message.contains("somebody changed it") && std.sys.Fs.read_text("$root/$mine")? == changed
+        }
+    }
+}

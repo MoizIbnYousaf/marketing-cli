@@ -67,7 +67,9 @@ priv fn gap(status: str) -> str {
     }
 }
 
-/// One line that an agent wrote about one answer. The words of the answer are not in it.
+/// One line that an agent wrote about one answer. The words of the answer are not in it. It says whether the answer names
+/// and recommends the business, and whether its facts are right. About anybody else, and about what is wrong, it says
+/// nothing, so that is unknown here. So is whatever the line leaves out.
 priv fn observed(o: std.json.Value, brand: str) -> Answer {
     let at = first_text(o, ["timestamp", "at"])
     let status = or(first_text(o, ["status"]), "valid")
@@ -75,12 +77,21 @@ priv fn observed(o: std.json.Value, brand: str) -> Answer {
     let pages: Vec<core.ai_answers.Page> = []
     for c in core.shape.list(o, "citations") { let title = first_text(c, ["title"]); pages.push(.{ url: text_in(c, ["url"]), title: if title == "" { .None } else { .Some(title) } }) }
     let recommended = core.shape.child(o, "recommended").as_bool()
+    let (one, other) = (core.shape.child(o, "brandMentioned").as_bool(), core.shape.child(o, "self_mentioned").as_bool())
+    // Who is recommended is named, where the line does not say that itself.
+    let is_named = one == .Some(true) || other == .Some(true) || (one is .None && other is .None && recommended == .Some(true))
+    let unsaid: Vec<str> = []
+    if status == "valid" {
+        unsaid.push(NO_OTHERS.clone())
+        if one is .None && other is .None && !is_named { unsaid.push(NO_NAMES.clone()) }
+        if !(o.get_view("citations") is .Some(.List { .. })) { unsaid.push(NO_SOURCES.clone()) }
+    }
     .{
         at: at.clone(), way: "pasted", searched: .None
         state: match status { "valid" => .Answered, "not_observed" => .None, _ => .Failed }
         say: if status == "valid" { .None } else { .Some(gap(status)) }
         sources: clean_sources(pages)
-        names: if core.shape.yes(o, "brandMentioned") || core.shape.yes(o, "self_mentioned") { [us.clone()] } else { [] }
+        names: if is_named { [us.clone()] } else { [] }, looked_for: if status == "valid" { [brand.clone()] } else { [] }, unsaid
         judged: if recommended is .Some(yes) { .Some(.{ on: ground.text.first_units(at, 10), recommended: if yes { [us.clone()] } else { [] }, wrong: [] }) } else { .None }
     }
 }

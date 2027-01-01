@@ -224,3 +224,38 @@ test "verify_clean_copy accepts faithful prose polish and rejects mutated number
     let html_mutated = rendered.replace("4,820", "5,100")
     assert !verify_clean_copy(rendered, html_mutated).ok
 }
+
+test "paper shows every table in full, a phone shows each row as a list, and what has nothing in it is left out" {
+    let html = render(sample_report())
+    // A folded table opens on paper without a script, and its header stands on every page it goes over.
+    assert html.contains("details::details-content{content-visibility:visible;block-size:auto}") && html.contains("thead{display:table-header-group}") && !html.contains("details.data-fold{break-inside:avoid}")
+    let (boxes, tables) = (html.split("<div class=\"table-box\"><table>").len(), html.split("<table>").len())
+    assert boxes == tables && boxes == 3 && html.contains(".table-box{overflow-x:auto}")
+    assert html.contains("<div class=\"table-title\">Under-linked targets</div>") && html.contains("Of 200 pages read. Each page is counted once, by its worst fault.")
+
+    let bare = Report { title: "Small", site: "", generated_at: "1 Dec 2026", verdict_headline: "Nothing is measured yet", verdict_summary: "" }
+    let small = render(bare)
+    for id in ["plan", "moves", "data", "methodology"] { assert !small.contains("<section id=\"$id\"") }
+    assert !small.contains("Site:") && !small.contains("<figure") && !small.contains("Since last time")
+    bare.nothing_to_do = "Check your site again on 8 Dec 2026."
+    bare.since = "Healthier than on 1 December."
+    bare.not_checked = ["who links to you."]
+    bare.data_tables = [.{ title: "Empty", headers: ["A"], rows: [] }, .{ title: "Open", headers: ["A"], rows: [["<b>1</b>"], ["https://harbor.example/a/long/address"]], open: true }]
+    let some = render(bare)
+    assert some.split("id=\"plan\"")[1].contains("Since last time:") && some.contains("Check your site again on 8 Dec 2026.") && some.contains("<strong>Not checked:</strong> who links to you.")
+    assert !some.contains("Empty") && !some.contains("<details") && some.contains("<td data-h=\"A\">&lt;b&gt;1&lt;/b&gt;</td>") && some.contains("<td class=\"long\" data-h=\"A\">https://harbor.example/a/long/address</td>")
+    // The name of a column comes from somebody else too, and a column without one has no empty label.
+    bare.data_tables = [.{ title: "Open", headers: ["\"><script>x", ""], rows: [["1", "2"]], open: true }]
+    let odd = render(bare)
+    assert !odd.contains("<script") && odd.contains("<td data-h=\"&quot;&gt;&lt;script&gt;x\">1</td><td>2</td>") && odd.contains("@media screen and (max-width:640px)") && odd.contains("content:attr(data-h)")
+    // Six numbers stand in two rows of three, and no other count does.
+    assert !html.contains("class=\"cards by3\"")
+    bare.metrics = [.{ label: "Named $i", value: "$i of 9" } for i in 0u64..6]
+    assert render(bare).contains("class=\"cards by3\"")
+    bare.worse = true
+    let worse = render(bare)
+    assert worse.split("id=\"plan\"")[0].contains("Since last time:") && !worse.split("id=\"plan\"")[1].contains("Since last time:")
+    let busy = sample_report()
+    busy.moves[0].state = "agreed, in work"
+    assert render(busy).split("agreed, in work").len() == 3
+}

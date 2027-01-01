@@ -9,6 +9,7 @@ Collected in March 2026. Small directories come and go: open the page before you
 | A tool for developers, open source | Hacker News, DevHunt, OpenAlternative, LibHunt, SourceForge, Peerlist |
 | Software for businesses, with customers | G2 or Capterra (one of them, with reviews), SaaSHub, AlternativeTo |
 | Software that replaces a known one | AlternativeTo, SaaSHub, OpenAlternative when it is open source |
+| A library, an API or an MCP server | Where developers' tools look it up: the package registry (npm, PyPI), the integration lists of the frameworks it works with, and the [official MCP Registry](https://modelcontextprotocol.io/registry/about), which is in preview. These are not among the 56, and nobody can promise a rise from them |
 | Something not open yet | BetaList |
 | A product with a story and real numbers | Indie Hackers |
 | Something people who love new software would try | Product Hunt, Uneed, Peerlist |

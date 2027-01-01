@@ -1,0 +1,75 @@
+/// Which sites the answers rest on. The example check stands in `readers_tests.blood`.
+namespace core.aeo
+
+fn of_site(all: Vec<SourceRow>, domain: str) -> SourceRow { for r in all { if r.domain == domain { return r.clone() } } ; SourceRow { domain: "", owner: .Other, name: .None, kind: .None, answers: .{ n: 0, of: 0 }, engines: [], pages: [] } }
+fn on_engine(r: SourceRow, e: core.sources.Engine) -> (u64, u64) { for one in r.engines { if one.engine == e { return (one.answers.n, one.answers.of) } } ; (99, 99) }
+
+test "two links in one answer count once" {
+    provide { Computer } {
+        let s = harbor()
+        let run = a_check(s, [
+            ("chatgpt/q1-1", cites(["https://www.reddit.com/r/a", "https://www.reddit.com/r/b", "https://docs.harbor.example/x"]))
+            // The same question again is no further answer.
+            ("chatgpt/q1-2", cites(["https://www.reddit.com/r/a", "https://late.example/"]))
+            ("chatgpt/q2-1", cites(["https://www.reddit.com/r/b", "https://harbor.example/pricing"]))
+            ("claude/q1-1", cites([]))
+        ])
+        let all = sources_of(run, s)
+        let reddit = of_site(all, "reddit.com")
+        assert reddit.answers.n == 2 && reddit.answers.of == 3 && reddit.pages == ["https://www.reddit.com/r/b", "https://www.reddit.com/r/a"] && reddit.owner == .Other
+        // Every part of their own domain is their own site.
+        let own = of_site(all, "harbor.example")
+        assert own.answers.n == 2 && own.name == .Some("Harbor Coffee") && own.kind == .Some("your site") && own.pages.len() == 2
+        assert all.len() == 2 && all[0].domain == "harbor.example" && counted_answers(run, s) == 3
+        assert says_sources(all, 3, s) == "Your own site is behind 2 of 3 answers. reddit.com is behind 2."
+        assert says_sources([reddit], 3, s) == "Your own site is behind none of 3 answers. reddit.com is behind 2." && says_sources([], 0, s) == "No answer counts yet."
+    }
+}
+
+test "each engine has its own denominator" {
+    provide { Computer } {
+        let s = harbor([Question { id: "q4", text: "Is Harbor Coffee any good?", stage: .Check, buyer: "home brewer" }])
+        let run = a_check(s, [
+            ("chatgpt/q1-1", cites(["https://blog.example/best"])), ("chatgpt/q2-1", cites(["https://blog.example/best"])), ("chatgpt/q3-1", cites([]))
+            ("claude/q1-1", cites(["https://blog.example/best"]))
+            // A question that names the business is never counted.
+            ("claude/q4-1", cites(["https://blog.example/best"]))
+        ])
+        let blog = of_site(sources_of(run, s), "blog.example")
+        assert blog.answers.n == 3 && blog.answers.of == 4 && on_engine(blog, .ChatGpt) == (2, 3) && on_engine(blog, .Claude) == (1, 1) && blog.engines.len() == 2
+    }
+}
+
+test "an unknown site has no kind" {
+    provide { Computer } {
+        let s = harbor()
+        let run = a_check(s, [("chatgpt/q1-1", cites(["https://blog.example/", "https://old.reddit.com/r/a", "https://www.g2.com/x", "https://youtu.be/x", "https://shop.roast.example/"]))])
+        let all = sources_of(run, s)
+        for (domain, kind) in [("blog.example", ""), ("old.reddit.com", "forum"), ("g2.com", "review site"), ("youtu.be", "video"), ("roast.example", "competitor")] {
+            let r = of_site(all, domain)
+            assert r.domain == domain && (r.kind ?? "") == kind && r.kind.is_none() == (kind == "")
+        }
+        assert of_site(all, "roast.example").name == .Some("Roast Lane") && of_site(all, "blog.example").name is .None
+        // Of those that are as many, the first in the alphabet.
+        assert all[0].domain == "blog.example" && std.json.encode(all[0]).contains("\"kind\":null")
+    }
+}
+
+test "gaps leave out answers that name the business" {
+    provide { Computer } {
+        let s = harbor()
+        let run = a_check(s, [
+            ("claude/q2-1", cites([], ["Roast Lane"])), ("chatgpt/q2-1", cites(["https://roast.example/club"]))
+            ("chatgpt/q1-1", cites(["https://roast.example/"], ["Roast Lane"])), ("claude/q1-1", cites([], ["Roast Lane", "Harbor Coffee"]))
+            ("chatgpt/q3-1", cites(["https://harbor.example/fresh"], ["Roast Lane"])), ("claude/q3-1", cites([]))
+            // The same question again on the same engine is no further gap.
+            ("chatgpt/q1-2", cites([], ["Roast Lane"])), ("claude/q1-2", cites([], ["Roast Lane"]))
+        ])
+        let all = gaps_of(run, s)
+        // The question that matters most comes first, and then the questions in their order.
+        assert [(g.question.clone(), id_of(g.engine)) for g in all] == [("q1", "chatgpt"), ("q2", "chatgpt"), ("q2", "claude")]
+        assert all[1].named.is_empty() && all[1].cited == ["Roast Lane"] && all[2].cited.is_empty() && all[0].text == "Where do I buy good beans?"
+        assert says_gaps(all) == "3 answers to 2 questions name or cite a competitor and not you." && says_gaps([all[0].clone()]) == "1 answer to 1 question names or cites a competitor and not you."
+        assert says_gaps([]) == "No answer names or cites a competitor without you."
+    }
+}

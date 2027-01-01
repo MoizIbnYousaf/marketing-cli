@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.19.0]
+
+### Does AI recommend you?
+
+- **Begin without a paid source.** `mktg aeo ask --own claude --top` asks Claude Code on this computer. It says first whether your Claude plan covers it or an API account is charged, and an account needs a yes of its own, `--charged`. No e-mail address of an answer is kept. `mktg aeo paste --engine chatgpt` writes the questions for one app into one file, you paste the answers under them, and `mktg aeo save --from <file>` keeps them. Bare `mktg aeo` lists what can be done today without a paid source.
+- **Try before you agree.** `mktg aeo try` asks up to ten of the proposed questions once on one engine. The answers are kept apart and never counted.
+- **A yes holds for its price.** `mktg aeo ask --confirm` takes `--most treg=1.20` and `--check <day>` from the price list. When it would cost more now, nobody is asked. Studio sends both with your press.
+- **ChatGPT is asked once for each question.** Before, it was asked and paid for again when it had not looked on the web. Now the first answer is kept, and the page says in how many answers each engine looked.
+- **Which sites the answers rest on.** `mktg aeo sources` lists them, each out of how many answers, and `mktg aeo answers --gaps` shows where a competitor is named and you are not.
+- **Can AI open your site, page by page.** `mktg aeo look` names the closed pages, says what became of your own pages that AI cites, and says "not sure" where a request from here proves nothing.
+- **A page to read.** `mktg aeo report` writes one page about AI answers: who is recommended, who instead, what is wrong, what to do first, and what was not checked. It stays on your computer. `mktg aeo report --dry-run` says where it would be. With `--out` it never writes over a file that is not an untouched report of its own, and neither does `mktg seo report`. In Studio's actions it is `seo.report` with `{"about":"ai"}`.
+- **A fix to hand over.** `mktg aeo brief` writes the first fix that nobody has planned into a file of its own: what is the matter, what was seen, what should stand there, and when it is done. `mktg aeo brief 2` takes the second one, and the id of a fix works too. A file you changed is never written over.
+- **An answer that nobody has read is no loss.** When it names you, the list of fixes waits until it is read. An answer that came from memory gives no advice about pages, because no page was read for it.
+- **The numbers of older checks change.** A question now counts once for each engine, however often it was asked. So "4 of 60" can become "3 of 40" for the same check. Nothing was lost: the repeats are still shown with their question.
+- **A change is now one of four things:** up, down, no clear change, or too few answers to say. Only answers to the same question, from the same engine, in the same country and asked the same way are put beside each other.
+- **"No `llms.txt`" is no fault any more.** No engine says it uses the file to pick anybody, and Google says it does not. A page that asks not to be quoted is one now.
+
+### `mktg seo report`
+
+- It opens with the first change that is left, and no longer shows a fix you said no to or finished. Three steps at most.
+- The bar of faults counts each page once, by its worst fault. Before, a page with three faults counted three times.
+- Printed, or saved as a PDF, the folded tables are open. On a phone, each row of a table stands as a list, so nothing is cut off.
+- Every number has its day, and a list at the end says what nobody looked at. It is called "SEO and AEO Report" only when there are AI answers in it.
+
+### `mktg seo`
+
+- **The local map search uses the width you chose.** It looked at a map that was one step too wide. A point that failed is "not read" and no longer counts as "you are missing there", and what is written down is what the scan really cost.
+- **What nobody could read is not missing.** When robots.txt, a sitemap or llms.txt does not answer, `mktg seo health` says so and does not call it missing. A Google Analytics report says which days Google left out, and a number that is not there is unknown, not 0.
+- **Opportunities** measure every page with the same business number and say which one. When a connected source fails, its name and the reason are shown.
+- **Ideas** of one source are kept when the other one fails, and only the missing half is asked for again.
+- **`mktg seo places`** also says whether Google's AI Overview cites you, whom it cites, and what people also ask. It comes from the same paid answer.
+
 ## [0.11.0] - 2026-12-23
 
 You say one sentence to your agent, and it sets up the marketing with you until your first post is out. Nothing goes public without your yes. Studio is new, marketing-cli can post by itself from your computer, and the skills come to your agent app as a plugin.

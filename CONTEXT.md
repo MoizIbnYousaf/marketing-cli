@@ -232,6 +232,11 @@ mktg seo sync-keywords --dry-run --json
 mktg aeo --json                             # does AI recommend you, who instead, and the one next step. Free
 mktg aeo ask --dry-run --json               # what asking the engines costs. --confirm asks
 mktg aeo look example.com --json            # can the readers of AI open a site. Free, needs no questions
+mktg aeo ask --own claude --top --dry-run --json  # begin without a paid source: Claude Code on this computer. Says who pays
+mktg aeo paste --engine chatgpt --json      # one file of questions to ask in the app by hand; then mktg aeo save --from <file>
+mktg aeo sources --json                     # which sites the answers rest on
+mktg aeo brief --json                       # the first fix nobody has planned, as a file for whoever does it. Also: brief 2
+mktg aeo report --json                      # one page about AI answers for the person, in made/. --dry-run writes nothing
 mktg compete list --json                    # offline; use `compete scan` to fetch
 mktg studio --json --intent cmo --session <id>   # opens Studio, returns both browser URL (`urls.dashboard` / `entryWays.browser`) and terminal/Rex & CLI entry ways. --close closes it
 mktg cmo take --as <you> --json              # become the CMO in the open Studio; answers with the same brief (also: who, leave)
@@ -248,7 +253,7 @@ mktg tool --list --json                     # list 12 standalone MIT CLIs in too
 | Job | Preferred | Fallback |
 |---|---|---|
 | Site faults, rankings, volumes, links, Search Console | `mktg seo overview` (says what is measured and what a source costs) | Mark numbers `unknown` |
-| What ChatGPT, Gemini, Perplexity, Claude and Google's AI answers say | `mktg aeo ask --dry-run` (treg, then Firecrawl, with the price first) | Claude from an empty folder, OpenSEO, or an answer the person pastes: `mktg aeo save` |
+| What ChatGPT, Gemini, Perplexity, Claude and Google's AI answers say | `mktg aeo ask --dry-run` (treg, then Firecrawl, with the price first) | Claude Code on this computer, which says who pays: `mktg aeo ask --own claude`. Or answers they paste: `mktg aeo paste`, then `mktg aeo save --from`. Or OpenSEO |
 | Open-web discovery / communities | Firecrawl MCP (no key needed, daily limit) | The host's own web search, then local context marked `~` estimated |
 | Posting to social | `direct`, with the accounts in `mktg accounts --json` | Postiz (`POSTIZ_API_KEY`) / Typefully, then the `file` adapter |
 

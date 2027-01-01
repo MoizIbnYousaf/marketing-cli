@@ -58,8 +58,9 @@ pub struct OrganicOverview {
     pub provider: str
     pub start_date: str
     pub end_date: str
-    pub sessions: f64
-    pub users: f64
+    /// Nothing when the source answered without a row. That is unknown, and not 0.
+    pub sessions: Option<f64> = .None
+    pub users: Option<f64> = .None
     @std.Json(omit_empty) pub pageviews: Option<f64> = .None
     @std.Json(omit_empty) pub engagement_rate: Option<f64> = .None
     @std.Json(omit_empty) pub bounce_rate: Option<f64> = .None
@@ -118,6 +119,11 @@ pub struct MeasurementHealth {
     pub issues: Vec<MeasurementIssue> = []
 }
 
+/// Days that the source left out, the first and the last one counted in.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct OmittedDays { pub from: str, pub to: str, pub why: str }
+
 /// Complete organic analytics report sharing one uniform contract across every provider.
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
@@ -127,9 +133,14 @@ pub struct AnalyticsReport {
     pub end_date: str
     pub overview: OrganicOverview
     pub landing_pages: Vec<OrganicLandingPage>
+    /// Without the days in `omitted`: a gap, and no number.
     pub daily: Vec<DailyOrganicPoint>
     @std.Json(omit_empty) pub health: Option<MeasurementHealth> = .None
     pub truncated: bool = false
+    /// The source says that it left something out, or counted only a part. `warnings` has what.
+    pub limited: bool = false
+    /// They can come back later, so the next report asks for them again.
+    pub omitted: Vec<OmittedDays> = []
     pub warnings: Vec<str> = []
 }
 
@@ -443,11 +454,6 @@ priv fn remember_redacted(token: std.Redacted<str>) needs { core.calls.Keys } {
     core.calls.Keys.remember(token.expose().to_owned())
 }
 
-priv fn analytics_ask(provider_name: str, method: str, url: str, headers: [(str, str)], send: core.calls.Send) -> std.json.Value needs { core.calls.Calls, ground.text.Icu } fails { core.Refusal } {
-    let (json, _raw) = analytics_ask_raw(provider_name, method, url, headers, send)?
-    json
-}
-
 priv fn analytics_ask_raw(provider_name: str, method: str, url: str, headers: [(str, str)], send: core.calls.Send) -> (std.json.Value, str) needs { core.calls.Calls, ground.text.Icu } fails { core.Refusal } {
     let came = core.calls.Ask { method: method.clone(), url: url.clone(), headers: headers.to_vec(), send: send.clone(), timeout_ms: ANALYTICS_TIMEOUT_MS }.go()
     match came {
@@ -741,6 +747,44 @@ priv fn ga4_dim(row: std.json.Value, index: u64) -> str {
     core.shape.said(item, "value")
 }
 
+struct Ga4Limits { priv omitted: Vec<OmittedDays>, priv warnings: Vec<str> }
+
+/// What Google says about its own answers. Each thing once, however many of the answers say it.
+priv fn ga4_limits(answers: [std.json.Value]) -> Ga4Limits {
+    let out = Ga4Limits { omitted: [], warnings: [] }
+    for a in answers {
+        let meta = core.shape.child(a, "metadata")
+        for r in core.shape.list(meta, "dataTruncationReasons") {
+            let why = core.shape.text(r, "dataTruncationMessage") ?? core.shape.text(r, "dataTruncationType") ?? "Google does not say why"
+            let named = false
+            for range in core.shape.list(r, "dataTruncationDateRanges") {
+                let .Some(from) = format_ga4_date(core.shape.said(range, "startDate")) else { continue }
+                let .Some(to) = format_ga4_date(core.shape.said(range, "endDate")) else { continue }
+                named = true
+                if out.omitted.any({ o => o.from == from && o.to == to }) { continue }
+                out.omitted.push(OmittedDays { from, to, why: why.clone() })
+            }
+            if !named { say_once(mut out.warnings, "Google Analytics left out a part of the data, and does not say for which days: $why") }
+        }
+        if core.shape.yes(meta, "subjectToThresholding") { say_once(mut out.warnings, "Google Analytics left out small numbers to protect visitors, so pages with few visits can be missing") }
+        for s in core.shape.list(meta, "samplingMetadatas") {
+            let (read, all) = (json_num(core.shape.child(s, "samplesReadCount")) ?? 0.0, json_num(core.shape.child(s, "samplingSpaceSize")) ?? 0.0)
+            let part = if read > 0.0 && all > 0.0 && read <= all { " of ${std.text.fmt_f64_fixed(100.0 * read / all, 1)}% of the events" } else { "" }
+            say_once(mut out.warnings, "Google Analytics worked these numbers out from a sample$part, so they are not exact")
+        }
+        if core.shape.yes(meta, "dataLossFromOtherRow") { say_once(mut out.warnings, "Google Analytics put small rows together as \"(other)\", so some pages are missing") }
+    }
+    let days: Vec<str> = []
+    for o in out.omitted { days.push("Google Analytics left out ${if o.from == o.to { o.from.clone() } else { "${o.from} to ${o.to}" }}: ${o.why}") }
+    for w in out.warnings { days.push(w.clone()) }
+    out.warnings = days
+    out
+}
+priv fn say_once(mut all: Vec<str>, line: str) { if !all.contains(line) { all.push(line.clone()) } }
+
+/// What a report without any row for the whole time has to say.
+priv fn no_overview(name: str) -> str { "$name answered without a number for all visits from search, so visits and visitors are unknown, not 0" }
+
 /// Derives a GA4 organic analytics report from a stored raw JSON bundle.
 pub fn derive_ga4_organic_report(start_date: str, end_date: str, limit: u64, raw_json: str) -> AnalyticsReport {
     let bundle = ground.js.or_null(raw_json)
@@ -752,8 +796,8 @@ pub fn derive_ga4_organic_report(start_date: str, end_date: str, limit: u64, raw
         let r = ov_rows[0]
         OrganicOverview {
             provider: "ga4", start_date: start_date.clone(), end_date: end_date.clone()
-            sessions: ga4_metric(r, 0) ?? 0.0
-            users: ga4_metric(r, 1) ?? 0.0
+            sessions: ga4_metric(r, 0)
+            users: ga4_metric(r, 1)
             pageviews: ga4_metric(r, 2)
             engagement_rate: if ga4_metric(r, 3) is .Some(v) { .Some(normalized_rate(v)) } else { .None }
             bounce_rate: if ga4_metric(r, 4) is .Some(v) { .Some(normalized_rate(v)) } else { .None }
@@ -761,13 +805,18 @@ pub fn derive_ga4_organic_report(start_date: str, end_date: str, limit: u64, raw
             conversions: ga4_metric(r, 6)
         }
     } else {
-        OrganicOverview { provider: "ga4", start_date: start_date.clone(), end_date: end_date.clone(), sessions: 0.0, users: 0.0 }
+        OrganicOverview { provider: "ga4", start_date: start_date.clone(), end_date: end_date.clone() }
     }
 
     let landing_pages: Vec<OrganicLandingPage> = []
     for r in core.shape.list(lp_json, "rows") {
-        let path = ground.text.trim(ga4_dim(r, 0))
-        if path == "" || path == "(not set)" { continue }
+        // The name of the site and the page. An answer that was kept from an older version has the page alone.
+        let has_host = core.shape.list(r, "dimensionValues").len() > 1
+        let page = ground.text.trim(ga4_dim(r, if has_host { 1 } else { 0 }))
+        // Nothing here is a visit without a page, and not the home page, which is "/".
+        if page == "" || page == "(not set)" { continue }
+        let host = if has_host { ground.text.trim(ga4_dim(r, 0)) } else { "" }
+        let path = if host == "" || host == "(not set)" { page } else { "https://$host${if page.starts_with("/") { "" } else { "/" }}$page" }
         let sessions = ga4_metric(r, 0) ?? 0.0
         landing_pages.push(OrganicLandingPage {
             provider: "ga4", path_or_url: path, sessions, users: ga4_metric(r, 1) ?? 0.0, visits: sessions
@@ -778,17 +827,21 @@ pub fn derive_ga4_organic_report(start_date: str, end_date: str, limit: u64, raw
         })
     }
 
+    let limits = ga4_limits([ov_json, lp_json, day_json.clone()])
     let daily: Vec<DailyOrganicPoint> = []
     for r in core.shape.list(day_json, "rows") {
         let .Some(date) = format_ga4_date(ga4_dim(r, 0)) else { continue }
-        daily.push(DailyOrganicPoint { date, clicks_or_sessions: ga4_metric(r, 0) ?? 0.0, impressions: .None, users: ga4_metric(r, 1) })
+        // A day that Google cut short has a number too, and it is too low.
+        if limits.omitted.any({ o => o.from <= date && date <= o.to }) { continue }
+        daily.push(DailyOrganicPoint { date, clicks_or_sessions: ga4_metric(r, 0) ?? continue, impressions: .None, users: ga4_metric(r, 1) })
     }
     daily.sort_by({ a, b => std.text.cmp(a.date, b.date) })
 
     let truncated = landing_pages.len() >= limit
-    let warnings: Vec<str> = []
+    let warnings = limits.warnings.clone()
+    if overview.sessions is .None { warnings.push(no_overview("GA4")) }
     if truncated { warnings.push("GA4 landing pages reached the row limit ($limit); lower-traffic pages may be omitted") }
-    AnalyticsReport { provider: "ga4", start_date: start_date.clone(), end_date: end_date.clone(), overview, landing_pages, daily, health: .None, truncated, warnings }
+    AnalyticsReport { provider: "ga4", start_date: start_date.clone(), end_date: end_date.clone(), overview, landing_pages, daily, health: .None, truncated, limited: !limits.warnings.is_empty(), omitted: limits.omitted.clone(), warnings }
 }
 
 /// Fetches GA4 organic search overview, landing pages, and daily trend, keeping raw and daily observations in SQLite.
@@ -797,7 +850,7 @@ pub fn ga4_organic_report(creds: Ga4Credentials, start_date: str, end_date: str,
     let limit = std.num.clamp(row_limit, 1u64, 10_000u64)
     let metrics = ["sessions", "totalUsers", "screenPageViews", "engagementRate", "bounceRate", "sessionKeyEventRate", "keyEvents"]
     let (_ov, ov_raw) = ga4_run_report(creds, start_date, end_date, [], metrics, 1)?
-    let (_lp, lp_raw) = ga4_run_report(creds, start_date, end_date, ["landingPagePlusQueryString"], metrics, limit)?
+    let (_lp, lp_raw) = ga4_run_report(creds, start_date, end_date, ["hostName", "landingPage"], metrics, limit)?
     let (_day, day_raw) = ga4_run_report(creds, start_date, end_date, ["date"], ["sessions", "totalUsers"], 1_000)?
     let raw_json = std.json.encode(RawReportBundle { overview: ov_raw, landing_pages: lp_raw, daily: day_raw })
     let report = derive_ga4_organic_report(start_date, end_date, limit, raw_json)
@@ -902,6 +955,22 @@ pub fn ga4_measurement_health(creds: Ga4Credentials, dry: bool = false) -> Measu
     health
 }
 
+/// Whether the GA4 property has key events, asked only when every rate in the report is 0. Nothing: no need to know, or
+/// GA4 does not say.
+priv fn ga4_has_key_events(root: str, report: AnalyticsReport, dry: bool) -> Option<bool> needs { core.calls.Calls, ground.db.Db, core.Live, std.sys.Clock, Knows } {
+    if report.provider != "ga4" || report.landing_pages.is_empty() || report.landing_pages.any({ p => (p.key_event_rate ?? 0.0) > 0.0 }) { return .None }
+    let .Some(creds) = (discover_ga4_credentials(root) catch { core.Refusal { .. } => .None }) else { return .None }
+    // Nothing is lost when it fails: a key can be allowed to read reports and not the settings. The score is the same, and
+    // the line beside it then says only what the report shows.
+    let .Some(health) = (try ga4_measurement_health(creds, dry)).ok() else { return .None }
+    .Some(health.key_event_count > 0)
+}
+
+/// What the scores have to know about the analytics report they rest on.
+pub fn AnalyticsReport.for_scores(report: AnalyticsReport, root: str, dry: bool) -> OpportunityOptions needs { core.calls.Calls, ground.db.Db, core.Live, std.sys.Clock, Knows } {
+    .{ analytics_truncated: report.truncated, analytics_limited: report.limited, analytics_warnings: report.warnings.clone(), has_key_events: ga4_has_key_events(root, report, dry) }
+}
+
 // --- Plausible v2 client
 
 priv fn plausible_query(creds: PlausibleCredentials, start_date: str, end_date: str, metrics: [str], dimensions: [str], limit: u64) -> (std.json.Value, str) needs { core.calls.Calls, ground.text.Icu } fails { core.Refusal } {
@@ -941,11 +1010,11 @@ pub fn derive_plausible_organic_report(start_date: str, end_date: str, limit: u6
         let engage: Option<f64> = if bounce is .Some(b) { .Some(std.f64.clamp(1.0 - b, 0.0, 1.0)) } else { .None }
         OrganicOverview {
             provider: "plausible", start_date: start_date.clone(), end_date: end_date.clone()
-            sessions: plausible_metric(r, 0) ?? 0.0, users: plausible_metric(r, 1) ?? 0.0
+            sessions: plausible_metric(r, 0), users: plausible_metric(r, 1)
             pageviews: plausible_metric(r, 2), engagement_rate: engage, bounce_rate: bounce
         }
     } else {
-        OrganicOverview { provider: "plausible", start_date: start_date.clone(), end_date: end_date.clone(), sessions: 0.0, users: 0.0 }
+        OrganicOverview { provider: "plausible", start_date: start_date.clone(), end_date: end_date.clone() }
     }
 
     let landing_pages: Vec<OrganicLandingPage> = []
@@ -966,12 +1035,13 @@ pub fn derive_plausible_organic_report(start_date: str, end_date: str, limit: u6
     for r in core.shape.list(day_json, "results") {
         let dims = core.shape.texts(r, "dimensions")
         if dims.is_empty() || !core.days.is_day(dims[0]) { continue }
-        daily.push(DailyOrganicPoint { date: dims[0].clone(), clicks_or_sessions: plausible_metric(r, 0) ?? 0.0, impressions: .None, users: plausible_metric(r, 1) })
+        daily.push(DailyOrganicPoint { date: dims[0].clone(), clicks_or_sessions: plausible_metric(r, 0) ?? continue, impressions: .None, users: plausible_metric(r, 1) })
     }
     daily.sort_by({ a, b => std.text.cmp(a.date, b.date) })
 
     let truncated = landing_pages.len() >= limit
     let warnings: Vec<str> = []
+    if overview.sessions is .None { warnings.push(no_overview("Plausible")) }
     if truncated { warnings.push("Plausible landing pages reached the row limit ($limit); lower-traffic pages may be omitted") }
     AnalyticsReport { provider: "plausible", start_date: start_date.clone(), end_date: end_date.clone(), overview, landing_pages, daily, health: .None, truncated, warnings }
 }
@@ -1028,11 +1098,11 @@ pub fn derive_posthog_organic_report(start_date: str, end_date: str, limit: u64,
         let engage: Option<f64> = if bounce is .Some(b) { .Some(std.f64.clamp(1.0 - b, 0.0, 1.0)) } else { .None }
         OrganicOverview {
             provider: "posthog", start_date: start_date.clone(), end_date: end_date.clone()
-            sessions: posthog_cell_num(r, 0) ?? 0.0, users: posthog_cell_num(r, 1) ?? 0.0
+            sessions: posthog_cell_num(r, 0), users: posthog_cell_num(r, 1)
             pageviews: posthog_cell_num(r, 2), engagement_rate: engage, bounce_rate: bounce
         }
     } else {
-        OrganicOverview { provider: "posthog", start_date: start_date.clone(), end_date: end_date.clone(), sessions: 0.0, users: 0.0 }
+        OrganicOverview { provider: "posthog", start_date: start_date.clone(), end_date: end_date.clone() }
     }
 
     let landing_pages: Vec<OrganicLandingPage> = []
@@ -1053,12 +1123,13 @@ pub fn derive_posthog_organic_report(start_date: str, end_date: str, limit: u64,
     for r in core.shape.list(day_json, "results") {
         let day = ground.text.trim(posthog_cell_str(r, 0))
         if !core.days.is_day(day) { continue }
-        daily.push(DailyOrganicPoint { date: day, clicks_or_sessions: posthog_cell_num(r, 1) ?? 0.0, impressions: .None, users: posthog_cell_num(r, 2) })
+        daily.push(DailyOrganicPoint { date: day, clicks_or_sessions: posthog_cell_num(r, 1) ?? continue, impressions: .None, users: posthog_cell_num(r, 2) })
     }
     daily.sort_by({ a, b => std.text.cmp(a.date, b.date) })
 
     let truncated = landing_pages.len() >= limit
     let warnings: Vec<str> = []
+    if overview.sessions is .None { warnings.push(no_overview("PostHog")) }
     if truncated { warnings.push("PostHog landing pages reached the row limit ($limit); lower-traffic pages may be omitted") }
     AnalyticsReport { provider: "posthog", start_date: start_date.clone(), end_date: end_date.clone(), overview, landing_pages, daily, health: .None, truncated, warnings }
 }
@@ -1094,11 +1165,11 @@ pub fn derive_umami_organic_report(start_date: str, end_date: str, limit: u64, r
     let stats_json = core.shape.child(bundle, "overview")
     let lp_json = core.shape.child(bundle, "landingPages")
     let pv_json = core.shape.child(bundle, "daily")
-    let visits = umami_stat_value(stats_json, "visits") ?? 0.0
-    let visitors = umami_stat_value(stats_json, "visitors") ?? 0.0
+    let visits = umami_stat_value(stats_json, "visits")
+    let visitors = umami_stat_value(stats_json, "visitors")
     let pageviews = umami_stat_value(stats_json, "pageviews")
     let bounces = umami_stat_value(stats_json, "bounces")
-    let bounce_rate: Option<f64> = if bounces is .Some(b) && visits > 0.0 { .Some(std.f64.clamp(b / visits, 0.0, 1.0)) } else { .None }
+    let bounce_rate: Option<f64> = if bounces is .Some(b) && visits is .Some(v) && v > 0.0 { .Some(std.f64.clamp(b / v, 0.0, 1.0)) } else { .None }
     let engagement_rate: Option<f64> = if bounce_rate is .Some(b) { .Some(std.f64.clamp(1.0 - b, 0.0, 1.0)) } else { .None }
     let overview = OrganicOverview {
         provider: "umami", start_date: start_date.clone(), end_date: end_date.clone()
@@ -1120,12 +1191,13 @@ pub fn derive_umami_organic_report(start_date: str, end_date: str, limit: u64, r
         let raw_x = ground.text.trim(core.shape.said(item, "x"))
         let day = if raw_x.len() >= 10 { raw_x[0..10].clone() } else { raw_x }
         if !core.days.is_day(day) { continue }
-        daily.push(DailyOrganicPoint { date: day, clicks_or_sessions: json_num(core.shape.child(item, "y")) ?? 0.0, impressions: .None, users: .None })
+        daily.push(DailyOrganicPoint { date: day, clicks_or_sessions: json_num(core.shape.child(item, "y")) ?? continue, impressions: .None, users: .None })
     }
     daily.sort_by({ a, b => std.text.cmp(a.date, b.date) })
 
     let truncated = landing_pages.len() >= limit
     let warnings: Vec<str> = []
+    if overview.sessions is .None { warnings.push(no_overview("Umami")) }
     if truncated { warnings.push("Umami landing pages reached the row limit ($limit); lower-traffic pages may be omitted") }
     AnalyticsReport { provider: "umami", start_date: start_date.clone(), end_date: end_date.clone(), overview, landing_pages, daily, health: .None, truncated, warnings }
 }
@@ -1181,12 +1253,4 @@ pub fn fetch_organic_analytics(provider: AnalyticsProvider, root: str, start_dat
             umami_organic_report(c, start_date, end_date, limit, dry)?
         }
     }
-}
-
-/// Gracefully fetches organic analytics from the first configured provider, returning `.None` when none is set up.
-pub fn fetch_configured_analytics(root: str, start_date: str, end_date: str, row_limit: u64, dry: bool = false) -> Option<AnalyticsReport> needs { core.calls.Calls, ground.db.Db, core.Live, std.sys.Clock, Knows } fails { core.Refusal } {
-    let status = discover_analytics_status(root)?
-    let .Some(name) = status.active_analytics_provider else { return .None }
-    let .Some(provider) = parse_analytics_provider(name) else { return .None }
-    .Some(fetch_organic_analytics(provider, root, start_date, end_date, row_limit, dry)?)
 }
