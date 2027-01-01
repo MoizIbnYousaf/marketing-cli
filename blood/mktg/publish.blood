@@ -8,7 +8,7 @@ const CANCEL: str = "Try: mktg publish --adapter postiz --cancel <post-id> --jso
 const CANCEL_TYPEFULLY: str = "Try: mktg publish --adapter typefully --cancel <draft-id> --json"
 const SYNC_TYPEFULLY: str = "Try: mktg publish --adapter typefully --sync --json"
 
-pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { Way } fails { core.Refusal } {
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { Way, ground.files.Turns, ground.hash.CommonCrypto, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
     let by = adapter(c)?
     if c.has("--list-adapters") {
         let all: Vec<Adapter> = []
@@ -63,7 +63,7 @@ priv fn is_dry(c: mktg.call.Call) -> bool { c.shared.dry || !(c.has("--confirm")
 
 // --- Taking one back
 
-priv fn cancel(c: mktg.call.Call, by: Option<str>) -> mktg.output.Done needs { Way } fails { core.Refusal } {
+priv fn cancel(c: mktg.call.Call, by: Option<str>) -> mktg.output.Done needs { Way, ground.files.Turns, ground.hash.CommonCrypto, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
     let name = by ?? fail core.invalid("--cancel requires --adapter postiz or --adapter typefully", [CANCEL, CANCEL_TYPEFULLY])
     if name == "typefully" { return cancel_typefully(c)? }
     if name != "postiz" { fail unsupported(.{ flag: "--cancel", by: name.clone(), which: "postiz, typefully", attempt: CANCEL.clone() }) }
@@ -85,10 +85,11 @@ priv fn cancel(c: mktg.call.Call, by: Option<str>) -> mktg.output.Done needs { W
     }) catch { r => { if stopped is .Some(plan) { return ended(plan) }; fail r } }
     let back = core.postiz_posts.cancel(root, id, true)
     given.came(back.detail)
+    if back.status != .Failed { core.schedule.note_cancel(root, "postiz", id) }
     ended(back)
 }
 
-priv fn cancel_typefully(c: mktg.call.Call) -> mktg.output.Done needs { Way } fails { core.Refusal } {
+priv fn cancel_typefully(c: mktg.call.Call) -> mktg.output.Done needs { Way, ground.files.Turns, ground.hash.CommonCrypto, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
     let ids = c.each("--cancel")
     if ids.len() != 1 || ids[0] == "" { fail core.invalid("--cancel needs exactly one Typefully draft id", ["The id is adapters[].results[].remoteId in the publish result"]) }
     let (id, root) = (ids[0].clone(), c.shared.cwd.clone())
@@ -108,6 +109,7 @@ priv fn cancel_typefully(c: mktg.call.Call) -> mktg.output.Done needs { Way } fa
     }) catch { r => { if stopped is .Some(plan) { return ended_typefully(plan) }; fail r } }
     let back = core.typefully.cancel_draft(root, set, id, true)
     given.came(back.detail)
+    if back.status != .Failed { core.schedule.note_cancel(root, "typefully", id) }
     ended_typefully(back)
 }
 
@@ -183,7 +185,7 @@ struct Permalink {
 
 // --- A campaign
 
-priv fn campaign(c: mktg.call.Call, by: Option<str>) -> mktg.output.Done needs { Way } fails { core.Refusal } {
+priv fn campaign(c: mktg.call.Call, by: Option<str>) -> mktg.output.Done needs { Way, ground.files.Turns, ground.hash.CommonCrypto, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
     c.no_more_than(1)?
     let path = c.words.get_cloned(0) ?? "."
     let _ = core.project.inside(c.shared.cwd, path)?
@@ -194,6 +196,7 @@ priv fn campaign(c: mktg.call.Call, by: Option<str>) -> mktg.output.Done needs {
     let all = from.read(given ?? written(c.shared.cwd, file)?)?
     let (reads_along, dry) = (c.has("--ndjson"), is_dry(c))
     let r = if dry { all.dry({ road, t => if reads_along { mktg.output.ahead(line(road, t)) } }) } else { all.send(c.yes(), { road, t => if reads_along { mktg.output.ahead(line(road, t)) } })? }
+    if !dry { core.schedule.note_publish(all, r.clone()) }
     // It could not go, and this is the look that says why.
     if !dry && r.dry_run && reads_along { for a in r.adapters { for t in a.results { mktg.output.ahead(line(a.adapter, t)) } } }
     let next: Vec<str> = if given is .Some(_) || r.failed > 0 { [] } else if r.dry_run { ["mktg publish ${core.say.shell_word(file)}${if from.only is .Some(o) { " --adapter $o" } else { "" }} --confirm --json"] } else if r.adapters.any({ a => a.adapter == "direct" }) { ["mktg outbox --json"] } else { [] }

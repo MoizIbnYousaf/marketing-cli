@@ -1,0 +1,36 @@
+namespace mktg.schedule
+
+fn call(cwd: str, words: Vec<str>, flags: Vec<(str, Vec<str>)>, dry: bool) -> mktg.call.Call {
+    let m: Map<str, Vec<str>> = Map.new()
+    for (k, v) in flags { m.insert(k.clone(), v.clone()) }
+    mktg.call.Call { shared: mktg.call.Shared { json: true, cwd: cwd.clone(), dry }, flags: m, words: words.clone() }
+}
+
+test "schedule add, list, verify and recheck stay local and honest" {
+    provide { std.os.Libc, std.sys.Host, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, core.Stock.None, mktg.place.Files, mktg.inside.Files } {
+        let tmp = std.r#test.TempDir.with_prefix("mktg-schedule")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let shop = "${tmp.path()}/shop"
+        ground.files.write_whole("$shop/marketing/captions/ig.md", "New price on the jar.")?
+        provide { mktg.place.At(.Some(tmp.path().clone()), "$shop/mktg", "", "") } {
+            let flags: Vec<(str, Vec<str>)> = [
+                ("--platform", ["instagram"]), ("--account", ["@riceapple"]), ("--caption", ["marketing/captions/ig.md"])
+                ("--planned-at", ["2027-01-06T10:00:00-05:00"]), ("--timezone", ["America/Toronto"]), ("--id", ["ig-1"])
+            ]
+            let dry = run(call(shop, ["add"], flags, true))?
+            assert ground.js.parse(dry.json)?.get_view("dryRun") == .Some(.Bool(true))
+            assert core.project.read_json(shop, core.schedule.FILE)? is .None
+            let added = run(call(shop, ["add"], flags, false))?
+            let entry = core.shape.child(ground.js.parse(added.json)?, "entry")
+            assert core.shape.said(entry, "state") == "planned" && core.shape.said(entry, "id") == "ig-1"
+            let listed = run(call(shop, ["list"], [("--platform", ["instagram"]), ("--day", ["2027-01-06"])], false))?
+            assert core.shape.list(ground.js.parse(listed.json)?, "entries").len() == 1
+            let refused = try run(call(shop, ["update", "ig-1"], [("--state", ["scheduled"])], false))
+            assert refused is .Err(e) && e.message.contains("external id")
+            let checked = run(call(shop, ["verify"], [], false))?
+            assert core.shape.yes(ground.js.parse(checked.json)?, "ok")
+            let again = run(call(shop, ["recheck"], [], true))?
+            assert core.shape.yes(ground.js.parse(again.json)?, "ok")
+        }
+    }
+}

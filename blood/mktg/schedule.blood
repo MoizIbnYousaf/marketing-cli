@@ -1,0 +1,103 @@
+/// `mktg schedule`: one ledger of what is planned, scheduled, published, failed or held, on every platform.
+namespace mktg.schedule
+
+const STEPS: [str; 5] = ["list", "add", "update", "verify", "recheck"]
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here, ground.files.Turns, std.sys.Clock } fails { core.Refusal } {
+    let what = c.words.get_cloned(0) ?? "list"
+    if !STEPS.any({ s => s == what }) {
+        fail core.invalid("mktg schedule does not know '$what'", ["mktg schedule list | add | update | verify | recheck --json"])
+    }
+    match what {
+        "add" => add(c)?
+        "update" => update(c)?
+        "verify" => verify(c)?
+        "recheck" => recheck(c)?
+        _ => list(c)?
+    }
+}
+
+priv fn list(c: mktg.call.Call) -> mktg.output.Done needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { core.Refusal } {
+    c.no_more_than(1)?
+    let day = c.text("--day")
+    if day is .Some(d) && !core.days.is_day(d) { fail core.invalid("--day must be a day such as 2027-01-04", []) }
+    let platform = c.text("--platform")
+    if platform is .Some(p) && core.places.of(p) is .None { fail core.invalid("Unknown platform '$p'", ["mktg accounts --json"]) }
+    let state = c.text("--state")
+    if state is .Some(s) && core.schedule.state_of(s) is .None { fail core.invalid("--state must be planned, scheduled, published, failed or held", []) }
+    let listed = core.schedule.list(c.shared.cwd, mktg.place.home(), day, platform, state)?
+    .{ json: std.json.encode(listed.clone()), display: .Some(shown(listed, c.shared)), help: ["mktg schedule verify --json", "mktg schedule recheck --json"] }
+}
+
+priv fn add(c: mktg.call.Call) -> mktg.output.Done needs { ground.files.Turns, ground.hash.CommonCrypto, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    c.no_more_than(1)?
+    let e = core.schedule.add(c.shared.cwd, wanted(c)?, c.shared.dry)?
+    .{ json: std.json.encode(Kept { entry: e.clone(), dry_run: c.shared.dry }), display: .Some("  ${e.id} ${e.platform} ${e.state.word()} ${e.planned_at}") }
+}
+
+priv fn update(c: mktg.call.Call) -> mktg.output.Done needs { ground.files.Turns, ground.hash.CommonCrypto, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    c.no_more_than(2)?
+    let id = c.words.get_cloned(1) ?? fail core.invalid("Say which entry to update", ["mktg schedule update <id> --json"])
+    let e = core.schedule.update(c.shared.cwd, id, wanted(c)?, c.shared.dry)?
+    .{ json: std.json.encode(Kept { entry: e.clone(), dry_run: c.shared.dry }), display: .Some("  ${e.id} ${e.platform} ${e.state.word()} ${e.planned_at}") }
+}
+
+priv fn verify(c: mktg.call.Call) -> mktg.output.Done needs { ground.hash.CommonCrypto, std.sys.Env, std.sys.Fs } fails { core.Refusal } {
+    c.no_more_than(1)?
+    let r = core.schedule.verify(c.shared.cwd, mktg.place.home())?
+    if c.has("--strict") && !r.ok {
+        fail core.Refusal { code: "SCHEDULE_UNTRUE", exit: 4, message: "${r.issues.len()} schedule issue(s). Omit --strict for the full report.", fixes: [i.message.clone() for i in r.issues] }
+    }
+    .{ json: std.json.encode(r), exit: 0 }
+}
+
+priv fn recheck(c: mktg.call.Call) -> mktg.output.Done needs { core.Stock, ground.hash.CommonCrypto, ground.text.Icu, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    c.no_more_than(1)?
+    let r = core.schedule.recheck(c.shared.cwd, c.shared.dry)?
+    if c.has("--strict") && !r.ok {
+        fail core.Refusal { code: "SCHEDULE_RECHECK", exit: 4, message: "${r.needs_fixing.len()} unpublished item(s) need fixing.", fixes: [i.message.clone() for i in r.issues] }
+    }
+    .{ json: std.json.encode(r) }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Kept { entry: core.schedule.Entry, dry_run: bool }
+
+priv fn wanted(c: mktg.call.Call) -> core.schedule.Wanted fails { core.Refusal } {
+    let input = c.input()? ?? std.json.Value.Null
+    core.schedule.Wanted {
+        id: field(c, input, "--id", "id")?
+        platform: field(c, input, "--platform", "platform")?
+        account: field(c, input, "--account", "account")?
+        caption: field(c, input, "--caption", "caption")?
+        asset: field(c, input, "--asset", "asset")?
+        planned_at: field(c, input, "--planned-at", "plannedAt")?
+        timezone: field(c, input, "--timezone", "timezone")?
+        state: field(c, input, "--state", "state")?
+        external_id: field(c, input, "--external-id", "externalId")?
+        external_url: field(c, input, "--external-url", "externalUrl")?
+        permalink: field(c, input, "--permalink", "permalink")?
+        reason: field(c, input, "--reason", "reason")?
+        outbox_id: field(c, input, "--outbox-id", "outboxId")?
+    }
+}
+
+priv fn field(c: mktg.call.Call, input: std.json.Value, flag: str, key: str) -> Option<str> fails { core.Refusal } {
+    if c.text(flag) is .Some(t) { return .Some(t) }
+    let v = core.shape.child(input, key)
+    if v is .Null { return .None }
+    .Some(v.as_str() ?? fail core.invalid("$key must be text", []))
+}
+
+priv fn shown(listed: core.schedule.Listed, s: mktg.call.Shared) -> str {
+    let lines: Vec<str> = ["", "  ${s.bold("mktg schedule")} ${s.dim("(${listed.entries.len()} in ${listed.file})")}", ""]
+    if listed.entries.is_empty() { lines.push("  Nothing in the ledger.") }
+    for e in listed.entries {
+        let mark = match e.state { .Published => s.green("\u{2713}"), .Failed => s.red("x"), .Held => s.yellow("!"), .Scheduled => s.bold("="), _ => s.dim("\u{b7}") }
+        lines.push("  $mark ${s.bold(e.platform)} ${e.account}  ${s.dim(e.planned_at)}  ${e.state.word()}${if e.reason is .Some(r) { ": $r" } else { "" }}")
+        lines.push("    ${s.dim(e.id)}${if e.external_id is .Some(id) { "  $id" } else { "" }}${if e.permalink is .Some(u) { "  $u" } else { "" }}")
+    }
+    lines.push("")
+    std.text.join(lines, "\n")
+}

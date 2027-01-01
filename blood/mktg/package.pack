@@ -7610,7 +7610,7 @@ Start with the user's current request and approved examples. Look for the brand 
 3. Check each concrete claim against evidence. Remove invented user feedback, founder anecdotes, benchmarks and release promises. Distinguish demonstrations from shipping features and prototypes from live integrations.
 4. For videos, return to the source captures. Give a new cut its own opening, action and outcome. Check audio from the exported file. Respect any music, voice or sound-effects constraints.
 5. Build a JSON calendar from the actual entries. Use one row per channel, an array for a thread, stable IDs, a connected account, an intended destination, a state and timezone-aware timestamps. Keep headings, totals and exports derived from the same records.
-6. Run `mktg lint campaign marketing/calendar.json --json`. Check all issues, read the complete sequence and view the media. The file report cannot verify a remote queue or grant publication permission.
+6. Run `mktg lint campaign marketing/calendar.json --json`. Check all issues, read the complete sequence and view the media. The file report cannot verify a remote queue or grant publication permission. Keep the same posts in `mktg schedule list --json`. A row is scheduled only with an external id.
 7. Keep work private until the user authorizes the destination and timing. A change to scheduled copy affects what publishes. Scope updates to the approved IDs, preview them and re-read each record. Preserve attachments and schedules unless directed otherwise. Hold a company post when a connection points to an individual.
 8. Save a concise review with the actual states, times and secure links. Report failures separately from confirmed changes. When asked to maintain a shared marketing reference, preserve its earlier source and link to the verified material. Never put secrets or signed upload URLs in the handoff.
 
@@ -8236,6 +8236,8 @@ Distribution routing index. Live output from `mktg schema publish --json` and `m
 mktg publish --list-adapters --json
 mktg accounts --json        # what this computer can post to by itself
 mktg outbox --json          # what waits, what went out, needsYou[], timer
+mktg schedule list --json   # one ledger across every platform: planned, scheduled, published, failed, held
+mktg schedule recheck --json # lint and rights on everything not yet published
 mktg publish --adapter mktg-native --list-integrations --json
 mktg publish --adapter postiz --list-integrations --json
 mktg publish --adapter postiz --diagnose --json
@@ -8268,6 +8270,8 @@ Every item in `adapters[].results[]` carries a `status` from this enum. Never pa
 | `skipped` | Dry-run preview or idempotency sent-marker hit. | all |
 
 Counts: `published` counts `sent` items ONLY. Staged work counts separately: `drafts`, `queuedLocal`, `writtenFiles`, plus `failed`. Any `failed` item exits `4` with full JSON on stdout (dry runs included).
+
+The project ledger is `mktg schedule`. Never call a row scheduled without `externalId`, and never call it published without `permalink`. A planned Typefully draft, a blocked upload, or a post the person still has to send stays `planned` or `held`.
 
 ## Posting from this computer (`direct`)
 
@@ -29686,7 +29690,9 @@ Plan or revise a sequence for a real audience. Return usable posts and the state
 
 ## 1. Reconcile the calendar
 
-**Trigger:** "plan the posts for this week", "plan these posts"
+**Trigger:** "plan the posts for this week", "plan these posts", "what is scheduled"
+
+Keep one ledger for every platform: `mktg schedule list --json`. Add a planned row with `mktg schedule add --dry-run --json` first. Mark a row `scheduled` only with the external id the platform or service gave. Mark it `published` only with the permalink. A blocked upload stays `planned` or `held`. After a banned tagline or new pricing copy, run `mktg schedule recheck --json` and fix every unpublished row it lists.
 
 For a revision, read the live campaign before drafting. Match each provider ID to its exact profile, status, local time, thread parts and attachment IDs. Check the whole date range, including already published posts. Preserve the original snapshot separately. A local calendar might describe a proposal, a different account or a previous set of times.
 

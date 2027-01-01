@@ -14,6 +14,7 @@ indexes under `skills/cmo/rules/`:
 | [EXIT_CODES.md](EXIT_CODES.md) | Exit codes 0 to 6, their constructors, findings and failures, and the security helpers |
 | [campaign-review.md](campaign-review.md) | `mktg lint campaign`: check all the posts of a campaign together |
 | [rights.md](rights.md) | `mktg rights`: clearance of pictures, films and sounds, and how publishing reads it |
+| [schedule.md](schedule.md) | `mktg schedule`: one ledger of planned, scheduled, published, failed and held posts |
 | [show.md](show.md) | `mktg show`: what is checked before the person sees a page, and what is not |
 | [transcribe.md](transcribe.md) | `mktg transcribe`: usage, flags, pipeline, and dependencies |
 | [PACKAGING.md](PACKAGING.md) | Multi-architecture native binary release matrix, archive layout, and distribution channels |
