@@ -24,7 +24,7 @@ priv fn list(c: mktg.call.Call) -> mktg.output.Done needs { std.sys.Clock, std.s
     let platform = c.text("--platform")
     if platform is .Some(p) && core.places.of(p) is .None { fail core.invalid("Unknown platform '$p'", ["mktg accounts --json"]) }
     let state = c.text("--state")
-    if state is .Some(s) && core.schedule.state_of(s) is .None { fail core.invalid("--state must be planned, scheduled, published, failed or held", []) }
+    if state is .Some(s) && core.schedule.state_of(s) is .None { fail core.invalid("--state must be ${core.schedule.STATE_WORDS}", []) }
     let listed = core.schedule.list(c.shared.cwd, mktg.place.home(), day, platform, state)?
     .{ json: std.json.encode(listed.clone()), display: .Some(shown(listed, c.shared)), help: ["mktg schedule verify --json", "mktg schedule recheck --json"] }
 }
@@ -51,7 +51,7 @@ priv fn verify(c: mktg.call.Call) -> mktg.output.Done needs { ground.hash.Common
     .{ json: std.json.encode(r), exit: 0 }
 }
 
-priv fn recheck(c: mktg.call.Call) -> mktg.output.Done needs { core.Stock, ground.hash.CommonCrypto, ground.text.Icu, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+priv fn recheck(c: mktg.call.Call) -> mktg.output.Done needs { core.Stock, ground.hash.CommonCrypto, ground.text.Icu, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
     c.no_more_than(1)?
     let r = core.schedule.recheck(c.shared.cwd, c.shared.dry)?
     if c.has("--strict") && !r.ok {
@@ -94,7 +94,7 @@ priv fn shown(listed: core.schedule.Listed, s: mktg.call.Shared) -> str {
     let lines: Vec<str> = ["", "  ${s.bold("mktg schedule")} ${s.dim("(${listed.entries.len()} in ${listed.file})")}", ""]
     if listed.entries.is_empty() { lines.push("  Nothing in the ledger.") }
     for e in listed.entries {
-        let mark = match e.state { .Published => s.green("\u{2713}"), .Failed => s.red("x"), .Held => s.yellow("!"), .Scheduled => s.bold("="), _ => s.dim("\u{b7}") }
+        let mark = match e.state { .Published | .Sent => s.green("\u{2713}"), .Failed => s.red("x"), .Held => s.yellow("!"), .Scheduled => s.bold("="), _ => s.dim("\u{b7}") }
         lines.push("  $mark ${s.bold(e.platform)} ${e.account}  ${s.dim(e.planned_at)}  ${e.state.word()}${if e.reason is .Some(r) { ": $r" } else { "" }}")
         lines.push("    ${s.dim(e.id)}${if e.external_id is .Some(id) { "  $id" } else { "" }}${if e.permalink is .Some(u) { "  $u" } else { "" }}")
     }

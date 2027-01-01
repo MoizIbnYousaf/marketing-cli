@@ -91,3 +91,152 @@ test "an outbox post updates the matching ledger row and never marks scheduled w
         assert after.entries[0].state == .Published && after.entries[0].permalink == .Some("https://x.com/riceapple/status/1")
     }
 }
+
+fn a_post(root: str, id: str, platform: str, name: str, state: core.sending.State) -> core.sending.Post {
+    core.sending.Post {
+        version: 1, id: id.clone(), project: root.clone(), campaign: "launch", platform: platform.clone()
+        account: core.sending.Name { id: "$platform:1", name: name.clone() }
+        draft: core.sending.Draft { text: "RiceApple ships on Monday.", media: [], options: std.json.object().finish() }
+        send_at: "2027-01-04T15:00:00Z", created_at: "2027-01-01T00:00:00Z", state, next_try_at: .None, changed_at: "2027-01-01T00:00:00Z"
+    }
+}
+/// The rows as they stand in the file: `id state external-id`, and why.
+fn rows(root: str) -> str needs { std.sys.Fs } fails { core.Refusal } {
+    let lines: Vec<str> = ["${e.id} ${e.state.word()} ${e.external_id ?? "-"}${if e.reason is .Some(r) { ": $r" } else { "" }}" for e in load(root)?.entries]
+    std.text.join(lines, "\n")
+}
+
+test "a post in the outbox changes its own row, and never that of another account or one that is out" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("schedule-own")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/shop"
+        ready(root)?
+        // The file ends in a new line, and the post does not.
+        ground.files.write_whole("$root/marketing/captions/short.md", "RiceApple ships on Monday.\n")?
+        let at = "2027-01-04T15:00:00-05:00"
+        let _ = add(root, want("old", "x", at), false)?
+        let _ = update(root, "old", Wanted { state: .Some("published"), permalink: .Some("https://x.com/riceapple/status/1"), ..Wanted {} }, false)?
+        let _ = add(root, Wanted { account: .Some("@other"), ..want("theirs", "x", at) }, false)?
+        let _ = add(root, want("new", "x", at), false)?
+        note_post(a_post(root, "20270101-aaaaaaaaaa", "x", "@RiceApple", .Scheduled))
+        assert rows(root)? == "old published -\ntheirs planned -\nnew scheduled 20270101-aaaaaaaaaa"
+        // Another post with the same words finds no row that is free.
+        note_post(a_post(root, "20270101-bbbbbbbbbb", "x", "@riceapple", .Failed))
+        assert rows(root)? == "old published -\ntheirs planned -\nnew scheduled 20270101-aaaaaaaaaa"
+        // One that was cancelled there is free for the post that comes after it.
+        note_post(a_post(root, "20270101-aaaaaaaaaa", "x", "@riceapple", .Cancelled))
+        note_post(a_post(root, "20270101-cccccccccc", "x", "@riceapple", .Scheduled))
+        assert rows(root)?.ends_with("new scheduled 20270101-cccccccccc")
+        // Two rows that could both be it are left alone.
+        let _ = add(root, want("one", "threads", at), false)?
+        let _ = add(root, want("two", "threads", at), false)?
+        note_post(a_post(root, "20270101-dddddddddd", "threads", "@riceapple", .Scheduled))
+        assert rows(root)?.ends_with("one planned -\ntwo planned -")
+    }
+}
+
+test "a post that is out without a link is sent, and never scheduled again" {
+    provide { std.os.Libc, std.sys.Host, core.Stock.None, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("schedule-sent")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/shop"
+        ready(root)?
+        let _ = add(root, want("s", "slack", "2027-01-04T15:00:00-05:00"), false)?
+        note_post(a_post(root, "20270101-aaaaaaaaaa", "slack", "@riceapple", .Sent))
+        assert rows(root)? == "s sent 20270101-aaaaaaaaaa"
+        // It is out, so there is nothing left to recheck.
+        assert recheck(root, true)?.checked == 0 && verify(root, "")?.ok
+        assert update(root, "s", Wanted { state: .Some("published"), permalink: .Some("https://harbor.example/p/1"), ..Wanted {} }, false)?.state == .Published
+        // The outbox does not know the link that they wrote down.
+        note_post(a_post(root, "20270101-aaaaaaaaaa", "slack", "@riceapple", .Sent))
+        assert rows(root)? == "s published 20270101-aaaaaaaaaa"
+        assert (try add(root, Wanted { state: .Some("sent"), ..want("t", "slack", "2027-01-04T15:00:00Z") }, false)) is .Err(e) && e.message.contains("external id")
+    }
+}
+
+test "a change of the time does not take the hash of a changed file again" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("schedule-drift")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/shop"
+        ready(root)?
+        let _ = add(root, want("a", "tiktok", "2027-01-04T15:00:00-05:00"), false)?
+        ground.files.write_whole("$root/marketing/media/short.mp4", "other bytes")?
+        ground.files.write_whole("$root/marketing/captions/short.md", "Other words.")?
+        let _ = update(root, "a", Wanted { planned_at: .Some("2027-01-05T15:00:00-05:00"), ..Wanted {} }, false)?
+        assert [i.rule.clone() for i in verify(root, "")?.issues] == ["caption-drift", "asset-drift"]
+        let _ = update(root, "a", Wanted { caption: .Some("marketing/captions/short.md"), asset: .Some("marketing/media/short.mp4"), ..Wanted {} }, false)?
+        assert verify(root, "")?.ok
+    }
+}
+
+test "the first entry gives the ledger its zone, and an offset that the zone does not have then is refused" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("schedule-zone")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/shop"
+        ready(root)?
+        let _ = add(root, want("a", "tiktok", "2027-01-04T15:00:00-05:00"), false)?
+        let _ = add(root, Wanted { timezone: .Some("Asia/Tokyo"), ..want("b", "x", "2027-01-04T15:00:00+09:00") }, false)?
+        assert load(root)?.timezone == "America/Toronto"
+        // Toronto is on summer time in July.
+        for (at, fits) in [("2027-07-04T15:00:00-05:00", false), ("2027-07-04T15:00:00-04:00", true), ("2027-07-04T19:00:00Z", true)] {
+            let came = try add(root, want("c", "x", at), true)
+            if fits { assert came is .Ok(_) } else { assert came is .Err(e) && e.message.contains("America/Toronto, where it is 2027-07-04T16:00 then") }
+        }
+        assert (try update(root, "a", Wanted { timezone: .Some("Asia/Tokyo"), ..Wanted {} }, true)) is .Err(_)
+    }
+}
+
+test "recheck asks the register what publishing would ask it" {
+    provide { std.os.Libc, std.sys.Host, core.Stock.None, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("schedule-rights")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/shop"
+        ready(root)?
+        let _ = add(root, want("a", "tiktok", "2027-01-04T15:00:00-05:00"), false)?
+        assert recheck(root, true)?.ok
+        core.rights.allow(root, ["marketing/media/short.mp4"], ["x"])?
+        let r = recheck(root, true)?
+        assert r.issues.len() == 1 && r.issues[0].rule == "rights" && r.issues[0].message.contains("tiktok")
+        core.rights.allow(root, ["marketing/media/short.mp4"], ["tiktok"])?
+        assert recheck(root, true)?.ok
+    }
+}
+
+test "what Typefully and Postiz answer reaches the right row, and an unclear answer is held" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("schedule-services")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/shop"
+        let words = "RiceApple ships on Monday."
+        let sent = core.roads.Told { item: 0, status: .Sent, detail: "", remote_id: .Some("p-1") }
+        let cases: [(str, str, core.roads.Told, str)] = [
+            ("typefully", "{}", sent.clone(), "a scheduled p-1\nb planned -")
+            ("typefully", "{\"platforms\":\"x\"}", sent.clone(), "a scheduled p-1\nb planned -")
+            ("typefully", "{\"platforms\":\"x, linkedin\"}", sent.clone(), "a scheduled p-1\nb scheduled p-1")
+            ("typefully", "{}", core.roads.failed(0, "It says no."), "a failed -: It says no.\nb planned -")
+            ("typefully", "{}", core.roads.unsure(0, "Unconfirmed."), "a held -: Unconfirmed.\nb planned -")
+            ("typefully", "{}", core.roads.skipped(0, "Skipped"), "a planned -\nb planned -")
+            ("postiz", "{\"providers\":[\"linkedin-page\"]}", sent.clone(), "a planned -\nb scheduled p-1")
+            ("postiz", "{\"providers\":[\"cm0channel\"]}", sent.clone(), "a planned -\nb scheduled p-1")
+            ("postiz", "{\"providers\":[\"cm0channel\"]}", core.roads.failed(0, "It says no."), "a planned -\nb planned -")
+        ]
+        let book = core.book.open(root, "launch", "postiz")?
+        book.put("k", .{ posted_at: "2027-01-01T00:00:00Z", providers: ["linkedin"], remote_id: .Some("p-1") })?
+        for (road, meta, told, after) in cases {
+            ready(root)?
+            ground.files.clear("$root/$FILE")
+            let _ = add(root, want("a", "x", "2027-01-04T15:00:00Z"), false)?
+            let _ = add(root, want("b", "linkedin", "2027-01-04T15:00:00Z"), false)?
+            let c = core.publishing.Campaign {
+                root: root.clone(), home: "$root/home", name: "launch", folder: root.clone(), file: .None
+                groups: [core.publishing.Group { road: road.clone(), entries: [core.publishing.Entry { kind: .None, item: core.roads.Item { content: words.clone(), metadata: ground.js.or_null(meta) } }] }]
+            }
+            let r = core.publishing.Report { campaign: "launch", adapters: [core.roads.result(road, [told.clone()])], total_items: 1, published: 0, drafts: 0, queued_local: 0, written_files: 0, failed: 0, dry_run: false, warnings: [] }
+            note_publish(c, r)
+            assert rows(root)? == after
+        }
+    }
+}
