@@ -30,7 +30,7 @@ pub enum Next {
 /// The one list of what this program does itself. The rest is refused by its name, or goes to MKTG_REST.
 const HERE: [str; 48] = ["accounts", "ad", "aeo", "brand", "browser", "catalog", "cleanup", "cmo", "community", "compete", "context", "doctor", "email", "grow", "index", "init", "inventory", "leads", "lint", "list", "media", "notebook", "outbox", "plan", "publish", "release", "rex-plugin", "rights", "route", "run", "schedule", "schema", "scorecard", "seo", "setup", "setup-rex", "ship-check", "show", "skill", "start", "status", "studio", "teardown", "tool", "transcribe", "update", "verify", "voice"]
 
-priv fn command(name: str, c: mktg.call.Call) -> mktg.output.Done needs { server.table.Inside, Connecting, core.page_check.Scripts, core.calls.Calls, ground.p256.Signing, mktg.cmo.Computer, ground.names.Names, std.sys.Dns } fails { core.Refusal } {
+priv fn command(name: str, c: mktg.call.Call) -> mktg.output.Done needs { server.table.Inside, Connecting, core.page_check.Scripts, core.calls.Calls, ground.p256.Signing, mktg.cmo.Computer, ground.names.Names, std.sys.Dns, core.limits.Data } fails { core.Refusal } {
     match name {
         "lint" => mktg.lint.run(c)?
         "leads" => mktg.leads.run(c)?
@@ -87,7 +87,7 @@ priv fn command(name: str, c: mktg.call.Call) -> mktg.output.Done needs { server
 }
 
 /// `argv` without the program's name.
-pub fn run(argv: [str], cwd: str) -> Next needs { mktg.studio.Computer } {
+pub fn run(argv: [str], cwd: str) -> Next needs { mktg.studio.Computer, core.limits.Data } {
     if argv.len > 0 && argv[0] == "rex-plugin" {
         if argv.len > 1 && (argv[1] == "--help" || argv[1] == "-h") {
             return .Say(.{ text: mktg.rex_plugin.help_text(), exit: 0 })
@@ -113,7 +113,7 @@ priv fn helped(r: core.Refusal, t: mktg.call.Typed) -> core.Refusal needs { grou
     out
 }
 
-priv fn answered(t: mktg.call.Typed) -> Next needs { mktg.studio.Computer } fails { core.Refusal } {
+priv fn answered(t: mktg.call.Typed) -> Next needs { mktg.studio.Computer, core.limits.Data } fails { core.Refusal } {
     if t.bad_format is .Some(name) {
         fail core.invalid(if name == "" { "--format needs a value" } else { "Unknown --format value: '$name'" }
             ["Supported formats: json, toon (default: json)", "mktg list --format toon", "mktg schema --json"])
@@ -129,7 +129,7 @@ priv fn answered(t: mktg.call.Typed) -> Next needs { mktg.studio.Computer } fail
 @derive(std.Json)
 struct Version { version: str }
 
-priv fn looked_up(t: mktg.call.Typed, shell: Vec<str>) -> Next needs { mktg.studio.Computer } fails { core.Refusal } {
+priv fn looked_up(t: mktg.call.Typed, shell: Vec<str>) -> Next needs { mktg.studio.Computer, core.limits.Data } fails { core.Refusal } {
     let p = mktg.inside.files()
     let s = t.shared
     let help = t.args.contains("--help") || t.args.contains("-h")

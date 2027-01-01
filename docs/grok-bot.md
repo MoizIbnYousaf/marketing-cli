@@ -109,6 +109,7 @@ A Grok Bot approval card and a marketing-cli yes are both required when both app
 - Postiz, Typefully, Resend, OpenSEO, ads, and other outside services have their own prices. The bot says the price first and stays under a limit only the owner can raise.
 - Grok Bot allows 50 routines per bot. This template ships 3.
 - Channel letter limits are in the table above and in `mktg accounts`.
+- Before a post or a schedule, run `mktg accounts ready <place> --json`. Sourced caps, including YouTube's daily upload limit, are in `mktg accounts limits --json`.
 
 ## Skills in the template
 

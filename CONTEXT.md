@@ -195,6 +195,10 @@ mktg publish --adapter <name> --dry-run --input '<manifest>' --json
 mktg publish --adapter <name> --confirm --input '<manifest>' --json   # answers NEEDS_YES before anything leaves
 mktg publish --adapter postiz --cancel <remoteId> --confirm --json   # take back a scheduled post, with their yes
 mktg accounts --json                                                 # what is connected, and what each place takes
+mktg accounts limits [place] --json                                  # sourced upload, schedule, caption and rate limits
+mktg accounts ready <place> --kind short --when now --json           # yes | no | unknown, for any place. posts nothing
+mktg accounts health --json                                          # noted verification, limits hit, missing sign-in
+mktg accounts note <place> --input - --dry-run --json                # write down what the platform showed
 mktg accounts connect <place> --json                                 # get one place ready, when a post first needs it
 mktg outbox --json                                                   # what waits, what went out, needsYou[]
 mktg outbox open <id> --json                                         # one they send themselves: its page opens, with the words in it or copied

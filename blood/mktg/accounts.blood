@@ -29,7 +29,7 @@ layer Outside(cwd: str, stays: bool): core.connecting.World needs { mktg.local.N
     fn studio() -> Option<str> { if mktg.local.port(cwd) is .Some(p) { .Some("http://127.0.0.1:$p") } else { .None } }
 }
 
-pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { Way } fails { core.Refusal } {
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { Way, core.limits.Data, ground.cmem.CMemory, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc, ground.files.Turns } fails { core.Refusal } {
     let what = c.words.get_cloned(0) ?? "list"
     if c.has("--expect-account") && what != "add" { fail core.invalid("--expect-account only applies to accounts add.", ["mktg schema accounts --json"]) }
     if what == "ways" { return ways(c)? }
@@ -43,6 +43,10 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { Way } fails { core.Ref
         match what {
             "list" => list(c)?
             "check" => check(c, target)?
+            "limits" => limits(c, target)?
+            "ready" => ready(c, target)?
+            "health" => health(c, target)?
+            "note" => note(c, target)?
             "connect" => connect(c, target)?
             "wait" | "answer" => {
                 let id = target ?? fail core.invalid("Say which sign-in, by the id that connect gave.", ["mktg accounts connect <place> --json"])
@@ -50,7 +54,7 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { Way } fails { core.Ref
             }
             "add" => add(c, target)?
             "remove" => remove(c, target)?
-            _ => fail core.invalid("Unknown subcommand ${std.json.encode(what.clone())}", ["mktg accounts list | check | ways | connect <place> | wait <connect> | answer <connect> | add <place> | remove <account>"])
+            _ => fail core.invalid("Unknown subcommand ${std.json.encode(what.clone())}", ["mktg accounts list | check | limits | ready | health | note | ways | connect <place> | wait <connect> | answer <connect> | add <place> | remove <account>"])
         }
     }
 }
@@ -165,6 +169,54 @@ priv fn check(c: mktg.call.Call, id: Option<str>) -> mktg.output.Done needs { Wa
     if lines.is_empty() { lines.push("  No account is connected.") }
     let next = first ?? core.next.Step { id: "connect", who: "agent", say: .None, do: [], command: .Some("mktg start --json") }
     .{ json: ground.js.compact(ground.js.of(Checks { accounts, next })), display: .Some("\n${std.text.join(lines, "\n")}\n") }
+}
+
+priv fn limits(c: mktg.call.Call, place: Option<str>) -> mktg.output.Done needs { core.limits.Data, ground.cmem.CMemory } fails { core.Refusal } {
+    let shown = core.limits.shown(place)?
+    let lines: Vec<str> = ["  Limits last verified ${shown.last_verified}."]
+    for p in shown.places {
+        lines.push("  ${c.shared.bold(p.name)}")
+        for f in p.facts { lines.push("    ${f.say}${if f.verified { "" } else { " (not confirmed)" }}") }
+    }
+    .{ json: ground.js.compact(ground.js.of(shown)), display: .Some("\n${std.text.join(lines, "\n")}\n") }
+}
+
+priv fn ready(c: mktg.call.Call, place: Option<str>) -> mktg.output.Done needs { core.limits.Data, ground.cmem.CMemory, std.sys.Clock, std.sys.Fs, std.sys.Env } fails { core.Refusal } {
+    let id = place ?? fail core.invalid("Say which place.", ["mktg accounts ready youtube --kind short --json"])
+    let kind = c.text("--kind") ?? default_kind(id)
+    let when = c.text("--when") ?? "now"
+    let surface = c.text("--surface") ?? default_surface(id)
+    let answer = core.limits.ready(mktg.place.home(), .{ place: id.clone(), kind, when, surface, account: c.text("--account") })?
+    let lines: Vec<str> = ["  ${core.places.name(answer.place)}: ${answer.can}."]
+    for w in answer.why { lines.push("  $w") }
+    .{ json: ground.js.compact(ground.js.of(answer)), display: .Some("\n${std.text.join(lines, "\n")}\n") }
+}
+priv fn default_kind(place: str) -> str {
+    match place { "youtube" => "short", "tiktok" => "video", "instagram" => "reel", _ => "post" }
+}
+priv fn default_surface(place: str) -> str {
+    match place { "youtube" => "studio", "tiktok" => "studio", "instagram" => "web", "reddit" => "web", _ => "mktg" }
+}
+
+@derive(std.Json)
+struct Health { places: Vec<core.health.Seen> }
+priv fn health(c: mktg.call.Call, place: Option<str>) -> mktg.output.Done needs { std.sys.Fs, std.sys.Env } fails { core.Refusal } {
+    let all = core.health.all(mktg.place.home())?
+    let places: Vec<core.health.Seen> = [s.clone() for s in all if place is .None || place == .Some(s.place.clone())]
+    let lines: Vec<str> = if places.is_empty() { ["  Nothing has been noted yet. After a limit or a missing sign-in: mktg accounts note --input - --json"] } else {
+        ["  ${core.places.name(s.place)}: verified ${s.verified}${if s.missing_login { ", sign-in missing" } else { "" }}${if s.hits.is_empty() { "" } else { ", ${s.hits.len()} limit(s) noted" }}." for s in places]
+    }
+    .{ json: ground.js.compact(ground.js.of(Health { places })), display: .Some("\n${std.text.join(lines, "\n")}\n") }
+}
+
+priv fn note(c: mktg.call.Call, place: Option<str>) -> mktg.output.Done needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Env, ground.files.Turns } fails { core.Refusal } {
+    let given = c.input()? ?? fail core.invalid("note needs what was seen, as JSON on --input.", ["mktg accounts note --input - --dry-run --json"])
+    let n = std.json.decode<core.health.Note>(ground.js.compact(given)) catch { std.json.Bad { .. } => fail core.invalid("note input is {place?, account?, verified?, missingLogin?, hit?: {kind, said, resetHours?, hitAt?, resetAt?}}.", ["mktg accounts note --input - --json"]) }
+    if n.place == "" { n.place = if place is .Some(p) { p.clone() } else { "" } }
+    if place is .Some(p) && n.place != "" && n.place != p { fail core.invalid("The place on the command and in --input differ.", ["mktg accounts note $p --input - --json"]) }
+    if n.place == "" { fail core.invalid("Say which place.", ["mktg accounts note youtube --input - --json"]) }
+    let saved = core.health.note(mktg.place.home(), n, c.shared.dry)?
+    .{ json: ground.js.compact(ground.js.of(saved)), display: .Some("\n  Noted ${core.places.name(saved.health.place)}${if saved.dry_run { " (dry run)" } else { "" }}.\n") }
 }
 
 // --- Connecting, step by step for an agent

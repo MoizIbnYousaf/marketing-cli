@@ -5,7 +5,7 @@ namespace mktg
 /// What Marketing Studio needs of the computer. The window holds one too, see `app/`.
 pub bundle Studio = { mktg.inside.Files, server.start.Computer }
 /// What a program that is `mktg` needs of it.
-pub bundle Computer = { Studio, mktg.place.Files, ground.p256.Security, ground.programs.Family, std.sys.ProcSys, std.sys.Tty, std.sys.Unix }
+pub bundle Computer = { Studio, mktg.place.Files, ground.p256.Security, ground.programs.Family, std.sys.ProcSys, std.sys.Tty, std.sys.Unix, core.limits.Data }
 
 pub fn begin() -> mktg.shell.Next needs { Computer } {
     let cwd = here()
