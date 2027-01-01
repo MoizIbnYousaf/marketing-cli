@@ -16,6 +16,7 @@ indexes under `skills/cmo/rules/`:
 | [claims-lint.md](claims-lint.md) | `brand/claims.md`, `mktg lint copy`, and `mktg lint media` for on-screen text |
 | [rights.md](rights.md) | `mktg rights`: clearance of pictures, films and sounds, and how publishing reads it |
 | [schedule.md](schedule.md) | `mktg schedule`: one ledger of planned, scheduled, sent, published, failed and held posts |
+| [inventory.md](inventory.md) | `mktg inventory`: past posts and media, ranked for reuse |
 | [show.md](show.md) | `mktg show`: what is checked before the person sees a page, and what is not |
 | [transcribe.md](transcribe.md) | `mktg transcribe`: usage, flags, pipeline, and dependencies |
 | [PACKAGING.md](PACKAGING.md) | Multi-architecture native binary release matrix, archive layout, and distribution channels |

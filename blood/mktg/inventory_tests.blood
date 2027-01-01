@@ -1,0 +1,73 @@
+namespace mktg.inventory
+
+layer core.calls.Line.Shut: core.calls.Line {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } { fail .Refused { why: "a test asked for ${r.url}" } }
+}
+
+test "inventory json ranks clips, unknown stays null, and a dry run writes nothing" {
+    provide { std.os.Libc, std.sys.Host, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, ground.p256.Security, core.tables.Steps, mktg.place.Files, mktg.inside.Files, core.Stock.None } {
+        let tmp = std.r#test.TempDir.with_prefix("mktg-inventory")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let shop = "${tmp.path()}/shop"
+        std.sys.Fs.make_dir_all("$shop/marketing")?
+        std.sys.Fs.make_dir_all("${tmp.path()}/home")?
+        std.sys.Fs.write("$shop/marketing/posts.json", std.sys.Fs.read("core/inventory/normalized.json")?)?
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "${tmp.path()}/home")])?), mktg.place.At(.Some(tmp.path().clone()), "$shop/mktg", "", "") } {
+            provide { core.Place.At(shop.clone(), "${tmp.path()}/home"), core.calls.Line.Shut, core.calls.Kept, core.platforms.Direct(std.sys.Env.snapshot()) } {
+                let flags: Map<str, Vec<str>> = Map.new()
+                flags.insert("--file", ["marketing/posts.json"])
+                flags.insert("--channel", ["x"])
+                flags.insert("--captured-at", ["2026-12-31T12:00:00Z"])
+                let dry = mktg.call.Shared { json: true, cwd: shop.clone(), dry: true }
+                let preview = run(mktg.call.Call { shared: dry, flags: flags.clone(), words: ["import"] })?
+                assert ground.js.parse(preview.json)?.get_view("dryRun") is .Some(_)
+                provide { core.tables.Kept(core.tables.file(shop)), core.Live.Nobody } {
+                    core.tables.bring_up()?
+                    assert core.sql.rows("SELECT COUNT(*) AS n FROM inventory_posts", [])?.int(0, "n") == 0
+                }
+
+                let shared = mktg.call.Shared { json: true, cwd: shop.clone(), dry: false }
+                let imported = run(mktg.call.Call { shared: shared.clone(), flags, words: ["import"] })?
+                assert core.shape.number(ground.js.parse(imported.json)?, "imported") == .Some(4.0)
+
+                let show_flags: Map<str, Vec<str>> = Map.new()
+                show_flags.insert("--channel", ["x"])
+                show_flags.insert("--rank-by", ["bookmarks-per-impression"])
+                let done = run(mktg.call.Call { shared, flags: show_flags, words: [] })?
+                let v = ground.js.parse(done.json)?
+                let posts = core.shape.list(v, "posts")
+                assert posts.len() == 4
+                assert core.shape.said(posts[0], "remoteId") == "1001"
+                assert core.shape.child(posts[3], "rate") is .Null
+                assert core.shape.child(core.shape.child(posts[3], "metrics"), "impressions") is .Null
+                assert done.display is .Some(text) && text.contains("1001") && !text.contains("\u{2014}")
+            }
+        }
+    }
+}
+
+test "api dry run does not call X, and another platform API is not built yet" {
+    provide { std.os.Libc, std.sys.Host, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, ground.p256.Security, core.tables.Steps, mktg.place.Files, mktg.inside.Files, core.Stock.None } {
+        let tmp = std.r#test.TempDir.with_prefix("mktg-inventory-api")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let shop = "${tmp.path()}/shop"
+        std.sys.Fs.make_dir_all(shop)?
+        std.sys.Fs.make_dir_all("${tmp.path()}/home")?
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "${tmp.path()}/home")])?), mktg.place.At(.Some(tmp.path().clone()), "$shop/mktg", "", "") } {
+            provide { core.Place.At(shop.clone(), "${tmp.path()}/home"), core.calls.Line.Shut, core.calls.Kept, core.platforms.Direct(std.sys.Env.snapshot()) } {
+                let flags: Map<str, Vec<str>> = Map.new()
+                flags.insert("--from", ["api"])
+                flags.insert("--channel", ["x"])
+                let dry = mktg.call.Shared { json: true, cwd: shop.clone(), dry: true }
+                let preview = run(mktg.call.Call { shared: dry, flags, words: ["import"] })?
+                assert ground.js.parse(preview.json)?.get_view("dryRun") is .Some(_)
+
+                let other: Map<str, Vec<str>> = Map.new()
+                other.insert("--from", ["api"])
+                other.insert("--channel", ["linkedin"])
+                let refused = (try run(mktg.call.Call { shared: mktg.call.Shared { json: true, cwd: shop.clone() }, flags: other, words: ["import"] })).err()
+                assert refused is .Some(r) && r.exit == 6
+            }
+        }
+    }
+}

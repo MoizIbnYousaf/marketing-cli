@@ -60,6 +60,16 @@ mktg scorecard --channel x --since 30d --json
 
 Suggested format names: `desktop-demo`, `before-after`, `tip`, `comparison`, `thread`, `meme`, `reply`. Any other short name is kept. A post with no tag is `untagged`.
 
+## Post inventory
+
+To reuse a past clip, import the account history, link the local files, then rank. A missing count stays unknown, never zero.
+
+```bash
+mktg inventory import --file marketing/posts.json --channel x --json
+mktg inventory link --media marketing/video --json
+mktg inventory --channel x --rank-by bookmarks-per-impression --json
+```
+
 Judge a format by watch time, completion and saves before likes. Unknown stays unknown, never 0. A format needs at least three counted posts before any verdict. One or two weak posts are not enough to retire it: keep it in the rotation and test more.
 
 | The CMO does it | Only you can |
@@ -742,6 +752,7 @@ Your agent runs these. Every command takes `--json` and says what it can do with
 | `mktg ship-check` | - | Go or no-go for releasing marketing-cli itself (its own repository and Studio, not your project) |
 | `mktg cmo` | `brief`, `take`, `listen`, `who`, `leave`, `doubt`, `sure` | What matters today and where every part of the marketing stands (brief), the CMO role in the open Studio (take, who, leave), the talk with the person there (listen), doubt tracking (doubt, sure), or one prompt for the /cmo skill in an agent without a window (--runner claude \| codex \| agy \| auto) |
 | `mktg scorecard` | `tag`, `record`, `import` | Which post formats work: tag a post, record what it brought, and read median and mean by format. Unknown stays unknown. A format is judged only after three counted posts |
+| `mktg inventory` | `import`, `link`, `show` | Past posts and media with metrics, ranked for reuse. Unknown stays unknown |
 | `mktg release` | - | Prepare a release: check that the tree is clean, run the tests, raise the version, write the CHANGELOG, commit and tag |
 | `mktg index` | `build`, `query`, `status` | List and search the files this project keeps about its marketing (.mktg/index.json) |
 | `mktg ad` | `init`, `concept`, `render`, `check`, `pack` | Make ad concepts that really differ, with the brand's own pictures locked by hash, a job file for each picture, and a check of the sizes |

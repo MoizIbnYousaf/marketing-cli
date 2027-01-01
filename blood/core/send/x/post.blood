@@ -399,3 +399,29 @@ pub fn results(a: core.accounts.Account, id: str) -> core.platforms.Told<core.pl
     } catch { stopped => fail stopped.cannot() }
     .{ answer: reading, renewed: core.steps.changed(a, s.account) }
 }
+
+/// The most posts that [[history]] reads. X takes money for each, so the person says yes to this number first.
+pub const PAGE_OF_POSTS: u64 = 100
+
+/// Recent posts of this account, with the metrics X reports, and without its reposts of others. Missing counts stay
+/// missing. It reads at most `pages` times [[PAGE_OF_POSTS]].
+pub fn history(a: core.accounts.Account, pages: u64) -> core.platforms.Told<Vec<std.json.Value>> needs { core.steps.Sends } fails { core.platforms.Cannot } {
+    let user = a.fact("user")
+    if user == "" { fail core.platforms.Cannot { detail: "$NAME did not say which account this is. Connect $NAME again." } }
+    let s = Session { account: a.clone() }
+    let answer: Vec<std.json.Value> = try {
+        let out: Vec<std.json.Value> = []
+        let token = ""
+        let most = if pages == 0 { 1 } else if pages > 10 { 10 } else { pages }
+        for _ in 0..most {
+            let next = if token == "" { "" } else { "&pagination_token=${core.calls.escaped(token)}" }
+            let url = "${api()}/2/users/${core.calls.escaped(user)}/tweets?max_results=$PAGE_OF_POSTS&exclude=retweets&tweet.fields=created_at,public_metrics,attachments,note_tweet&expansions=attachments.media_keys&media.fields=media_key,type$next"
+            let page = done(s.ask(core.calls.Ask { method: "GET", url })?)?.json
+            out.push(page.clone())
+            token = core.shape.said(core.shape.child(page, "meta"), "next_token")
+            if token == "" { break }
+        }
+        out
+    } catch { stopped => fail stopped.cannot() }
+    .{ answer, renewed: core.steps.changed(a, s.account) }
+}
