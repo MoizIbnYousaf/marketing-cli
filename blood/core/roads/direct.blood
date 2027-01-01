@@ -95,6 +95,13 @@ priv fn plan(home: str, project: str, campaign: str, item: core.roads.Item) -> P
     if about.len() > files.len() { fail no("metadata.mediaAlt describes more files than metadata.mediaPaths names.") }
     let media: Vec<core.sending.Media> = []
     for i in 0..files.len() { media.push(core.attached.ready(project, files[i], about.get_cloned(i) ?? "") catch { core.attached.No { why } => fail no(why) }) }
+    for id in places {
+        let given = core.shape.child(settings, id)
+        if core.shape.yes(given, "short") { for i in 0..files.len() { if core.rights.no_short(media[i].path, files[i]) is .Some(why) { fail no(why) } } }
+        let brought = files.clone()
+        for url in core.rights.web_of(given) { brought.push(url.clone()) }
+        for f in brought { if core.rights.problem(project, f, [core.rights.place_of(id, given)], item.content) is .Some(why) { fail no(why) } }
+    }
 
     let posts: Vec<Planned> = []
     for id in places {

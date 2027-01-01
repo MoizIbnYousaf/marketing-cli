@@ -61,6 +61,13 @@ Run `mktg lint campaign marketing/calendar.json --json` on the batch. Check the 
 
 Match each visual to its post. Open original assets first. A new video needs its own opening, action, payoff and sound plan. Label excerpts and staged demonstrations accurately. Use authentic product UI and check privacy, rights and what ships with the product. Keep personal wallpapers or custom settings distinct from default assets. Preserve a good attachment when the copy alone needs changing.
 
+Before a post with a picture or a video goes out, record its clearance and check it:
+```bash
+mktg rights add <file> --input '{"audio":"sfx-only","people":"none","clearedPlatforms":["instagram"],"clearedBy":"<who>"}' --dry-run --json
+mktg rights check <file> --platform instagram --caption "<the caption>" --json
+```
+Put every credit `check` names into the caption. A hold, a missing record, or a place the file is not cleared for stops `mktg publish` and the outbox. Without `marketing/assets/rights.json` they only warn.
+
 For an effects-only export, use `mktg media encode input.mov social.mp4 --audio-file effects.wav --dry-run --json`, then encode and check with `mktg media check social.mp4 --require-audio --json`. Inspect action frames and listen to the export. Report automated playback separately from visual inspection.
 
 ## 5. Apply only authorized changes

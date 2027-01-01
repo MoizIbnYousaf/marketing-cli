@@ -30,6 +30,7 @@ pub fn about() -> core.senders.About {
     options.push(("tags", "a list of words to find it by, 500 letters together"))
     options.push(("category", "the number of a YouTube category, for example \"22\" for People & Blogs"))
     options.push(("notify_subscribers", "false: subscribers hear nothing about it. YouTube tells them otherwise"))
+    options.push(("short", "true: this is a Short, upright or square and at most three minutes long. Its clearance is then the one for youtube-shorts"))
     options.push(("without_descriptions", "true: post although YouTube has no place for the description of the file (mediaAlt)"))
     .{
         id: "youtube", name: NAME, sign_in: .App
@@ -56,7 +57,7 @@ pub fn size(text: str) -> core.platforms.Size { .{ letters: text.len(), most: .S
 
 pub fn problem(draft: core.sending.Draft) -> Option<str> needs { ground.text.Icu } {
     let (o, media) = (draft.options.clone(), draft.media.view_of())
-    if about().odd_option(o, ["made_for_kids", "made_with_ai", "paid_promotion", "notify_subscribers", "without_descriptions"]) is .Some(wrong) { return .Some(wrong) }
+    if about().odd_option(o, ["made_for_kids", "made_with_ai", "paid_promotion", "notify_subscribers", "short", "without_descriptions"]) is .Some(wrong) { return .Some(wrong) }
     if media.len() != 1 || !["video/mp4", "video/quicktime"].any({ t => t == media[0].mime }) {
         return .Some("$NAME takes one MP4 or MOV video in each post, and this has ${if media.is_empty() { "none" } else if media.len() == 1 { "another kind of file" } else { "${media.len()} files" }}.")
     }

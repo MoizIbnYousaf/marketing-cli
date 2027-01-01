@@ -178,6 +178,7 @@ test "whatever the line loses and wherever the program stops, nothing goes out t
                     let tmp = std.r#test.TempDir.with_prefix("roads")?
                     defer std.r#test.TempDir.close_quiet(move tmp)
                     std.sys.Fs.write("${tmp.path()}/cup.png", std.bytes.of_str("a picture"))?
+                    core.rights.allow(tmp.path(), ["cup.png"], ["x", "instagram"])?
                     let file = "${tmp.path()}/${core.book.file_of("winter-hours", road)}"
                     let words: Vec<str> = ["${tmp.path()} $n" for n in 0..1 + r.below(3)]
                     let items: Vec<Item> = [an_item(w, metadata) for w in words]

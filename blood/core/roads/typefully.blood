@@ -312,6 +312,16 @@ pub fn publish(r: core.roads.Run, tell: |core.roads.Told| from { tell }) -> core
     r.over(service, tell, { i, key, mut book => one(r, i, key, mut book) catch { No { why } => core.roads.failed(i, why), core.typefully_media.No { why } => core.roads.failed(i, why) } })
 }
 
+/// Every file, and what was put into Typefully before, is cleared for every place it goes to. An item that went out
+/// already is told so before this.
+priv fn cleared(root: str, item: core.roads.Item, paths: Vec<str>, parts: Vec<Vec<str>>) needs { core.roads.Goes } fails { No } {
+    let all = paths.clone()
+    for row in parts.view_of() { for p in row.view_of() { all.push(p.clone()) } }
+    for id in core.shape.texts(item.metadata, "media_ids") { all.push("typefully:$id") }
+    for row in part_lists(item.metadata, "part_media_ids").view_of() { for id in row.view_of() { all.push("typefully:$id") } }
+    for p in all { if core.rights.problem(root, p, places(item), item.content) is .Some(why) { fail No { why } } }
+}
+
 priv fn one(r: core.roads.Run, i: u64, key: str, mut book: core.book.Book) -> core.roads.Told needs { core.roads.Goes } fails { No, core.typefully_media.No } {
     let item = r.items[i].clone()
     if problem(item) is .Some(why) { fail No { why } }
@@ -337,9 +347,10 @@ priv fn one(r: core.roads.Run, i: u64, key: str, mut book: core.book.Book) -> co
     let plan = item.text("plan_at")
     let when: Option<str> = if time is .Some(_) { time.clone() } else { plan.clone() }
     // A dry run asks Typefully nothing, unless this campaign was sent before: then the account says whether this item was.
-    if !r.confirm && book.entries().is_empty() { return core.roads.skipped(i, would(item)) }
+    if !r.confirm && book.entries().is_empty() { cleared(r.root, item, paths, part_paths)?; return core.roads.skipped(i, would(item)) }
     let set = set_for(r.root, item, key)?
     if known_parts(r, item, set, sums, part_sums, book) is .Some(e) { return held_back(i, e, when) }
+    cleared(r.root, item, paths, part_paths)?
     if !r.confirm { return core.roads.skipped(i, would(item)) }
     is_theirs(item, set, key)?
 
