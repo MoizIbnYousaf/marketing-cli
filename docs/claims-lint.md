@@ -31,9 +31,13 @@ Optional companion file. Missing file means no extra rules.
 
 - **Banned:** the phrase may not appear.
 - **Retired:** old pricing, offers, or taglines that must come out.
-- **Required:** the phrase must appear. Empty `When` means every piece of copy. A filled `When` means the phrase is needed only when that trigger is in the text.
+- **Required:** the phrase must appear once in the whole piece: a file, an email, an ad concept, or all parts of a thread together. Empty `When` means every piece of copy. A filled `When` means the phrase is needed only when that trigger is in the text. Pictures and films are asked for it only with `--required`.
 
-Matching ignores case and treats a line break as a space, so OCR output still matches.
+Matching ignores case, reads curly and straight quotes as the same, and treats a line break as a space. In a file, an empty line ends the phrase. A phrase stands on its own: `$5` does not match `$50`, and `free` does not match `freedom`. Write a plural as its own row.
+
+Headings may go on, as in `## Banned phrases`. A file with text but no row that can be read is refused with exit 2, because nothing would be checked.
+
+`mktg brand truth check` reads the same `## Retired` table against the live site and the copy.
 
 ## Copy
 
@@ -41,7 +45,7 @@ Matching ignores case and treats a line break as a space, so OCR output still ma
 mktg lint copy marketing/social/launch/tiktok-posts.md --json
 ```
 
-A hit is an error. JSON issues include `phrase` and, when the table gives one, `replacement`.
+A hit is an error: exit 1 with `error.code` `LINT_FAILED`. Each of `error.suggestions` names the file, the line, the rule, the phrase and, when the table gives one, what to say instead.
 
 The same file is read by `mktg lint campaign`, `mktg email qa`, `mktg ad check`, and finished `mktg grow` work, because those checks use the same forbidden list.
 
@@ -53,7 +57,7 @@ mktg lint media marketing/video/launch.mp4 --count 12 --json
 mktg lint media marketing/video/launch.mp4 --dry-run --json
 ```
 
-`lint media` samples frames from a film (default 12, `--count` 1 to 24), reads each picture with local Tesseract when it is installed, and reports `file`, `location` (`image` or a timestamp), `phrase`, and `replacement`.
+`lint media` samples frames from a film (default 12, `--count` 1 to 24), reads each picture with local Tesseract when it is installed, and reports `file`, `location` (`image` or a timestamp), `timestamp` in seconds, `phrase`, and `replacement`. A hit gives the full report with `ok: false` and exit 4. Add `--required` when the picture itself has to carry the required wording.
 
 Tesseract is optional. Without it, `ocr` is `unavailable` and a warning says on-screen text was not read. `--strict` then exits 3. Films also need FFmpeg, the same as `mktg media`.
 

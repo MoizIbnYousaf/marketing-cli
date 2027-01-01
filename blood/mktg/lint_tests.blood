@@ -1,0 +1,15 @@
+namespace mktg.lint
+
+priv fn seen(issues: Vec<MediaIssue>) -> mktg.output.Done {
+    answer(move MediaReport { ok: true, ocr: "tesseract", files_checked: ["film.mp4"], claims_checked: 1, error_count: 0, warning_count: 0, issues: issues.clone(), warnings: [], dry_run: false })
+}
+
+test "lint media answers with its report also when it found something, and exits 4" {
+    let found = seen([MediaIssue { file: "film.mp4", location: "00:00:07.500", timestamp: .Some(7.5), phrase: "free beta", replacement: .Some("free for a month"), rule: "retired-claim", severity: .Error, message: "Retired claim", snippet: "Free beta" }])
+    let v = ground.js.parse(found.json)?
+    let issue = core.shape.list(v, "issues")[0]
+    assert found.exit == 4 && !core.shape.yes(v, "ok") && core.shape.number(v, "errorCount") == .Some(1.0)
+    assert core.shape.said(issue, "phrase") == "free beta" && core.shape.said(issue, "replacement") == "free for a month" && core.shape.number(issue, "timestamp") == .Some(7.5)
+    let clean = seen([])
+    assert clean.exit == 0 && core.shape.yes(ground.js.parse(clean.json)?, "ok")
+}

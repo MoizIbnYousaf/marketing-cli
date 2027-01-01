@@ -104,16 +104,16 @@ priv fn media(c: mktg.call.Call) -> mktg.output.Done needs { core.ocr.Tools, gro
         }
         let joined = std.text.join(whole, "\n")
         let last = if seen.len() > 0 { seen[seen.len() - 1].clone() } else { core.ocr.Seen { file: file.clone(), location: "image", timestamp: .None, text: "" } }
-        for h in forbidden.missing(joined) { report.issues.push(issue(file, last, h)) }
+        if c.has("--required") { for h in forbidden.missing(joined) { report.issues.push(issue(file, last, h)) } }
     }
+    answer(move report)
+}
+
+priv fn answer(move report: MediaReport) -> mktg.output.Done {
     for i in report.issues { if i.severity == .Error { report.error_count += 1 } else { report.warning_count += 1 } }
     report.ok = report.error_count == 0
-    if report.error_count > 0 {
-        let all: Vec<str> = []
-        for i in report.issues { all.push("${i.file} ${i.location} [${i.rule}] ${i.message}") }
-        fail core.Refusal { code: "LINT_FAILED", exit: 1, message: "Media lint failed with ${report.error_count} error(s) and ${report.warning_count} warning(s)", fixes: all }
-    }
-    .{ json: std.json.encode(report) }
+    // The report is the answer also when something is wrong: where it stands and what to say instead are fields of it.
+    .{ json: std.json.encode(report), exit: if report.ok { 0 } else { 4 } }
 }
 
 priv fn issue(file: str, shot: core.ocr.Seen, h: core.lint.Hit) -> MediaIssue {

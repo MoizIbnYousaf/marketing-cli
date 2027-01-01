@@ -58,8 +58,10 @@ priv fn Reader.about(r: Reader, n: f64, here: [Pair]) -> str {
 
 /// `problems` keep it from going out. `notes` are for whoever wrote it: what has to be true, and what sounds like AI.
 pub struct Judged { pub problems: Vec<str> = [], pub notes: Vec<str> = [] }
-fn Reader.look(r: Reader, at: str, text: str) -> Judged needs { core.Stock, ground.text.Icu } {
-    let judged = r.judge.look(at, text)
+fn Reader.look(r: Reader, at: str, text: str) -> Judged needs { core.Stock, ground.text.Icu } { r.judged(at, text, r.judge.look(at, text)) }
+/// The words of a post's picture.
+fn Reader.look_at_picture(r: Reader, at: str, text: str) -> Judged needs { core.Stock, ground.text.Icu } { r.judged(at, text, r.judge.look_at_part(at, text)) }
+priv fn Reader.judged(r: Reader, at: str, text: str, judged: core.growth.Judged) -> Judged needs { ground.text.Icu } {
     let problems: Vec<str> = [if ground.text.after(w, "$at:") is .Some(rest) { "$at: line $rest" } else { w.clone() } for w in judged.wrong]
     for n in r.wrong_numbers(text, false) { problems.push("$at: $n") }
     if r.person.test(text) { problems.push("$at: quotes a person. Only words somebody really said, from their own pages, may be quoted") }

@@ -113,3 +113,24 @@ fn long_page(lines: Vec<str>) -> u64 needs { ground.text.Icu } {
 test "a long page takes no longer for each sentence than a short one" {
     provide { ground.text.Icu } { assert long_page(["the team at table ${1_000 + i} ordered roast ${100_000 + i * 7} with cream ${9_000_000 - i} for the long morning coffee" for i in 0..2_000]) == 0 }
 }
+
+fn ruled(claims: str) -> Forbidden needs { ground.text.Icu } { forbid([], []).with_brand(core.brand_claims.parse(claims)) }
+
+test "a banned phrase is found over a line break and with either apostrophe, on the line it begins, and not inside another word or price" {
+    provide { core.Stock.None, ground.text.Icu } {
+        let forbidden = ruled("## Banned\n| Phrase | Why | Say instead |\n|---|---|---|\n| Make your Mac yours | | |\n| Pro isn't free | | |\n\n## Retired\n| Claim | Why | Say instead |\n|---|---|---|\n| $$5 | | |\n")
+        let found = said("a.md", "Hello there.\nMake your Mac\nyours today.\n\nPro isn\u{2019}t free.\nMake your Mac yours.", forbidden, Options {})
+        assert found == ["2 banned-phrase error Banned phrase Make your Mac yours", "6 banned-phrase error Banned phrase Make your Mac yours", "5 banned-phrase error Banned phrase Pro isn't free"]
+        // An empty line ends the paragraph.
+        assert said("a.md", "Make your Mac\n\nyours is next", forbidden, Options {}).is_empty()
+        assert said("a.md", "It costs $$50", forbidden, Options {}).is_empty() && said("a.md", "It costs $$5", forbidden, Options {}).len() == 1
+    }
+}
+
+test "required wording is asked of the whole text, and not of a part" {
+    provide { core.Stock.None, ground.text.Icu } {
+        let forbidden = ruled("## Required\n| Phrase | Why | Say instead | When |\n|---|---|---|---|\n| Music: | Credit | Music: | |\n")
+        assert said("post", "Out today", forbidden, Options {}).len() == 1
+        assert said("post", "Out today", forbidden, .{ part: true }).is_empty()
+    }
+}

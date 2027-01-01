@@ -137,7 +137,8 @@ pub fn add(root: str, campaign: str, given: Concept, dry: bool) -> (Concept, f64
     core.say.refuse_control(copy, "concept copy")?
     if copy.contains("\u{2014}") { fail core.Refusal { code: "EM_DASH_ERROR", exit: 2, message: "Ad concept copy contains literal em dash (U+2014)", fixes: ["Remove em dashes from all copy fields."] } }
     for (rule, why) in core.lint.forbidden(root)?.in_text(copy) {
-        fail core.Refusal { code: if rule == .ClaimsBlacklist { "CLAIMS_BLACKLIST" } else { "RULED_OUT_WORD" }, exit: 2, message: "Ad concept '${c.id}': $why", fixes: ["Say it another way"] }
+        let code = match rule { .ClaimsBlacklist => "CLAIMS_BLACKLIST", .BannedPhrase => "BANNED_PHRASE", .RetiredClaim => "RETIRED_CLAIM", .MissingRequired => "MISSING_REQUIRED", _ => "RULED_OUT_WORD" }
+        fail core.Refusal { code: code.clone(), exit: 2, message: "Ad concept '${c.id}': $why", fixes: [if rule == .MissingRequired { "Add the wording, for example in the caption" } else { "Say it another way" }] }
     }
     let most = 0.0
     let own = words(c.sentence())

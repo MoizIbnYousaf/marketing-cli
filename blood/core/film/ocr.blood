@@ -55,11 +55,14 @@ priv fn frames(path: str, file: str, count: u64) -> Vec<Seen> needs { Tools } fa
     for i in 1..n + 1 {
         let shot = std.path.join(folder, "frame-${pad(i)}.png")
         if !core.disk.is_file(shot) { continue }
-        let at = if n == 1 { 0.0 } else { (i - 1).to_f64() * seconds / n.to_f64() }
+        let at = moment(i, n, seconds)
         out.push(Seen { file: file.clone(), location: clock(at), timestamp: .Some(at), text: words(shot)? })
     }
     out
 }
+
+/// Where frame `i` of `n` stands in the film, the first being 1. `fps` takes the frame in the middle of each part.
+priv fn moment(i: u64, n: u64, seconds: f64) -> f64 { (i.to_f64() - 0.5) * seconds / n.to_f64() }
 
 priv fn words(path: str) -> str needs { Tools } fails { core.Refusal } {
     let ran = ground.programs.run("tesseract", [path.clone(), "stdout", "-l", "eng", "--psm", "6"], READ_MS, .None)

@@ -95,8 +95,9 @@ pub fn review(root: str, calendar: std.json.Value) -> Report needs { core.Stock,
         r.messages += parts.len()
         for p in 0..parts.len() {
             if most > 0 && size(parts[p], channel) > most { r.say(row, "length", "Part ${p + 1} exceeds the estimated standard limit of $most. Review in the composer.", .Warn) }
-            for f in lint.check("post", parts[p], forbidden, .{}) { r.say(row, f.rule.name(), "Part ${p + 1}, line ${f.line}. ${f.message}", f.severity) }
+            for f in lint.check("post", parts[p], forbidden, .{ part: true }) { r.say(row, f.rule.name(), "Part ${p + 1}, line ${f.line}. ${f.message}", f.severity) }
         }
+        for h in forbidden.missing(std.text.join(parts, "\n")) { r.wrong(row, h.rule.name(), h.message) }
         let p = prior(row, channel, parts)
         r.compare(p, priors)
         priors.push(p)

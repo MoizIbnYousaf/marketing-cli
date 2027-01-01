@@ -43,7 +43,8 @@ pub struct Issue {
 @derive(std.Eq, std.Show)
 pub struct Hit { pub rule: Rule, pub message: str, pub phrase: str, pub replacement: str }
 
-pub struct Options { pub strict: bool = false, pub status: Option<str> = .None }
+/// `part`: the text is one part of a post, or the words of its picture. Required wording may stand in another part.
+pub struct Options { pub strict: bool = false, pub status: Option<str> = .None, pub part: bool = false }
 
 /// The filled rows of the table under `## Claims Blacklist` in `brand/landscape.md`: the claim, why it is wrong,
 /// what to say. Empty cells are left out.
@@ -68,15 +69,18 @@ pub fn blacklist(landscape: str) -> Vec<Vec<str>> {
 /// and the brand's own banned, retired and required wording in `brand/claims.md`.
 pub struct Forbidden {
     priv claims: Vec<(str, str)>, priv words: Vec<(str, ground.rx.Pattern)>
-    priv banned: Vec<core.brand_claims.Row>, priv retired: Vec<core.brand_claims.Row>, priv required: Vec<core.brand_claims.Row>
+    priv ruled_out: Vec<(Rule, core.brand_claims.Row, ground.rx.Pattern)>, priv required: Vec<core.brand_claims.Row>
 }
 
 pub fn forbid(claims: [str], words: [str]) -> Forbidden needs { ground.text.Icu } {
-    Forbidden { claims: [(c.clone(), ground.text.lower(c)) for c in claims], words: [(w.clone(), core.edges.finder(w)) for w in words], banned: [], retired: [], required: [] }
+    Forbidden { claims: [(c.clone(), ground.text.lower(c)) for c in claims], words: [(w.clone(), core.edges.finder(w)) for w in words], ruled_out: [], required: [] }
 }
 
-pub fn Forbidden.with_brand(f: Forbidden, book: core.brand_claims.Book) -> Forbidden {
-    Forbidden { claims: f.claims.clone(), words: f.words.clone(), banned: book.banned.clone(), retired: book.retired.clone(), required: book.required.clone() }
+pub fn Forbidden.with_brand(f: Forbidden, book: core.brand_claims.Book) -> Forbidden needs { ground.text.Icu } {
+    let ruled_out: Vec<(Rule, core.brand_claims.Row, ground.rx.Pattern)> = []
+    for r in book.banned { ruled_out.push((.BannedPhrase, r.clone(), core.brand_claims.finder(r.phrase))) }
+    for r in book.retired { ruled_out.push((.RetiredClaim, r.clone(), core.brand_claims.finder(r.phrase))) }
+    Forbidden { claims: f.claims.clone(), words: f.words.clone(), ruled_out, required: book.required.clone() }
 }
 
 /// What the project at `root` rules out. Read before every check of copy.
@@ -88,13 +92,26 @@ pub fn forbidden(root: str) -> Forbidden needs { ground.text.Icu, std.sys.Fs } f
 }
 /// What a text says of it, and why it may not. Required wording is checked on the whole text, not line by line.
 pub fn Forbidden.hits(f: Forbidden, text: str) -> Vec<Hit> needs { ground.text.Icu } {
+    let out = f.on_a_line(text)
+    let folded = if f.ruled_out.is_empty() { "" } else { core.brand_claims.fold(text) }
+    for (rule, row, there) in f.ruled_out { if there.test(folded) { out.push(hit(rule, row, lead(rule))) } }
+    out
+}
+/// The brand's phrases on a page, each with the line it begins on, also where a line break stands inside of it.
+priv fn Forbidden.across(f: Forbidden, lines: [str]) -> Vec<(u64, Hit)> needs { ground.text.Icu } {
+    let out: Vec<(u64, Hit)> = []
+    if f.ruled_out.is_empty() { return out }
+    let page = core.brand_claims.joined(lines)
+    for (rule, row, there) in f.ruled_out { for line in page.lines(there) { out.push((line, hit(rule, row, lead(rule)))) } }
+    out
+}
+priv fn lead(rule: Rule) -> str { if rule == .RetiredClaim { "Retired claim" } else { "Banned phrase" } }
+priv fn Forbidden.on_a_line(f: Forbidden, text: str) -> Vec<Hit> needs { ground.text.Icu } {
     let out: Vec<Hit> = []
     let small = if f.claims.is_empty() { "" } else { ground.text.lower(text) }
     for (claim, lower) in f.claims {
         if small.contains(lower) { out.push(Hit { rule: .ClaimsBlacklist, message: "Matches Claims Blacklist entry: \"$claim\"", phrase: claim.clone(), replacement: "" }) }
     }
-    for row in f.banned { if core.brand_claims.holds(text, row.phrase) { out.push(hit(.BannedPhrase, row, "Banned phrase")) } }
-    for row in f.retired { if core.brand_claims.holds(text, row.phrase) { out.push(hit(.RetiredClaim, row, "Retired claim")) } }
     for (word, there) in f.words { if there.test(text) { out.push(Hit { rule: .RuledOutWord, message: "says \"$word\", which the owner ruled out. Reword it, or ask them", phrase: word.clone(), replacement: "" }) } }
     out
 }
@@ -115,7 +132,7 @@ pub fn Forbidden.against(f: Forbidden, text: str) -> Vec<Hit> needs { ground.tex
 pub fn Forbidden.in_text(f: Forbidden, text: str) -> Vec<(Rule, str)> needs { ground.text.Icu } {
     [(h.rule, h.message.clone()) for h in f.against(text)]
 }
-pub fn Forbidden.count(f: Forbidden) -> u64 { f.claims.len() + f.words.len() + f.banned.len() + f.retired.len() + f.required.len() }
+pub fn Forbidden.count(f: Forbidden) -> u64 { f.claims.len() + f.words.len() + f.ruled_out.len() + f.required.len() }
 
 priv fn hit(rule: Rule, row: core.brand_claims.Row, lead: str) -> Hit {
     let why = if row.why == "" { "" } else { ": ${row.why}" }
@@ -183,9 +200,10 @@ pub fn Rules.check(r: Rules, file: str, text: str, forbidden: Forbidden, options
         r.proof(mut page, line)
         r.repeats(mut page)
     }
+    for (line, h) in forbidden.across(lines) { page.line = line; page.hit(h, ground.text.trim(lines[line - 1])) }
     page.line = 1
     page.shown = ""
-    for h in forbidden.missing(text) { page.hit(h, h.phrase) }
+    if !options.part { for h in forbidden.missing(text) { page.hit(h, h.phrase) } }
     page.said
 }
 
@@ -199,7 +217,7 @@ priv fn Rules.words(r: Rules, mut page: Page, line: str, sharp: Severity, forbid
         if !markers.contains(marker) { markers.push(marker) }
     }
     if markers.len() > 0 { page.say(.UnresolvedMarkers, sharp, "Unresolved marker(s): ${std.text.join(markers, ", ")}", shown) }
-    for h in forbidden.hits(line) { page.hit(h, shown) }
+    for h in forbidden.on_a_line(line) { page.hit(h, shown) }
 }
 
 /// Claims without their source, and words that say nothing.

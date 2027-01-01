@@ -4,12 +4,18 @@ test "pictures and films are told apart by their ending" {
     assert kind("cover.PNG") == "image" && kind("clip.mp4") == "video" && kind("notes.md") == ""
 }
 
+test "a frame has the time in the middle of its part of the film" {
+    assert [moment(i, 12, 60.0) for i in 1..4] == [2.5, 7.5, 12.5] && moment(1, 1, 60.0) == 30.0
+}
+
 test "tesseract reads burned-in words when it is on this computer" {
     provide { ground.hash.CommonCrypto, ground.text.Icu, std.os.Libc, std.sys.Host, std.sys.ProcSys } {
         if !available() || std.sys.which("ffmpeg", .BinaryOnly) is .None { return }
         let tmp = std.r#test.TempDir.with_prefix("ocr")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let font = font() ?? return
+        // Some builds of FFmpeg cannot draw words.
+        if !ground.programs.run("ffmpeg", ["-hide_banner", "-filters"], 15_000, .None).out.contains(" drawtext ") { return }
         let cover = "${tmp.path()}/cover.png"
         let drawn = ground.programs.run("ffmpeg", ["-y", "-f", "lavfi", "-i", "color=c=white:s=900x220:d=1", "-vf", "drawtext=fontfile=$font:text='Make your Mac yours':fontsize=42:fontcolor=black:x=40:y=80", "-frames:v", "1", cover.clone()], 15_000, .None)
         assert drawn.code == .Some(0)

@@ -72,6 +72,9 @@ struct Checking { reader: Reader, faults: Vec<str>, about: Vec<str>, days: Map<s
 priv fn Checking.wrong(mut c: Checking, why: str) { if !c.faults.contains(why) { c.faults.push(why.clone()) } }
 priv fn Checking.judge(mut c: Checking, at: str, text: str) needs { core.Stock, ground.text.Icu } {
     let judged = c.reader.look(at, text)
+    c.keep(judged)
+}
+priv fn Checking.keep(mut c: Checking, judged: Judged) {
     for p in judged.problems { c.wrong(p) }
     for n in judged.notes { if !c.about.contains(n) { c.about.push(n.clone()) } }
 }
@@ -133,7 +136,7 @@ priv fn Checking.post(mut c: Checking, given: std.json.Value, i: u64) -> Planned
         let read = try core.picture.order(asked, "$name.picture", usual)
         match read {
             .Err(f) => for one in f.all { c.wrong(one) }
-            .Ok(o) => if o.shapes.len() != 1 { c.wrong("$name.picture: a post shows one shape") } else { c.judge("$name.picture", o.words()); picture = .Some(o.clone()) }
+            .Ok(o) => if o.shapes.len() != 1 { c.wrong("$name.picture: a post shows one shape") } else { c.keep(c.reader.look_at_picture("$name.picture", o.words())); picture = .Some(o.clone()) }
         }
     }
     let media: Vec<Shown> = []
@@ -277,7 +280,7 @@ priv fn draw_again(raw: std.json.Value, dry: bool) -> Done needs { Painting } fa
         let order = core.picture.order(core.shape.child(raw, "picture"), "picture", usual) catch { f => fail core.invalid("The picture is not ready", f.all) }
         if order.shapes.len() != 1 { fail stop("A post shows one shape") }
         let words = texts(root)
-        let judged = context(root, state.clone(), words, std.text.join([core.shape.said(v, "text") for v in versions], "\n")).reader_for([]).look("picture", order.words())
+        let judged = context(root, state.clone(), words, std.text.join([core.shape.said(v, "text") for v in versions], "\n")).reader_for([]).look_at_picture("picture", order.words())
         if !judged.problems.is_empty() { fail core.invalid("The picture is not ready", judged.problems) }
         let (first, n): (str, u64) = (order.name.clone(), 2)
         while core.disk.exists("$root/${core.picture.FOLDER}/${order.name}-${order.shapes[0]}.png") { order.name = "$first-$n"; n += 1 }

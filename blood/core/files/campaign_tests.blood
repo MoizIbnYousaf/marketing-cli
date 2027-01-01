@@ -30,3 +30,14 @@ test "a picture is a file of this project, reached without a link" {
         assert rules(r) == "1 media-path, 1 media-path, 1 missing-media, 1 missing-media" && r.assets == 1 && r.messages == 2
     }
 }
+
+test "required wording may stand in any part of a thread, and has to stand in one" {
+    provide { std.sys.Host, core.Stock.None, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("calendar-required")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        ground.files.write_whole("$root/brand/claims.md", "## Required\n| Phrase | Why | Say instead | When |\n|---|---|---|---|\n| Music: | Credit | Music: | |\n")?
+        assert rules(of(root, "[${post("\"scheduledAt\":\"2027-01-02T01:01:00Z\",\"copy\":[\"$COPY\",\"Music: Rain\"]")}]")?) == ""
+        assert rules(of(root, "[${post("\"scheduledAt\":\"2027-01-02T01:01:00Z\",\"copy\":[\"$COPY\",\"Two teas\"]")}]")?) == "1 missing-required"
+    }
+}
