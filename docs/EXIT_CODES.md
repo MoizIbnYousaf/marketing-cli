@@ -26,6 +26,7 @@ Some commands report a *finding* that an agent must act on, but which is not a p
 | `mktg compete` (bare) | tracked watch list | `urls[]`, `total`, `help[]` (offline; `mktg compete scan --json` performs the network scan) |
 | `mktg lint media` | banned or retired wording on a picture or a film | Full report as data: `ok:false`, `issues[]` with `phrase`, `replacement` and `timestamp`. Exit 4. `mktg lint copy` answers with the error `LINT_FAILED` and exit 1 instead |
 | `mktg brand truth check` | site or copy disagrees with `brand/product-truth.md`, says a phrase retired in `brand/claims.md`, or the outbox cannot be read | `ok:false`, `mismatches[]` (exit 0). `--strict` exits 4 with the same report |
+| `mktg community check` | a draft breaks a seeded community rule | Full report as data: `ok:false`, `issues[]` with `source` and `verified`. Exit 4. Warnings alone stay exit 0 |
 
 ## A yes from the person
 

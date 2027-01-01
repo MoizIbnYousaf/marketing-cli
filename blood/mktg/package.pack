@@ -1395,6 +1395,8 @@
         "Show HN",
         "show hn post",
         "hacker news post",
+        "subreddit rules",
+        "reddit launch rules",
         "launch",
         "product launch",
         "go to market",
@@ -8127,7 +8129,7 @@ When a request is strategic or ambiguous, run the **B2B Archetype Check** first 
 | 3 | `positioning-angles` | `brand/positioning.md` | Yes |
 | 4 | `creative` -> `brand-kit-playground` (+ optional `higgsfield-generate`) | `brand/creative-kit.md` + HTML preview | Visual |
 | 5 | `seo-content` (keyword plan + x2-3 articles) -> `social-campaign` (atomize) | `keyword-plan.md`, `marketing/content/*`, `marketing/social/*` | Per article |
-| 6 | `startup-launcher` (launch plan + directory submissions) | `marketing/launch/plan.md`, launch tracker | Yes |
+| 6 | `startup-launcher` (launch plan + directory submissions). For Reddit or Show HN, `mktg community list` then `mktg community check` | `marketing/launch/plan.md`, launch tracker | Yes |
 | 7 | `ads` (optional paid) + `social-campaign` (X and the other networks) | Campaign plan + drafts | Yes |
 | 8 | `mktg brand append-learning` | `brand/learnings.md` | - |
 **Stop:** Launch drafts staged, tracking wired (`conversion-tracking`), learnings logged.
@@ -29681,7 +29683,7 @@ Plan or revise a sequence for a real audience. Return usable posts and the state
 4. **Match format and write native drafts:** Follow [references/platform-specs.md](references/platform-specs.md).
    - **LinkedIn:** Put the point in the first 2 lines before "more", use short paragraphs, and match personal vs company page voice (a company page has no "I").
    - **X / Twitter:** One clear thought per post; use a thread only when each part depends on the prior part and post 1 stands alone (no "a thread", no `1/9`, no hashtags; link in the last part or reply).
-   - **Reddit:** Disclose affiliation, answer completely in-post, share links only if asked, and never use engagement bait ("Agree?", "Tag a friend", "Save this").
+   - **Reddit:** Disclose affiliation, answer completely in-post, share links only if asked, and never use engagement bait ("Agree?", "Tag a friend", "Save this"). Before a launch post, run `mktg community check <file> --to r/<community> --at <utc time> --json`.
    - **Hooks:** Write the first line last from a concrete true detail; vary openings across the batch and avoid generic openers ("Most people get this wrong", "Unpopular opinion").
 5. **Save and lint:** Save platform files under `marketing/social/<source-slug>/<platform>-posts.md` with YAML frontmatter (`platform`, `type`, `source`, `from`, `picture`, `letters`, `status: draft`). Run `mktg lint copy <file> --json` (keep source location citations during review, strip HTML comment notes before publishing). When `brand/claims.md` is there, that lint also refuses banned phrases, retired claims, and missing required wording. For a cover or a film, run `mktg lint media <file> --json` so on-screen text is checked too. Present strongest-first with pacing (1 to 2 posts/week per source) and wait for approval before scheduling.
 
@@ -32009,6 +32011,8 @@ Can nobody use it yet? Then BetaList and a page with an email field. The other p
 
 Show the owner the choice in a small table: place, who is there, what it costs, how long it takes them. Add the two or three you left out that they will ask about, with the reason. Go on with their yes. More places later, when one of these brought people who stayed.
 
+For a Reddit or Hacker News launch, run `mktg community list --for <category> --json` and then `mktg community check <draft> --to <community> --at <utc time> --json`. The seeded rules, each with its source URL and the day it was read, are in [references/community-rules.md](references/community-rules.md). A live page still wins when it disagrees.
+
 Links alone are no reason. A row of the same text on small directories does little for search, and each entry has to be kept right. Links worth having are the work of off-page-seo.
 
 ## Step 3: Look at the Live Form
@@ -32023,7 +32027,7 @@ The guides in `references/platforms/` cover twelve places and are from March 202
 - Every number and quote comes from the table in the brief. Nothing there? Say what the product does.
 - A comment in the owner's name is a draft. They change it until it sounds like them.
 
-`mktg lint copy <file> --json` finds counts and claims without a source, when `mktg` is there.
+`mktg lint copy <file> --json` finds counts and claims without a source, when `mktg` is there. For Reddit and Show HN, `mktg community check` finds a wrong posting window, a missing developer disclosure, a link-only post, and an account that is too new.
 
 ## Step 5: Execution Flow
 
@@ -32707,6 +32711,7 @@ Happy to answer questions about how it works or what we got wrong.
 - Don't coordinate friends to post supportive comments (community smells astroturfing).
 - Account that only posts own content gets flagged as promotional.
 - Reposting: OK if first post got little attention and it's been a year+. NOT OK if it had significant attention.
+- Write the post and the first comment yourself. HN guidelines ban generated text in posts and comments: https://news.ycombinator.com/newsguidelines.html (read 2026-12-31). Check a draft with `mktg community check <file> --to hn --json`.
 
 ## The Second-Chance Pool
 If your post doesn't gain traction but is genuinely good:
@@ -32736,6 +32741,39 @@ If your post doesn't gain traction but is genuinely good:
 - [ ] 4+ hours blocked for comment engagement
 - [ ] Checked /newest before posting (less competition = more discovery time)
 - [ ] Targeting Sunday ~12:00 UTC or weekday 11:00-14:00 UTC
+
+=== skills/startup-launcher/references/community-rules.md
+# Community rules for a launch
+
+Read on 2026-12-31. These are the seeded rules behind `mktg community list` and `mktg community check`. A live page wins when it disagrees. Nothing here posts.
+
+## How to use it
+
+```bash
+mktg community list --for window-manager --json
+mktg community check marketing/launch/reddit.md --to r/MacOS --at 2027-01-02T12:00:00Z --json
+```
+
+Pass `--karma`, `--account-days`, `--project-days`, `--windows` and `--apps` when those numbers are known. Leave a number out when nobody counted it. The check then warns instead of inventing a pass. It also warns about each rule it cannot see from a draft, such as one post per week, a near-default setup, or whether the thing can be tried: look at those yourself. For The App Pile, pass `--trust app-pile`.
+
+## Seeded communities
+
+| Place | Rule | Source | Verified |
+|---|---|---|---|
+| r/MacOS | Self-promotion only Saturday 00:00 to 23:59 UTC, one promo per user per week, disclose that you are the developer, no link-only posts | https://www.reddit.com/r/MacOS/comments/1rsxzup/new_policy_introducing_developer_saturday/ | 2026-12-31 |
+| r/MacOS | Posts must be related to macOS | https://www.reddit.com/r/MacOS/wiki/rules | 2026-12-31 |
+| r/unixporn | Near-default or premade setups are removed. Screenshots need at least two windows from two different applications. Title needs the WM or DE in square brackets | https://www.reddit.com/r/unixporn/wiki/faq | 2026-12-31 |
+| r/unixporn | Stricter enforcement of defaults and premade configs | https://www.reddit.com/r/unixporn/comments/1g701zr/update_on_rules_and_quality_control/ | 2026-12-31 |
+| r/mac | Promotion of anything you made is banned, free or paid. Pictures of Macs only on Friday UTC. No generative AI content | https://www.reddit.com/r/mac/wiki/rules | 2026-12-31 |
+| r/macsetups | Links to your app are a no, unless a moderator agreed beforehand | https://www.reddit.com/r/macsetups/wiki/index/ | 2026-12-31 |
+| r/commandline | AI-written post text and titles are banned. Projects under 30 days old are removed. Disclose affiliation with paid things | https://www.reddit.com/r/commandline/wiki/rules | 2026-12-31 |
+| r/MacApps | Main feed needs 200+ karma, a 60+ day account, PCP + Trust labels, and a pricing flair. Window managers go to The App Pile unless the app is on the Mac App Store or the account has developer flair | https://www.reddit.com/r/macapps/comments/1xo5ky1/rmacapps_moderation_update_phase_4_clearer_rules/ | 2026-12-31 |
+| r/MacApps | Wiki rules repeat the main-feed baseline | https://www.reddit.com/r/macapps/wiki/rules | 2026-12-31 |
+| Hacker News | Show HN title begins with "Show HN". The thing must be tryable. No generated text. No uppercase or exclamation in titles. Do not ask for votes | https://news.ycombinator.com/showhn.html and https://news.ycombinator.com/newsguidelines.html | 2026-12-31 |
+
+## What the check cannot do
+
+It does not open Reddit or Hacker News. It does not know karma or account age unless you pass them. It cannot prove who wrote a sentence. When a community bans AI-written text, the check warns, and fails only if `--ai-written` is set.
 
 === skills/startup-launcher/references/platforms/indiehackers.md
 # Indie Hackers

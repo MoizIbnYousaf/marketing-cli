@@ -1,0 +1,559 @@
+/// Community rules for a Reddit or Hacker News launch, and a check of one draft against them.
+/// Nothing here asks a platform. A number nobody gave stays unknown.
+namespace core.community
+
+pub const VERIFIED: str = "2026-12-31"
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "kebab-case")
+pub enum Severity { Error, Warn }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Cite { pub url: str, pub verified: str, pub says: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Window { pub weekday: str, pub from_utc: str, pub to_utc: str }
+
+@derive(std.Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct AccountNeed {
+    @std.Json(omit_empty) pub min_karma: Option<u64> = .None
+    @std.Json(omit_empty) pub min_days: Option<u64> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Rule {
+    pub id: str
+    pub says: str
+    pub source: str
+    pub verified: str
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Community {
+    pub id: str
+    pub name: str
+    pub platform: str
+    pub about: str
+    pub categories: Vec<str>
+    pub self_promo: str
+    @std.Json(omit_empty) pub window: Option<Window> = .None
+    pub account: AccountNeed = .{}
+    pub title: str
+    pub flair: str
+    pub banned: Vec<str>
+    pub ai_text: str
+    pub disclosure: bool
+    pub link_only_banned: bool
+    @std.Json(omit_empty) pub min_project_days: Option<u64> = .None
+    @std.Json(omit_empty) pub min_windows: Option<u64> = .None
+    @std.Json(omit_empty) pub min_apps: Option<u64> = .None
+    pub rules: Vec<Rule>
+    pub sources: Vec<Cite>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Candidate {
+    pub id: str
+    pub name: str
+    pub platform: str
+    pub rank: u64
+    pub fit: str
+    pub why: str
+    pub self_promo: str
+    pub source: str
+    pub verified: str
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Listed {
+    pub category: Option<str>
+    pub communities: Vec<Candidate>
+    pub help: Vec<str>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Draft {
+    pub title: str = ""
+    pub body: str = ""
+    @std.Json(omit_empty) pub url: Option<str> = .None
+    @std.Json(omit_empty) pub flair: Option<str> = .None
+    pub at: str = ""
+    @std.Json(omit_empty) pub karma: Option<u64> = .None
+    @std.Json(omit_empty) pub account_days: Option<u64> = .None
+    @std.Json(omit_empty) pub project_days: Option<u64> = .None
+    @std.Json(omit_empty) pub windows: Option<u64> = .None
+    @std.Json(omit_empty) pub apps: Option<u64> = .None
+    @std.Json(omit_empty) pub discloses: Option<bool> = .None
+    @std.Json(omit_empty) pub ai_written: Option<bool> = .None
+    @std.Json(omit_empty) pub category: Option<str> = .None
+    @std.Json(omit_empty) pub trust: Option<str> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Issue {
+    pub rule: str
+    pub severity: Severity
+    pub message: str
+    pub source: str
+    pub verified: str
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Report {
+    pub ok: bool
+    pub community: str
+    pub name: str
+    pub at: str
+    pub weekday: str
+    pub self_promo: str
+    pub error_count: u64
+    pub warning_count: u64
+    pub issues: Vec<Issue>
+    pub rules: Vec<Rule>
+    pub help: Vec<str>
+}
+
+priv fn cite(url: str, says: str) -> Cite { .{ url: url.clone(), verified: VERIFIED.clone(), says: says.clone() } }
+priv fn rule(id: str, says: str, url: str) -> Rule { .{ id: id.clone(), says: says.clone(), source: url.clone(), verified: VERIFIED.clone() } }
+
+const MACOS_POST: str = "https://www.reddit.com/r/MacOS/comments/1rsxzup/new_policy_introducing_developer_saturday/"
+const MACOS_WIKI: str = "https://www.reddit.com/r/MacOS/wiki/rules"
+const UNIX_RULES: str = "https://www.reddit.com/r/unixporn/wiki/faq"
+const UNIX_POST: str = "https://www.reddit.com/r/unixporn/comments/1g701zr/update_on_rules_and_quality_control/"
+const MAC_WIKI: str = "https://www.reddit.com/r/mac/wiki/rules"
+const SETUPS_WIKI: str = "https://www.reddit.com/r/macsetups/wiki/index/"
+const CLI_WIKI: str = "https://www.reddit.com/r/commandline/wiki/rules"
+const MACAPPS_POST: str = "https://www.reddit.com/r/macapps/comments/1xo5ky1/rmacapps_moderation_update_phase_4_clearer_rules/"
+const MACAPPS_WIKI: str = "https://www.reddit.com/r/macapps/wiki/rules"
+const HN_GUIDE: str = "https://news.ycombinator.com/newsguidelines.html"
+const HN_SHOW: str = "https://news.ycombinator.com/showhn.html"
+
+/// The seeded communities. Each rule cites the page it was read from, and the day that page was read.
+pub fn all() -> Vec<Community> { [macos(), unixporn(), mac(), setups(), commandline(), macapps(), hn()] }
+
+pub fn find(name: str) -> Option<Community> {
+    let id = canon(name)
+    for c in all() { if c.id == id { return .Some(c.clone()) } }
+    .None
+}
+
+pub fn names() -> Vec<str> { [c.id.clone() for c in all()] }
+
+/// `r/MacOS`, `MacOS`, `hn` and `Show HN` all name one community.
+pub fn canon(name: str) -> str {
+    let small = std.text.ascii_lower_str(ground.text.trim(name))
+    let bare = if small.starts_with("r/") { small[2..small.len()].clone() } else { small.clone() }
+    match bare {
+        "macos" | "r/macos" => "macos"
+        "unixporn" => "unixporn"
+        "mac" => "mac"
+        "macsetups" => "macsetups"
+        "commandline" => "commandline"
+        "macapps" => "macapps"
+        "hn" | "hackernews" | "hacker-news" | "showhn" | "show-hn" | "show hn" => "hackernews"
+        _ => bare
+    }
+}
+
+priv fn macos() -> Community {
+    .{
+        id: "macos", name: "r/MacOS", platform: "reddit"
+        about: "macOS news, help and discussion. Self-promotion only on Saturday UTC."
+        categories: ["macos-app", "window-manager", "developer-tool"]
+        self_promo: "saturday"
+        window: .Some(.{ weekday: "Saturday", from_utc: "00:00", to_utc: "23:59" })
+        title: "Say what the app does for a macOS user."
+        flair: "Use the community flair that matches the post."
+        banned: ["self-promo outside Saturday UTC", "link-only posts", "undisclosed developer posts"]
+        ai_text: "not-stated", disclosure: true, link_only_banned: true
+        rules: [
+            rule("saturday-window", "App promotions and self-promotion are permitted only on Saturdays, from 12:00 AM to 11:59 PM UTC.", MACOS_POST)
+            rule("one-per-week", "Each user may make just one promotional post per week.", MACOS_POST)
+            rule("disclose-developer", "You must explicitly state that you are the developer or affiliated with the project.", MACOS_POST)
+            rule("no-link-only", "Don't just drop a link. Explain what your app does and how it helps macOS users.", MACOS_POST)
+            rule("related", "If your post is not directly related to macOS, it will be removed.", MACOS_WIKI)
+        ]
+        sources: [
+            cite(MACOS_POST, "Developer Saturday: Saturday 00:00 to 23:59 UTC, one promo per user per week, disclose that you are the developer, no link-only posts.")
+            cite(MACOS_WIKI, "Posts must be related to macOS. The wiki lists civility, NSFW, beta and bot rules.")
+        ]
+    }
+}
+
+priv fn unixporn() -> Community {
+    .{
+        id: "unixporn", name: "r/unixporn", platform: "reddit"
+        about: "Desktop customization on *nix. Near-default setups are removed. Screenshots need two windows from two apps."
+        categories: ["unix-desktop", "window-manager"]
+        self_promo: "screenshots-only"
+        title: "Screenshots and workflow posts need the WM or DE in square brackets, such as [Hyprland]."
+        flair: "The bot flairs a post from the title tag."
+        banned: ["near-default or premade setups", "one-window screenshots", "tech support"]
+        ai_text: "not-stated", disclosure: false, link_only_banned: false
+        min_windows: .Some(2), min_apps: .Some(2)
+        rules: [
+            rule("no-defaults", "Near-default or premade setups with minimal changes are not allowed.", UNIX_RULES)
+            rule("window-variety", "Screenshot and workflow posts must show at least two windows with at least two different applications.", UNIX_RULES)
+            rule("title-tag", "Screenshots and workflow require your WM or DE in square brackets. Example: [Xfce].", UNIX_RULES)
+            rule("quality", "Stricter enforcement removes posts with little effort or premade configs, including many macOS and Windows lookalikes.", UNIX_POST)
+        ]
+        sources: [
+            cite(UNIX_RULES, "Rules 2, 3 and 5: title tags, no near-default or premade setups, at least two windows from two applications.")
+            cite(UNIX_POST, "Mod update: stricter defaults rule, premade configs and lookalikes.")
+        ]
+    }
+}
+
+priv fn mac() -> Community {
+    .{
+        id: "mac", name: "r/mac", platform: "reddit"
+        about: "Apple computers. Promotion of anything you made is banned, free or paid."
+        categories: []
+        self_promo: "banned"
+        window: .Some(.{ weekday: "Friday", from_utc: "00:00", to_utc: "23:59" })
+        title: "Flair the post. Pictures of Macs only on Friday UTC, and not as promotion."
+        flair: "All posts that are not flaired are subject to removal."
+        banned: ["promotion or advertising", "anything you've made", "generative AI content"]
+        ai_text: "banned", disclosure: false, link_only_banned: false
+        rules: [
+            rule("no-promotion", "Promotion or advertising is not allowed. This includes anything you've made (wallpaper, app, blog post, video), free or paid.", MAC_WIKI)
+            rule("flair", "Please flair your post appropriately. All posts that are not flaired are subject to removal.", MAC_WIKI)
+            rule("friday-pictures", "Only post pictures of your computers on Friday. This rule is based on UTC.", MAC_WIKI)
+            rule("no-generative-ai", "All content must be primarily human-authored.", MAC_WIKI)
+        ]
+        sources: [cite(MAC_WIKI, "Rule 5 bans promoting anything you made. Rule 6: pictures of Macs on Friday UTC. Rule 7: no generative AI content.")]
+    }
+}
+
+priv fn setups() -> Community {
+    .{
+        id: "macsetups", name: "r/macsetups", platform: "reddit"
+        about: "Pictures of Mac setups. Links to your app are not allowed."
+        categories: ["mac-setup"]
+        self_promo: "banned"
+        title: "A picture of a Mac setup. No app links."
+        flair: "Not stated on the wiki page that was read."
+        banned: ["links to your app", "questions", "pictures of somebody else's setup without permission"]
+        ai_text: "not-stated", disclosure: false, link_only_banned: true
+        rules: [
+            rule("no-app-links", "Links to your App. We tried this and decided that unless the developer has agreed with a moderator beforehand and is offering a good amount of gift codes, it's a no.", SETUPS_WIKI)
+            rule("pictures-only", "We are a community that shares pictures. Please, no irrelevant text posts or links to things that aren't Mac setups.", SETUPS_WIKI)
+        ]
+        sources: [cite(SETUPS_WIKI, "App links are a no unless a moderator agreed beforehand. The community shares pictures of Mac setups.")]
+    }
+}
+
+priv fn commandline() -> Community {
+    .{
+        id: "commandline", name: "r/commandline", platform: "reddit"
+        about: "Command line and terminal tools. AI-written post text is banned. Projects under 30 days old are removed."
+        categories: ["cli", "developer-tool"]
+        self_promo: "allowed-with-disclosure"
+        title: "Name the tool. If more than a small portion of code is AI-generated, say so in the post or title."
+        flair: "Not stated on the wiki page that was read."
+        banned: ["AI-written post text or titles", "projects under 30 days old", "GUI-only tools", "generative-AI projects, with named exceptions"]
+        ai_text: "banned", disclosure: true, link_only_banned: false
+        min_project_days: .Some(30)
+        rules: [
+            rule("no-ai-text", "Post text or titles generated with AI are strictly prohibited.", CLI_WIKI)
+            rule("project-age", "If your project was recently created (less than a month ago) and or has only a few commits it will be removed.", CLI_WIKI)
+            rule("disclose-paid", "If you mentioned paid products or services, you must state whether you are affiliated with said things or companies.", CLI_WIKI)
+            rule("cli-only", "No GUI-only tools or apps.", CLI_WIKI)
+        ]
+        sources: [cite(CLI_WIKI, "Rule 4 bans AI-written post text and titles. Rule 5 removes projects newer than 30 days. Rule 7 requires affiliation disclosure.")]
+    }
+}
+
+priv fn macapps() -> Community {
+    .{
+        id: "macapps", name: "r/MacApps", platform: "reddit"
+        about: "Mac apps. Main feed needs 200+ karma, a 60+ day account, PCP + Trust labels, and a pricing flair. Window managers are a saturated category."
+        categories: ["macos-app", "window-manager"]
+        self_promo: "main-feed-or-pile"
+        account: .{ min_karma: .Some(200), min_days: .Some(60) }
+        title: "Open source titles start with [OS]. Include Problem, Comparison, Pricing and Trust labels."
+        flair: "Pricing flair: Lifetime, Subscription or Free. If any paid option exists, it is not Free."
+        banned: ["main-feed promo below 200 karma or 60 days", "window managers without Mac App Store or developer flair", "affiliate or shortened links"]
+        ai_text: "pattern-risk", disclosure: true, link_only_banned: true
+        rules: [
+            rule("account", "To promote your app in the main feed your account needs 200+ Reddit karma and must be 60+ days old.", MACAPPS_POST)
+            rule("pcp-trust", "PCP + Trust labels are required: Problem, Comparison, Pricing, Trust.", MACAPPS_POST)
+            rule("window-managers", "Window managers can ONLY qualify for the main feed through the Mac App Store or a Developer Flair, unless it wins a top 3 spot in The App Pile.", MACAPPS_POST)
+            rule("app-pile", "Any developer can share their app in The App Pile megathread, as long as they use the PCP template.", MACAPPS_POST)
+            rule("disclose-comment", "Always disclose that it's your app.", MACAPPS_POST)
+            rule("wiki-baseline", "Main feed: 200+ Reddit karma, 60+ day old account, pricing flair, and PCP + Trust labels.", MACAPPS_WIKI)
+        ]
+        sources: [
+            cite(MACAPPS_POST, "Phase 4: 200+ karma, 60+ day account, PCP + Trust, window managers routed unless MAS or developer flair.")
+            cite(MACAPPS_WIKI, "Wiki rules repeat the main-feed baseline, official links, and limited self-promotion.")
+        ]
+    }
+}
+
+priv fn hn() -> Community {
+    .{
+        id: "hackernews", name: "Hacker News", platform: "hackernews"
+        about: "Show HN is for something people can try. Generated text is banned. Titles stay factual."
+        categories: ["developer-tool", "cli", "macos-app", "show-hn"]
+        self_promo: "show-hn"
+        title: "A Show HN title begins with \"Show HN\". No uppercase for emphasis, no exclamation points."
+        flair: "None."
+        banned: ["generated or AI-edited text", "landing pages and sign-up pages as Show HN", "asking for votes"]
+        ai_text: "banned", disclosure: false, link_only_banned: false
+        rules: [
+            rule("show-hn-title", "To post, submit a story whose title begins with \"Show HN\".", HN_SHOW)
+            rule("tryable", "Show HN is for something you've made that other people can play with. Off topic: blog posts, sign-up pages, newsletters, lists.", HN_SHOW)
+            rule("no-generated-text", "Please don't put generated text in HN posts. Write your text yourself.", HN_GUIDE)
+            rule("no-generated-comments", "Don't post generated text or AI-edited text. HN is for conversation between humans.", HN_GUIDE)
+            rule("title-style", "Please don't do things to make titles stand out, like using uppercase or exclamation points, or saying how great an article is.", HN_GUIDE)
+            rule("no-vote-ask", "Don't solicit upvotes, comments, or submissions.", HN_GUIDE)
+        ]
+        sources: [
+            cite(HN_SHOW, "Show HN is for something people can try. Title begins with Show HN. No landing pages.")
+            cite(HN_GUIDE, "No generated text in posts or comments. No uppercase or exclamation in titles. Don't solicit votes.")
+        ]
+    }
+}
+
+/// Candidate communities for a product category, best first. A ban stays on the list, ranked last, with the reason.
+pub fn list(category: Option<str>) -> Listed {
+    let want = if category is .Some(c) { std.text.ascii_lower_str(ground.text.trim(c)) } else { "" }
+    let rows: Vec<(u64, Candidate)> = []
+    for c in all() {
+        let (score, fit, why) = rank(c, want)
+        let source = if c.sources.len() > 0 { c.sources[0].url.clone() } else { "" }
+        rows.push((score, .{
+            id: c.id.clone(), name: c.name.clone(), platform: c.platform.clone(), rank: 0, fit, why
+            self_promo: c.self_promo.clone(), source, verified: VERIFIED.clone()
+        }))
+    }
+    rows.sort_by({ a, b => if a.0 == b.0 { std.text.cmp(a.1.id, b.1.id) } else if a.0 > b.0 { .Less } else { .Greater } })
+    let communities: Vec<Candidate> = []
+    let n: u64 = 1
+    for pair in rows {
+        let one = pair.1.clone()
+        one.rank = n
+        communities.push(one)
+        n += 1
+    }
+    .{
+        category: if want == "" { .None } else { .Some(want) }
+        communities
+        help: ["mktg community check <draft> --to r/MacOS --at 2027-01-02T12:00:00Z --json", "mktg community list --for window-manager --json"]
+    }
+}
+
+priv fn rank(c: Community, want: str) -> (u64, str, str) {
+    if c.self_promo == "banned" {
+        return (1, "closed", "${c.name} bans this kind of promotion. ${c.about}")
+    }
+    if want == "" { return (5, "listed", c.about.clone()) }
+    if c.categories.any({ k => k == want }) {
+        if c.id == "macapps" && want == "window-manager" {
+            return (6, "constrained", "A window manager can use the main feed only with the Mac App Store or a developer flair. Otherwise The App Pile.")
+        }
+        if c.id == "macos" { return (9, "open-on-saturday", "Self-promotion is allowed on Saturday 00:00 to 23:59 UTC, one post per user per week, with a developer disclosure.") }
+        if c.id == "unixporn" && (want == "window-manager" || want == "unix-desktop") {
+            return (8, "screenshots", "A *nix desktop or window manager can be shown as a screenshot, with two windows from two apps, and not as a near-default setup.")
+        }
+        return (8, "fit", c.about.clone())
+    }
+    (3, "weak", "${c.name} is a poor fit for '$want'. ${c.about}")
+}
+
+/// Check one draft against one community. Unknown account numbers stay warnings.
+pub fn check(to: str, draft: Draft) -> Report fails { core.Refusal } {
+    let .Some(c) = find(to) else {
+        fail core.not_found("community: $to", ["Use one of: ${std.text.join(names(), ", ")}", "mktg community list --json"])
+    }
+    if draft.at == "" { fail core.invalid("Say when the post would go out with --at", ["mktg community check draft.md --to ${c.name} --at 2027-01-02T12:00:00Z --json"]) }
+    let .Some(moment) = core.days.moment(draft.at) else {
+        fail core.invalid("--at is not a date and time: '${draft.at}'", ["Use a UTC time such as 2027-01-02T12:00:00Z"])
+    }
+    let utc = std.time.utc(moment)
+    let day = std.time.format_date(utc.date)
+    let weekday = core.days.weekday(day)
+    let hour = utc.time.hour.to_u64()
+    let minute = utc.time.minute.to_u64()
+    let text = "${draft.title}\n${draft.body}"
+    let issues: Vec<Issue> = []
+
+    if c.self_promo == "banned" {
+        let r = c.rules[0].clone()
+        issues.push(issue(r, .Error, "${c.name} does not allow this promotion. ${r.says}"))
+    }
+    if c.window is .Some(w) && c.self_promo != "banned" {
+        if weekday != w.weekday || !in_window(hour, minute, w) {
+            let r = named(c, if c.id == "mac" { "friday-pictures" } else { "saturday-window" })
+            issues.push(issue(r, .Error, "${c.name} allows this on ${w.weekday} ${w.from_utc} to ${w.to_utc} UTC. ${draft.at} is ${weekday}."))
+        }
+    }
+    if c.disclosure && !(draft.discloses ?? discloses(text)) {
+        let r = named(c, if c.id == "macos" { "disclose-developer" } else if c.id == "commandline" { "disclose-paid" } else { "disclose-comment" })
+        issues.push(issue(r, .Error, "Say that you made this, or that you are affiliated with it."))
+    }
+    if c.link_only_banned && link_only(draft) {
+        let r = named(c, if c.id == "macos" { "no-link-only" } else if c.id == "macsetups" { "no-app-links" } else { "pcp-trust" })
+        issues.push(issue(r, .Error, "A link alone is not a post here. Say what it is and why it belongs."))
+    }
+    if c.id == "macsetups" && has_url(text) {
+        issues.push(issue(named(c, "no-app-links"), .Error, "r/macsetups does not take links to your app."))
+    }
+    if c.ai_text == "banned" {
+        if draft.ai_written == .Some(true) {
+            issues.push(issue(named(c, if c.id == "hackernews" { "no-generated-text" } else if c.id == "mac" { "no-generative-ai" } else { "no-ai-text" }), .Error, "${c.name} bans AI-written text. Write the post yourself."))
+        } else {
+            issues.push(issue(named(c, if c.id == "hackernews" { "no-generated-text" } else if c.id == "mac" { "no-generative-ai" } else { "no-ai-text" }), .Warn, "${c.name} bans AI-written text. This check cannot prove who wrote the draft. The person must write it."))
+        }
+    }
+    // Any account may post in the megathread.
+    if !in_pile(c, draft) { account(mut issues, c, draft) }
+    if c.min_project_days is .Some(need) {
+        if draft.project_days is .Some(n) {
+            if n < need { issues.push(issue(named(c, "project-age"), .Error, "This project is $n days old. ${c.name} asks for at least $need.")) }
+        } else {
+            issues.push(issue(named(c, "project-age"), .Warn, "Project age is unknown. ${c.name} removes projects under $need days old."))
+        }
+    }
+    if c.min_windows is .Some(need) {
+        if draft.windows is .Some(n) {
+            if n < need { issues.push(issue(named(c, "window-variety"), .Error, "This screenshot shows $n window(s). ${c.name} asks for at least $need.")) }
+        } else { issues.push(issue(named(c, "window-variety"), .Warn, "Window count is unknown. ${c.name} asks for at least two windows.")) }
+    }
+    if c.min_apps is .Some(need) {
+        if draft.apps is .Some(n) {
+            if n < need { issues.push(issue(named(c, "window-variety"), .Error, "This screenshot shows $n application(s). ${c.name} asks for at least $need different applications.")) }
+        } else { issues.push(issue(named(c, "window-variety"), .Warn, "Application count is unknown. ${c.name} asks for at least two different applications.")) }
+    }
+    if draft.title == "" && c.id != "hackernews" {
+        issues.push(.{ rule: "title", severity: .Warn, message: "The draft has no title, so nothing was checked about it. ${c.title} Give it with --title.", source: c.sources[0].url.clone(), verified: VERIFIED.clone() })
+    }
+    if c.id == "unixporn" && draft.title != "" && !ground.rx.of(r"\[[^\]]+\]", "").test(draft.title) {
+        issues.push(issue(named(c, "title-tag"), .Error, "A unixporn screenshot title needs the WM or DE in square brackets, such as [Hyprland]."))
+    }
+    if c.id == "macapps" { macapps_check(mut issues, c, draft, text) }
+    if c.id == "hackernews" { hn_check(mut issues, c, draft, text) }
+    if c.id == "mac" && draft.flair is .None { issues.push(issue(named(c, "flair"), .Warn, "r/mac asks for flair. Unflaired posts may be removed.")) }
+
+    for r in c.rules { if UNSEEN.any({ id => id == r.id }) { issues.push(issue(r, .Warn, "This check cannot see it, so look yourself. ${r.says}")) } }
+
+    let errors = issues.count({ i => i.severity == .Error })
+    .{
+        ok: errors == 0, community: c.id.clone(), name: c.name.clone(), at: draft.at.clone(), weekday, self_promo: c.self_promo.clone()
+        error_count: errors, warning_count: issues.len() - errors, issues, rules: c.rules.clone()
+        help: ["Read the source on each issue before you post.", "mktg community list --json"]
+    }
+}
+
+/// Rules that depend on what no draft says. Each is named on every check, so that nobody takes its silence for a yes.
+const UNSEEN: [str; 9] = ["one-per-week", "related", "no-defaults", "quality", "friday-pictures", "pictures-only", "cli-only", "tryable", "no-generated-comments"]
+
+/// The App Pile, the megathread of r/MacApps, asks for the template and for nothing about the account.
+priv fn in_pile(c: Community, draft: Draft) -> bool { c.id == "macapps" && std.text.ascii_lower_str(draft.trust ?? "") == "app-pile" }
+
+priv fn account(mut issues: Vec<Issue>, c: Community, draft: Draft) {
+    if c.account.min_karma is .Some(need) {
+        if draft.karma is .Some(n) {
+            if n < need { issues.push(issue(named(c, "account"), .Error, "This account has $n karma. ${c.name} asks for $need.")) }
+        } else { issues.push(issue(named(c, "account"), .Warn, "Karma is unknown. ${c.name} asks for $need.")) }
+    }
+    if c.account.min_days is .Some(need) {
+        if draft.account_days is .Some(n) {
+            if n < need { issues.push(issue(named(c, "account"), .Error, "This account is $n days old. ${c.name} asks for $need.")) }
+        } else { issues.push(issue(named(c, "account"), .Warn, "Account age is unknown. ${c.name} asks for $need days.")) }
+    }
+}
+
+priv fn macapps_check(mut issues: Vec<Issue>, c: Community, draft: Draft, text: str) {
+    let pile = in_pile(c, draft)
+    let plain = ground.rx.of(r"[*_`#]", "g").replace_all(text, { _ => "" })
+    for label in ["problem", "comparison", "pricing", "trust"] {
+        if pile && label == "trust" { continue }
+        // "Problem: ..." in any style, or a heading that says only this.
+        if ground.rx.of("\\b${label}\\s*:|^\\s*${label}\\s*$$", "im").test(plain) { continue }
+        issues.push(issue(named(c, if pile { "app-pile" } else { "pcp-trust" }), .Error, "${if pile { "Posts in The App Pile" } else { "Main-feed posts" }} need a '$label:' label."))
+    }
+    if pile { return }
+    if draft.flair is .None { issues.push(issue(named(c, "wiki-baseline"), .Error, "Main-feed posts need a pricing flair: Lifetime, Subscription or Free.")) }
+    let category = std.text.ascii_lower_str(draft.category ?? "")
+    let trust = std.text.ascii_lower_str(draft.trust ?? "")
+    if category == "" { issues.push(issue(named(c, "window-managers"), .Warn, "The category is unknown. A window manager needs --trust mas or dev-flair for the main feed. Give --category.")) }
+    if category == "window-manager" && !(trust == "mas" || trust == "dev-flair") {
+        issues.push(issue(named(c, "window-managers"), .Error, "A window manager goes to The App Pile unless it is on the Mac App Store or the account has developer flair."))
+    }
+}
+
+priv fn hn_check(mut issues: Vec<Issue>, c: Community, draft: Draft, text: str) {
+    if !draft.title.starts_with("Show HN") {
+        issues.push(issue(named(c, "show-hn-title"), .Error, "A Show HN title begins with \"Show HN\"."))
+    }
+    if draft.title.contains("!") {
+        issues.push(issue(named(c, "title-style"), .Error, "Hacker News titles do not use exclamation points."))
+    }
+    // "GNU APL IDE" is a name and no shout. Only a person can tell.
+    if has_shout(std.text.strip_prefix(draft.title, "Show HN") ?? draft.title) {
+        issues.push(issue(named(c, "title-style"), .Warn, "Much of the title is in uppercase. Hacker News allows it for names, not for emphasis."))
+    }
+    let small = std.text.ascii_lower_str(text)
+    for phrase in ["please upvote", "upvote this", "ask your friends to upvote"] {
+        if small.contains(phrase) { issues.push(issue(named(c, "no-vote-ask"), .Error, "Do not ask for votes.")) }
+    }
+}
+
+priv fn issue(r: Rule, severity: Severity, message: str) -> Issue {
+    .{ rule: r.id.clone(), severity, message: message.clone(), source: r.source.clone(), verified: r.verified.clone() }
+}
+
+priv fn named(c: Community, id: str) -> Rule {
+    for r in c.rules { if r.id == id { return r.clone() } }
+    // A mistake of ours. Another rule in its place would blame the draft for something it did not do.
+    rule(id, "", c.sources[0].url)
+}
+
+priv fn in_window(hour: u64, minute: u64, w: Window) -> bool {
+    let now = hour * 60 + minute
+    now >= clock(w.from_utc) && now <= clock(w.to_utc)
+}
+
+priv fn clock(text: str) -> u64 {
+    let parts = text.split(":")
+    if parts.len() < 2 { return 0 }
+    (std.num.parse_u64(parts[0]) ?? 0) * 60 + (std.num.parse_u64(parts[1]) ?? 0)
+}
+
+const DISCLOSES: str = r"\b(?:i|we)(?:'ve| have)?(?: just| recently| also)? (?:built|developed|created|designed|wrote|made(?! (?:the switch|sure|up)\b))\b|\b(?:i'm|i am|we're|we are) (?:the |a |one of the )?(?:solo |sole |lead |indie )?(?:developers?|devs?|makers?|authors?|creators?|founders?|team behind)\b|\bmy (?:own |new |side )?(?:app|project|tool)\b|\bi work (?:on|for|at)\b|\bdisclaimer\b|(?<!not )\baffiliated with\b"
+priv fn discloses(text: str) -> bool {
+    ground.rx.of(DISCLOSES, "").test(ground.rx.of(r"\s+", "g").replace_all(std.text.ascii_lower_str(text).replace("\u{2019}", "'"), { _ => " " }))
+}
+
+priv fn has_url(text: str) -> bool { ground.rx.of(r"https?://\S+", "").test(text) }
+
+/// Fewer words than this beside a link say neither what it is nor why it belongs.
+const PROSE: u64 = 8
+priv fn link_only(d: Draft) -> bool {
+    let text = "${d.title}\n${d.body}"
+    if d.url is .None && !has_url(text) { return false }
+    let rest = ground.rx.of(r"\[[^\]]*\]\(https?://[^)]*\)|https?://\S+", "g").replace_all(d.body, { _ => " " })
+    ground.rx.of(r"\S*[\p{L}\p{N}]\S*", "gu").all(rest).len() < PROSE
+}
+
+priv fn has_shout(title: str) -> bool {
+    let letters: u64 = 0
+    let caps: u64 = 0
+    for i in 0..title.len() {
+        let b = title.byte(i)
+        if b >= 'A' && b <= 'Z' { letters += 1; caps += 1 }
+        else if b >= 'a' && b <= 'z' { letters += 1 }
+    }
+    letters >= 8 && caps * 2 > letters
+}
