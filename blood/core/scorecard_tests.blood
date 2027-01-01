@@ -128,3 +128,28 @@ test "the brief says so when numbers are missing, and never invents a verdict" {
         }
     }
 }
+
+priv fn seen(id: i64, format: str, impressions: f64, completion: Option<f64>) -> Counted {
+    let row = empty_count(id, "Post $id", format)
+    row.impressions = .Some(impressions)
+    row.completion = completion
+    row
+}
+
+test "a verdict counts only the posts that have the number it ranks by" {
+    // One completion among three posts: impressions are the number all three have.
+    let one = [seen(1, "tip", 100.0, .Some(90.0)), seen(2, "tip", 200.0, .None), seen(3, "tip", 300.0, .None)]
+    assert rank_metric(one) == .Some("impressions")
+    let tip = row_of("tip", one, rank_metric(one), .Some(200.0))
+    assert tip.counted == 3 && tip.verdict == "keep"
+    // Thread has three completions, so completion ranks. Tip has one, and gets no verdict from it.
+    let two = [seen(1, "tip", 100.0, .Some(90.0)), seen(2, "tip", 200.0, .None), seen(3, "tip", 300.0, .None)
+        seen(4, "thread", 100.0, .Some(20.0)), seen(5, "thread", 100.0, .Some(30.0)), seen(6, "thread", 100.0, .Some(40.0))]
+    assert rank_metric(two) == .Some("completion")
+    let tip = row_of("tip", two, rank_metric(two), .Some(35.0))
+    assert tip.counted == 1 && tip.verdict == "too-early" && tip.confidence == "needs-more"
+    // Too few of anything: the first number counted, and no verdict.
+    let few = [seen(1, "tip", 100.0, .Some(90.0)), seen(2, "tip", 200.0, .None)]
+    assert rank_metric(few) == .Some("completion")
+    assert row_of("tip", few, rank_metric(few), .Some(90.0)).verdict == "too-early"
+}
