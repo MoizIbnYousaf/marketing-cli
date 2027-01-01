@@ -97,8 +97,9 @@ priv fn floating(s: Studio, mut v: ui.View<Msg>, has_side: bool) {
     }
 }
 
-/// Points at something for the CMO. It is on until it is pressed again.
+/// Points at something for the CMO. It is on until it is pressed again. A tab of a browser cannot tell the CMO.
 priv fn point_button(s: Studio, mut v: ui.View<Msg>) {
+    if s.is_tab { return }
     let is_on = s.pointing is .Some(_)
     let side: f32 = if v.vp().w <= PHONE_WIDE_MAX { 44.0 } else { 32.0 }
     v.row("point", ui.Box { style: if is_on { v.style(ui.Style { bg: .Some(s.look.row_on), border: .Some(s.look.line), border_w: 1.0, radius: 8.0 }) } else { raised(s.look, mut v) }, w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center }) { mut v =>

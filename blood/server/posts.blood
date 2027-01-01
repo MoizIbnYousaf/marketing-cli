@@ -88,10 +88,10 @@ struct Taken { posts: Vec<i64> }
 pub fn take_over(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
     let agent = a.agent()?
     let queue = core.posts.old_queue(core.Place.root())?
-    if queue.is_empty() { fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "There is nothing in the old queue", fixes: ["mktg publish --native-list-posts --json shows what it holds"] } }
+    if queue.is_empty() { fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "There is nothing in the old queue", fixes: ["Write a new post: mktg studio do post.create"] } }
     let only = a.texts("only")
     let strange: Vec<str> = [id.clone() for id in only ?? [] if !queue.any({ q => q.id == id })]
-    if strange.len() > 0 { fail core.invalid("The old queue has no ${std.text.join(strange, ", ")}", ["The ids are in mktg publish --native-list-posts --json"]) }
+    if strange.len() > 0 { fail core.invalid("The old queue has no ${std.text.join(strange, ", ")}", ["It has ${std.text.join([q.id.clone() for q in queue], ", ")}"]) }
     let posts: Vec<core.posts.New> = []
     for q in queue {
         if only is .Some(some) && !some.any({ id => id == q.id }) { continue }

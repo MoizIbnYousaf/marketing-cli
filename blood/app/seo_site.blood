@@ -108,7 +108,7 @@ priv fn crawled_pages_part(s: Studio, mut v: ui.View<Msg>, now: Seo, room: f32) 
         if js_count > 0 { out.push(" · ${many(js_count, "JS gap")}") }
         "$out."
     } else {
-        "Run a rendered CWV audit to inspect per-page LCP, CLS, schema types, and JavaScript rendering gaps."
+        "Open the pages in a real browser, to see how fast they are and what is missing without JavaScript."
     }
     let audit_side: Side = if now.checking is .Some(_) { .Nothing } else {
         .Do { act: s.do_act("cwv-audit", "Run rendered CWV audit", false, seo_action(ACTION_CWV_AUDIT, "seo.health", "{\"render\":true}")) }

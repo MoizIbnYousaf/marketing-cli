@@ -5,7 +5,7 @@ namespace studio
 pub enum FileFor { LeadList, SearchExport, TalkPicture }
 
 /// Which files can be chosen for it, by the end of their name.
-priv fn FileFor.ends(f: FileFor) -> str { match f { .LeadList => "csv", .SearchExport => "zip csv", .TalkPicture => "png jpg jpeg webp gif" } }
+fn FileFor.ends(f: FileFor) -> str { match f { .LeadList => "csv", .SearchExport => "zip csv", .TalkPicture => "png jpg jpeg webp gif" } }
 
 /// Nobody's list or export is larger, and all of it goes into memory.
 const LARGEST_FILE: u64 = 64_000_000

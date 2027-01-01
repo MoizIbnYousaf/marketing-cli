@@ -80,7 +80,7 @@ priv fn show(c: mktg.call.Call, now: core.aeo.Now) -> mktg.output.Done needs { m
         // The area names the same step in few words, and Studio's word for the yes to the questions is no command.
         let is_same = top.area == "aeo" && (top.how == next.bare() || (next.step == .Check && top.how == "aeo.agree"))
         if !is_same {
-            next = core.aeo.Next { who: top.who.clone(), say: top.ask.clone(), how: "Run the command and do what it says", why: .Some(top.why.clone()), command: top.how.clone(), step: if top.area != "aeo" { next.step } else if top.how.starts_with("mktg aeo fixes") { .Fix } else { .Ask }, ..next }
+            next = core.aeo.Next { who: top.who.clone(), say: top.ask.clone(), how: "Run the command and do what it says", why: .Some(top.why.clone()), command: core.areas.to_type(top.how), step: if top.area != "aeo" { next.step } else if top.how.starts_with("mktg aeo fixes") { .Fix } else { .Ask }, ..next }
         }
     }
     let s = Stands { version: now.program.version, fixes: [], weekly: now.program.weekly, next: next.clone(), also: core.aeo.free_today(c.shared.cwd, now)? }
@@ -264,7 +264,33 @@ priv fn look_at(c: mktg.call.Call, typed: str) -> mktg.output.Done needs { mktg.
     let (host, is_near) = (core.site.address.place(u), core.site.address.is_local(u.host))
     if is_near && !c.has("--local") { fail core.invalid("$host is on your own computer or network", ["If it is yours and you mean it, add --local"]) }
     if c.shared.dry { return .{ json: json(Would { would: "Ask $host for one page in the name of each reader. Free" }) } }
-    .{ json: json(core.aeo.look_at_one(at, if is_near { .Some(host) } else { .None })) }
+    let seen = core.aeo.look_at_one(at, if is_near { .Some(host.clone()) } else { .None })
+    .{ json: json(seen), display: .Some("\n  ${c.shared.bold("Who of AI can open $host")}\n${indented(readers_said(seen.readers))}${if seen.say is .Some(say) { "\n  $say.\n" } else { "" }}") }
+}
+priv fn indented(lines: Vec<str>) -> str { std.text.join(["  $l\n" for l in lines], "") }
+
+/// The readers on a screen: how many get in, and each one that may not, with the reason.
+priv fn readers_said(readers: Vec<core.aeo.Reader>) -> Vec<str> {
+    let out: Vec<str> = []
+    for (does, who, and_then) in [(core.aeo.Does.Answers, "readers that fetch pages for AI answers", ""), (core.aeo.Does.Training, "readers that collect text to train AI", ". To keep those out is your choice")] {
+        let all = [r.clone() for r in readers if r.does == does]
+        if all.is_empty() { continue }
+        let open = all.count({ r => r.state == .Open })
+        let is_kept_out = all.view_of().any({ r => r.state is .Closed | .Refused })
+        out.push(if open == all.len() { "All $open $who can open it." }
+            else if open == 0 && !is_kept_out { "Nobody knows yet whether the ${all.len()} $who can open it." }
+            else { "$open of ${all.len()} $who can open it${if is_kept_out { and_then } else { "" }}." })
+        // Many have the same thing in their way, so it is said once.
+        let told: Vec<str> = []
+        for r in all {
+            if r.state != .Open && !told.contains(r.say) {
+                told.push(r.say.clone())
+                out.push("  ${std.text.join([o.agent.clone() for o in all if o.say == r.say && o.state != .Open], ", ")}: ${core.say.sentence(r.say)}")
+            }
+            if r.differs is .Some(hint) { out.push("  ${r.agent}: ${core.say.sentence(hint)}") }
+        }
+    }
+    if out.is_empty() { ["Nobody could be asked about."] } else { out }
 }
 
 /// The site and the pages behind the answers, kept with the check.
@@ -278,7 +304,14 @@ priv fn look(c: mktg.call.Call, now: core.aeo.Now) -> mktg.output.Done needs { m
     let then = core.aeo.look(root)?.now
     let next = then.next()
     let found: Option<core.aeo.Look> = if then.last is .Some(run) { run.look.clone() } else { .None }
-    .{ json: ground.js.compact(core.shape.with(ground.js.of(found), "next", ground.js.of(next))), help: [next.command.clone()] }
+    let lines: Vec<str> = []
+    if found is .Some(seen) {
+        if !seen.readers.is_empty() { lines.append_move(readers_said(seen.readers)) }
+        for p in seen.own { if p.state != "open" { lines.push("${p.url}: ${core.say.sentence(p.say)}") } }
+        if !seen.pages.is_empty() { lines.push("${seen.pages.count({ p => p.read })} of ${core.say.count(seen.pages.len(), "page", "pages")} behind the answers could be read.") }
+    }
+    if lines.is_empty() { lines.push("There was no page to look at.") }
+    .{ json: ground.js.compact(core.shape.with(ground.js.of(found), "next", ground.js.of(next))), display: .Some("\n${indented(lines)}${in_terminal(c, next)}"), help: [next.command.clone()] }
 }
 
 @derive(std.Json)

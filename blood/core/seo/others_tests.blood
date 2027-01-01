@@ -17,6 +17,7 @@ layer Line.TregCompStub: core.calls.Line needs { TregCompGate } {
         TregCompGate.set(st)
         if r.url.ends_with("/tools") { return ground.web.Answer { status: 200, headers: [], body: std.bytes.of_str("{}") } }
         if r.url.contains("/catalog/search") { return ground.web.Answer { status: 200, headers: [], body: std.bytes.of_str(st.catalog) } }
+        if st.reply == "lost" { fail .NoAnswer { why: "timeout", timeout: true } }
         ground.web.Answer { status: 200, headers: [("x-treg-cost-micro", "15000")], body: std.bytes.of_str(st.reply) }
     }
 }
@@ -51,6 +52,14 @@ test "treg catalog parity supports search/competitors and search/metrics end to 
             let .Got(metrics) = check_metrics(root, ["espresso beans"])? else { assert false; return }
             assert metrics.len() == 1 && metrics[0].words == "espresso beans" && metrics[0].volume == .Some(4200.0) && metrics[0].cpc == .Some(1.95) && metrics[0].intent == .Some("transactional")
             assert TregCompGate.see().calls.any({ u => u.contains("/call/dfs.keyword_overview") })
+
+            // 3. An answer that got lost stands beside the price of the same words, and of no others.
+            TregCompGate.set(TregCompState { reply: "lost", ..st2.clone() })
+            assert check_metrics(root, ["cold brew"])? is .No(no) && no.say.contains("It may have been paid")
+            // Without words it is what is followed, here nothing.
+            assert !price_now(root, .Metrics)?.say.contains("may have been paid")
+            let (same, other) = (price_now(root, .Metrics, "Cold brew")?, price_now(root, .Metrics, "espresso beans")?)
+            assert same.can && same.say == "${other.say}. treg was asked this already and no answer came yet. It may have been paid. Ask the same again within a day, and it is not paid twice"
         }
     }
 }

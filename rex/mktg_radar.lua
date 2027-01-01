@@ -542,13 +542,9 @@ local function quit(self)
   rex.after(0.02, function() self:close() end)
 end
 local shortcuts = {open=chosen, next=following, zoom=toggle, reload=refresh, theme=theme, quit=quit}
-local keys = {
-  up=previous, left=previous, k=previous, h=previous,
-  down=following, right=following, j=following, tab=following,
-  enter=chosen, g=top, z=toggle, r=refresh, t=theme, q=quit,
-}
-local function activate(i) return function(self) open_entry(self, i) end end
-for i, entry in ipairs(entries) do keys[entry.key:lower()] = activate(i) end
+-- A key belongs to a method with a title. Since Rex 1.1.0-preview.5 that is the only way to set one, and
+-- a block type with a keys table is refused. Preview.4 reads both.
+local function action(title, keys, run) return {title = title, keys = keys, run = run} end
 
 local function mouse(self, event)
   local target
@@ -566,7 +562,7 @@ local function mouse(self, event)
   end
 end
 
-rex.block_type{
+local radar = {
   name = "com.moiz.mktg.radar",
   title = "Marketing Studio",
   create = function(self)
@@ -583,7 +579,7 @@ rex.block_type{
   end,
   methods = {
     status = status,
-    refresh = refresh,
+    refresh = action("Refresh", "r", refresh),
     focus = {
       args = {target = "string?"},
       run = function(self, args)
@@ -600,8 +596,14 @@ rex.block_type{
         return {opened = i ~= nil and open_entry(self, i) or false, target = target}
       end,
     },
+    previous = action("Previous", {"up", "left", "k", "h"}, previous),
+    next = action("Next", {"down", "right", "j", "tab"}, following),
+    first = action("First", "g", top),
+    open = action("Open", "enter", chosen),
+    queue = action("Show the queue", "z", toggle),
+    theme = action("Change the theme", "t", theme),
+    close = action("Close", "q", quit),
   },
-  keys = keys,
   on = {
     mouse = mouse,
     ["terminal.program_status_changed"] = changed,
@@ -611,3 +613,8 @@ rex.block_type{
   },
   draw = draw,
 }
+for i, entry in ipairs(entries) do
+  local title = entry.label:find("^Open ") and entry.label or "Open " .. entry.label
+  radar.methods["open_" .. entry.id] = action(title, entry.key:lower(), function(self) open_entry(self, i) end)
+end
+rex.block_type(radar)

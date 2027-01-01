@@ -28,17 +28,78 @@ pub shareable service Door {
     fn knows(given: str) -> bool
     /// The header that gives the screens their session.
     fn cookie() -> str
+
+    /// A code for a link that connects the browser in which it is opened, and leads to `page`. It works once and soon, and
+    /// the one before it does no more. `.None`: there was one a moment ago.
+    ///
+    /// A page proves no person: an agent opens it as easily. Only a browser that Studio opened itself is theirs. So the
+    /// code goes nowhere but into the browser of this computer: it is not printed, logged or answered.
+    fn invite(page: str) -> Option<str>
+    /// The page to go to. `.None`: this code was used, is too old, or never was one.
+    fn redeem(code: str) -> Option<str>
+    /// True when `given` is what a browser holds that was connected since Studio started.
+    fn trusts(given: str) -> bool
+    /// The header that connects a browser.
+    fn yours() -> str
 }
+
+/// The link that was opened last.
+struct Invite { code: std.Redacted<str>, page: str, made: u64, is_used: bool = false }
+
+const NANO: u64 = 1_000_000_000
+/// So long it works. A browser that has to start first needs seconds.
+const INVITE_LASTS: u64 = 60 * NANO
+const INVITE_AGAIN: u64 = 3 * NANO
+
+fn Invite.is_recent(i: Invite, now: u64) -> bool { now < i.made + INVITE_AGAIN }
+fn Invite.opens(i: Invite, given: str, now: u64) -> bool { !i.is_used && now < i.made + INVITE_LASTS && ground.hash.same(given, i.code.expose()) }
 
 pub layer Door.With(at: At, token: std.Redacted<str>): Door needs { ground.hash.CommonCrypto } {
     // A browser sends the cookie to every port of this computer, so to other people's servers there too. What they
     // read does not lead back to the token. Two Studios share the cookies, so it is the same for both.
     let session: std.Redacted<str> = session_of(token)
+    // Nothing on the disk leads to this one, and the next start has another.
+    let trusted: std.Redacted<str> = fresh_secret()
+    let last: std.sync.Mutex<Option<Invite>> = std.sync.Mutex.new<Option<Invite>>(.None)
     fn at() -> At { at.clone() }
     fn opens(given: str) -> bool { ground.hash.same(given, token.expose()) }
     fn knows(given: str) -> bool { ground.hash.same(given, session.expose()) }
     fn cookie() -> str { "$COOKIE=${session.expose()}; HttpOnly; SameSite=Strict; Path=/" }
+    fn invite(page: str) -> Option<str> {
+        let (code, now) = (ground.hash.random_hex(32), ground.hash.CommonCrypto.clock())
+        std.sync.Mutex.with(last, { mut v =>
+            if v is .Some(before) && before.is_recent(now) { return Option.None }
+            v = .Some(Invite { code: std.Redacted.new<str>(code.clone()), page: page_of(page), made: now })
+            Option.Some(code.clone())
+        })
+    }
+    fn redeem(code: str) -> Option<str> {
+        let now = ground.hash.CommonCrypto.clock()
+        std.sync.Mutex.with(last, { mut v =>
+            let .Some(one) = v else { return Option.None }
+            if !one.opens(code, now) { return Option.None }
+            let page = one.page.clone()
+            v = .Some(Invite { code: std.Redacted.new<str>(""), page: page.clone(), made: one.made, is_used: true })
+            Option.Some(page)
+        })
+    }
+    fn trusts(given: str) -> bool { ground.hash.same(given, trusted.expose()) }
+    // The cookies of localhost are the same at every port, and another project has a Studio of its own there.
+    fn yours() -> str { "${yours_name(at)}=${trusted.expose()}; HttpOnly; SameSite=Strict; Path=/" }
 }
+priv fn yours_name(at: At) -> str { "mktg_studio_yours_${at.port}" }
+
+/// An address of this Studio and nothing else, or its first page.
+fn page_of(given: str) -> str {
+    let is_ours = given.starts_with("/") && !given.starts_with("//") && !given.contains("\\") && given.len() <= 500
+    for i in 0..given.len() { if given.byte(i) <= 32 || given.byte(i) >= 127 { return "/" } }
+    if is_ours && !given.starts_with(CONNECT) { given.clone() } else { "/" }
+}
+
+/// Where such a link leads.
+pub const CONNECT: str = "/connect/"
+
+priv fn fresh_secret() -> std.Redacted<str> needs { ground.hash.CommonCrypto } { std.Redacted.new<str>(ground.hash.random_hex(32)) }
 
 priv fn session_of(token: std.Redacted<str>) -> std.Redacted<str> needs { ground.hash.CommonCrypto } {
     std.Redacted.new<str>(ground.hash.hmac_sha256(std.bytes.of_str(token.expose()), std.bytes.of_str("studio-session")))
@@ -146,6 +207,26 @@ pub fn is_browser_cookie(req: http.Request) -> bool needs { Door } {
     let sec_site = req.header("sec-fetch-site") ?? ""
     has_cookie || has_own_origin || sec_site == "same-origin"
 }
+
+/// Whether the person's own browser asks: one that Studio opened itself, see [[Door.invite]]. An agent that carries the
+/// token or says its name is none, whatever cookie it has.
+pub fn is_connected(req: http.Request) -> bool needs { Door } {
+    if req.header("authorization").is_some() || req.header(BY_AGENT).is_some() { return false }
+    // Our page itself, or an address that was typed or opened from outside. Another page on localhost gets the cookie too.
+    let from = req.header("sec-fetch-site") ?? ""
+    if from != "same-origin" && from != "none" { return false }
+    let held = cookie_named(req.header("cookie") ?? "", yours_name(Door.at()))
+    held != "" && Door.trusts(held)
+}
+
+/// Whether somebody opens a page here, from outside of every page. A browser says so, and no script can change it.
+pub fn is_opened(req: http.Request) -> bool {
+    let ahead = "${req.header("sec-purpose") ?? ""}${req.header("purpose") ?? ""}"
+    req.method() is .Get && !ahead.contains("prefetch") && says(req, "sec-fetch-site", "none") && says(req, "sec-fetch-mode", "navigate") && says(req, "sec-fetch-dest", "document")
+}
+
+priv fn says(req: http.Request, name: str, wanted: str) -> bool { (req.header(name) ?? wanted) == wanted }
+
 priv fn said_by(at: At, origin: str, has_token: bool) -> bool { !has_token && is_own_page(at, origin) }
 
 priv fn is_ours(at: At, host: str) -> bool {
@@ -154,10 +235,11 @@ priv fn is_ours(at: At, host: str) -> bool {
 }
 priv fn is_own_page(at: At, origin: str) -> bool { at.names.any({ ours => origin == "http://$ours:${at.port}" }) }
 
-priv fn cookie_in(header: str) -> str {
+priv fn cookie_in(header: str) -> str { cookie_named(header, COOKIE) }
+priv fn cookie_named(header: str, name: str) -> str {
     for part in header.split(";") {
         let one = ground.text.trim(part)
-        if one.starts_with("$COOKIE=") { return one[COOKIE.len() + 1..one.len()].clone() }
+        if one.starts_with("$name=") { return one[name.len() + 1..one.len()].clone() }
     }
     ""
 }

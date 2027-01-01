@@ -29,13 +29,22 @@ pub struct Probe {
     pub has_audio: bool, pub has_embedded_subtitles: bool, pub is_hdr: bool, pub video: Option<Picture>, pub audio: Option<Sound>
 }
 
-/// Why nothing can be said about a file.
-pub struct Unread { pub why: str }
+/// Why nothing can be said about a file. `is_damaged`: ffprobe opened it, and found no film and no sound that it knows.
+pub struct Unread { pub why: str, pub is_damaged: bool = false }
+
+/// What to tell the person about their own file.
+pub fn Unread.of(u: Unread, path: str) -> core.Refusal {
+    if !u.is_damaged { return core.io(path, u.why) }
+    core.Refusal {
+        code: "IO_ERROR", exit: 1, message: "$path cannot be read: it is damaged, or it is not a video or a sound. ffprobe says: ${u.why}"
+        fixes: ["Play the file. If it does not play, export or download it again", "If it plays, save it as MP4, MP3 or WAV, and run this again"]
+    }
+}
 
 /// Without them nothing here works.
 pub fn tools() needs { std.sys.Env, std.sys.Fs } fails { core.Refusal } {
     for name in ["ffmpeg", "ffprobe"] {
-        if std.sys.which(name, .BinaryOnly) is .None { fail core.missing("ffmpeg and ffprobe", ["Install FFmpeg, on a Mac with: brew install ffmpeg"]) }
+        if std.sys.which(name, .BinaryOnly) is .None { fail core.missing("ffmpeg and ffprobe", ["Install FFmpeg: ${core.ready.get("ffmpeg")}"]) }
     }
 }
 
@@ -43,8 +52,16 @@ pub fn probe(path: str) -> Probe needs { Tools } fails { Unread } {
     let (bytes, start) = head(path) catch { std.sys.IoError { kind, .. } => fail Unread { why: core.disk.why(kind) } }
     let ran = ground.programs.run("ffprobe", ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", path.clone()], LOOK_MS, .None)
     if ran.timed_out { fail Unread { why: "ffprobe failed: it took longer than ${LOOK_MS / 1_000} seconds" } }
-    if ran.code != .Some(0) { fail Unread { why: "ffprobe exited ${if ran.code is .Some(c) { "$c" } else { "early" }}: ${ground.text.trim(ran.err)}" } }
+    if ran.code is .Some(c) && c != 0 { fail Unread { why: last_line(ran.err, path) ?? "exit $c", is_damaged: true } }
+    if ran.code is .None { fail Unread { why: "ffprobe exited early: ${ground.text.trim(ran.err)}" } }
     told(path, bytes, moov_first(start), ground.js.parse(ran.out) catch { std.json.Bad { .. } => fail Unread { why: "ffprobe answered no JSON" } })
+}
+
+/// The last thing that ffprobe said, without the name of the file in front.
+priv fn last_line(said: str, path: str) -> Option<str> {
+    let lines: Vec<str> = [ground.text.trim(l) for l in said.split("\n") if ground.text.trim(l) != ""]
+    if lines.is_empty() { return .None }
+    .Some(ground.text.without_start(lines[lines.len() - 1], "$path: "))
 }
 
 const HEAD: u64 = 262_144

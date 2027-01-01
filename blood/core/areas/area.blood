@@ -40,6 +40,8 @@ pub struct AreaStep {
     /// They said yes to it, or it was put to them. The set-up asks for much itself, and never hides this.
     @std.Json(omit_empty) pub begun: Option<bool> = .None
 }
+/// The same to type: an action of Studio stands behind `mktg studio do`.
+pub fn to_type(how: str) -> str { if how.starts_with("mktg ") { how.clone() } else { "mktg studio do $how" } }
 pub fn for_cmo(how: str, ask: str, why: str) -> AreaStep { .{ how: how.clone(), ask: ask.clone(), why: why.clone(), who: "cmo" } }
 pub fn for_person(how: str, ask: str, why: str) -> AreaStep { .{ how: how.clone(), ask: ask.clone(), why: why.clone(), who: "person" } }
 

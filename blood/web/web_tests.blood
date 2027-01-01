@@ -344,6 +344,24 @@ test "controlled props are re-sent on update but not on resume_from" {
     assert ops.count_opcode(web.OP_SET_PROP_BOOL) == 1u32
 }
 
+priv fn draw_typed(val: str, mut v: web.View<Msg>) { v.input { v => v.value_prop(val); v.on_input(.Inc) } }
+
+test "a field that the browser has filled is written only when the view wants something else" {
+    let rec = web.Reconciler.new<Msg>()
+    let ops = web.OpBuf.new()
+    let v0 = web.View.new<Msg>()
+    draw_typed("abc", mut v0)
+    rec.mount(move v0, mut ops)
+    for (held, wanted, writes) in [("abcd", "abcd", 0u32), ("abcde", "abcd", 1u32), ("abcd", "", 1u32), ("", "", 0u32)] {
+        rec.note_value(0u32, held)
+        ops.clear()
+        let next = web.View.new<Msg>()
+        draw_typed(wanted, mut next)
+        rec.update_noted(move next, mut ops)
+        assert ops.count_opcode(web.OP_SET_PROP_STR) == writes
+    }
+}
+
 test "handler slots stay stable when keyed rows shift" {
     let rec = web.Reconciler.new<Msg>()
     let ops = web.OpBuf.new()

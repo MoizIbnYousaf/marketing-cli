@@ -93,7 +93,7 @@ priv fn write_mock_studio(dir: str) -> str needs { std.sys.Env, std.sys.Fs, std.
         "        sock.sendall((json.dumps(obj, separators=(',', ':')) + '\\n').encode('utf-8'))"
         "    except OSError:"
         "        sys.exit(0)"
-        "send({'type': 'ready', 'version': '0.19.0', 'project': project, 'page': page, 'post_id': 0, 'theme': theme, 'sidebar': sidebar})"
+        "send({'type': 'ready', 'version': '0.19.1', 'project': project, 'page': page, 'post_id': 0, 'theme': theme, 'sidebar': sidebar})"
         "buf = b''"
         "stream_sock = None"
         "detached = 0"
@@ -255,9 +255,42 @@ test "handshake sends graceful bye on Rex API revision mismatch and welcome on r
     }
 }
 
+/// What the plugin answers to a Rex that speaks these revisions, and whether it went on.
+priv fn greeted(newest: u64, oldest: Option<u64>) -> (str, bool) needs { std.sys.Poll, std.sys.Process, std.os.Libc } fails { std.os.Errno } {
+    let (to, input) = make_pair()?
+    let (from, output) = make_pair()?
+    defer {
+        std.os.close_quiet(std.os.from_raw(to))
+        std.os.close_quiet(std.os.from_raw(from))
+    }
+    let least = if oldest is .Some(o) { ",\"api_min_revision\":$o" } else { "" }
+    write_line(to, "{\"type\":\"hello\",\"api_revision\":$newest$least,\"rex_version\":\"1.1.0\",\"state_dir\":\"\",\"scratch_dir\":\"\",\"host_id\":\"h1\",\"data_endpoint\":\"\"}")
+    let went_on = match try Plugin.over(input, output, mktg_offer()) {
+        .Ok(p) => { Plugin.close(move p); true }
+        .Err(_) => false
+    }
+    (drain_fd(from), went_on)
+}
+
+test "the plugin speaks the newest API revision that Rex and it both know" {
+    provide { std.os.Libc, std.sys.Host } {
+        // Rex 1.1.0-preview.4 names one revision. Preview.5 speaks 72 to 77 and refuses 69.
+        for (newest, oldest, says) in [(64u64, Option<u64>.None, 64u64), (69u64, .None, 69u64), (77u64, .Some(72u64), 77u64), (90u64, .Some(75u64), 77u64)] {
+            let (said, went_on) = greeted(newest, oldest)?
+            assert went_on
+            assert said.contains("\"type\":\"welcome\",\"api_revision\":$says,")
+        }
+        // One that is too new is told so, with what to do.
+        let (said, went_on) = greeted(120, .Some(100))?
+        assert !went_on
+        assert said.contains("\"type\":\"bye\"")
+        assert said.contains("mktg update --upgrade")
+    }
+}
+
 test "offer declares ONLY studio and door flavors, MIME open claims, Command Palette actions, option checks, and ZERO approval or spend RPCs" {
     let offer = mktg_offer()
-    let raw = welcome_json(offer)
+    let raw = welcome_json(offer, API_NEWEST)
     let _ = std.json.decode_value_bytes(std.bytes.of_str(raw), 64)?
     assert !raw.contains("\u{2014}")
 

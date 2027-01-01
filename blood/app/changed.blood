@@ -126,7 +126,7 @@ pub fn news(s: Studio, mut v: ui.View<Msg>, of: str, room: f32) {
             v.spacer("over-rest", .Fill, .Fixed(8.0))
             link_of(mut v, "rest", if is_open { "Show less" } else { "Show all ${all.len()}" }, TEXT, 14.0, look.ink_2, .Toggle { what: fold.clone() })
         }
-        below(mut v) { mut v => do_button(s, mut v, "seen", "Got it", false, .Seen { of: of.clone(), only: .None, text: .None }) }
+        if !s.is_tab { below(mut v) { mut v => do_button(s, mut v, "seen", "Got it", false, .Seen { of: of.clone(), only: .None, text: .None }) } }
     }
 }
 

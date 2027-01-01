@@ -505,7 +505,7 @@ priv fn places_of(c: core.publishing.Campaign, adapter: str, item: core.roads.It
 }
 
 priv fn day_of(e: Entry, zone: str) -> str needs { std.sys.Clock, std.sys.Fs } {
-    let .Some(at) = when(e.planned_at) else { return e.planned_at[0..std.num.min(10, e.planned_at.len())].clone() }
+    let .Some(at) = when(e.planned_at) else { return ground.text.first_units(e.planned_at, 10) }
     if core.days.zone(zone) is .Some(z) { z.day(at) } else { core.days.local(at) }
 }
 

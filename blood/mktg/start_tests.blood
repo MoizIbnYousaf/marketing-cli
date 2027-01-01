@@ -28,6 +28,139 @@ test "the walk goes on only with their own words, and a yes counts for the very 
         // Words they have not seen are not said yes to.
         let old = mktg.shell.said(at, ["start", "answer", "first-post", "--input", "{\"choice\":\"yes\",\"shown\":\"00000000\",\"said\":\"yes\"}", "--json"])?
         assert old.exit != 0 && !state_of(at).contains("\"yes\":{") && core.disk.names_or_none("$at/home/.mktg/send/outbox").is_empty()
+        // Nobody gets words or a choice to pass on that the person never gave.
+        assert !core.shape.texts(core.shape.child(old.v, "error"), "suggestions").any({ s => s.contains("choice") || s.contains("said") })
+    }
+}
+
+priv fn asks(s: mktg.shell.Said) -> str { core.shape.said(core.shape.child(core.shape.child(s.v, "next"), "question"), "ask") }
+priv fn says(s: mktg.shell.Said) -> str { core.shape.said(core.shape.child(s.v, "next"), "say") }
+priv fn runs(s: mktg.shell.Said) -> str { core.shape.said(core.shape.child(s.v, "next"), "command") }
+priv fn notes(s: mktg.shell.Said) -> str { std.text.join(core.shape.texts(s.v, "notes"), "\n") }
+
+test "a folder that says nothing leads to a question, and so does a site that did not open" {
+    provide { mktg.shell.Machine } {
+        for (file, text) in [("package.json", "{\"name\":\"shop\"}"), ("README.md", "# Harbor\n"), ("main.py", "print(1)\n")] {
+            let tmp = std.r#test.TempDir.with_prefix("mute")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let at = tmp.path().clone()
+            ground.files.write_whole("$at/shop/$file", text)?
+            assert asks(mktg.shell.said(at, ["start", ".", "--json"])?).starts_with("What do you sell") && !core.disk.exists("$at/shop/${core.start.WORDS_FILE}")
+            // Whoever looks again is asked as well, and not sent to read the same folder once more.
+            assert asks(mktg.shell.said(at, ["start", "--dry-run", "--json"])?).starts_with("What do you sell")
+            let told = mktg.shell.said(at, ["start", "Rye bread for people in Bergen", "--json"])?
+            assert next_of(told) == "brand" && says(told).contains("Rye bread for people in Bergen")
+        }
+        let tmp = std.r#test.TempDir.with_prefix("mute")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = tmp.path().clone()
+        let state = "{\"version\":1,\"startedAt\":\"2026-03-01T09:00:00.000Z\",\"source\":{\"url\":\"https://harbor.example\"},\"read\":null"
+        ground.files.write_whole("$at/shop/marketing/start.json", "$state,\"unread\":\"it did not answer\"}")?
+        let closed = mktg.shell.said(at, ["start", "--dry-run", "--json"])?
+        assert says(closed) == "I tried https://harbor.example: it did not answer." && asks(closed).starts_with("I could not read your site.")
+        // Stopped before it knew: the same address is read, and nobody is asked for what stands there.
+        ground.files.write_whole("$at/shop/marketing/start.json", "$state}")?
+        let stopped = mktg.shell.said(at, ["start", "--dry-run", "--json"])?
+        assert runs(stopped) == "mktg start --json" && asks(stopped) == ""
+    }
+}
+
+/// A page that is built in the browser: a title, and no words.
+layer Line.OnlyATitle: core.calls.Line {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        let is_front = r.url == "https://harbor.example/"
+        ground.web.Answer { status: if is_front { 200 } else { 404 }, headers: [("content-type", "text/html")], body: std.bytes.of_str(if is_front { "<title>Harbor</title><div id=\"root\"></div>" } else { "" }) }
+    }
+}
+layer Names: std.sys.Dns { fn resolve(_host: str) -> Vec<str> fails { std.sys.DnsError } { ["203.0.113.7"] } }
+
+test "a site that holds only a title leads to a question, and is read again once they have answered" {
+    provide { mktg.shell.Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("title")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = tmp.path().clone()
+        ground.files.make_folder("$at/shop", 0o755)?
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "$at/home"), ("PATH", "/usr/bin:/bin"), ("STUDIO_PORT", "9")])?) } {
+            provide { core.Stock.None, Line.OnlyATitle, core.calls.Kept, mktg.place.At(.Some(at.clone()), "$at/mktg", "", ""), Names } {
+                let .Say(p) = mktg.shell.run(["start", "https://harbor.example", "--json"], "$at/shop") else { assert false; return }
+                let s = mktg.shell.Said { v: ground.js.or_null(p.text), exit: p.exit }
+                assert next_of(s) == "begin" && says(s).contains("hardly any words") && asks(s).starts_with("I could not read your site.")
+                let .Say(more) = mktg.shell.run(["start", "Rye bread for people in Bergen", "--json"], "$at/shop") else { assert false; return }
+                let told = mktg.shell.Said { v: ground.js.or_null(more.text), exit: more.exit }
+                assert next_of(told) == "brand" && says(told).starts_with("**Harbor.** Rye bread for people in Bergen")
+            }
+        }
+    }
+}
+
+test "whoever 0.19.0 sent on with nothing read is asked what they sell" {
+    provide { mktg.shell.Machine } {
+        for (words, next) in [("\n", "begin"), ("Rye bread for people in Bergen\n", "brand")] {
+            let tmp = std.r#test.TempDir.with_prefix("stuck")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let at = tmp.path().clone()
+            ground.files.write_whole("$at/shop/main.py", "print(1)\n")?
+            ground.files.write_whole("$at/shop/${core.start.WORDS_FILE}", words)?
+            ground.files.write_whole("$at/shop/marketing/start.json", "{\"version\":1,\"startedAt\":\"2026-03-01T09:00:00.000Z\",\"source\":{\"url\":\"https://harbor.example\",\"folder\":\".\"},\"read\":{\"at\":\"2026-03-01T09:00:00.000Z\",\"facts\":{},\"siteProblem\":\"HTTP 404\"}}")?
+            let s = mktg.shell.said(at, ["start", "--dry-run", "--json"])?
+            assert next_of(s) == next && says(s).contains("HTTP 404")
+            assert (asks(s) == "") == (next == "brand")
+        }
+    }
+}
+
+test "what they said is cut aloud, and another business does not take the card in silence" {
+    provide { mktg.shell.Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("said")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = tmp.path().clone()
+        ground.files.make_folder("$at/shop", 0o755)?
+        let long = "${std.text.repeat("We bake rye bread for people in Bergen. ", 40)}We close in March."
+        for extra in ["--dry-run", "--again"] { assert notes(mktg.shell.said(at, ["start", long.clone(), extra.clone(), "--json"])?).contains("first 1000 characters") }
+        assert notes(mktg.shell.said(at, ["start", "Rye bread for people in Bergen", "--again", "--json"])?) == ""
+        let card = CARD.replace("Harbor books a berth for a small boat (from: README.md)", "Rye bread for people in Bergen (from: what they told me)").replace("Free berths on a map, before you sail.", "Rye bread for people in Bergen.").replace("README.md", "what they told me")
+        assert next_of(mktg.shell.said(at, ["start", "brand", "--input", card, "--json"])?) == "is-this-you"
+        let other = mktg.shell.said(at, ["start", "We mend bicycles in Oslo", "--again", "--json"])?
+        assert notes(other).contains("the card stays as it was") && notes(other).contains("mktg start change")
+    }
+}
+
+test "the same post in another folder is no post of this one, and the person hears where it lies" {
+    provide { mktg.shell.Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("twin")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = tmp.path().clone()
+        let out = "$at/home/.mktg/send/outbox"
+        for name in ["shop", "stall"] {
+            ground.files.write_whole("$at/$name/README.md", "# Harbor\n\nHarbor books a berth for a small boat. It shows free berths on a map.\n")?
+            let _read = mktg.shell.said(at, ["start", ".", "--cwd", "$at/$name", "--json"])?
+            let _card = mktg.shell.said(at, ["start", "brand", "--input", CARD, "--cwd", "$at/$name", "--json"])?
+            let where_to = mktg.shell.said(at, ["start", "answer", "is-this-you", "--input", "{\"choice\":\"yes\",\"said\":\"yes, that is us\"}", "--cwd", "$at/$name", "--json"])?
+            let shown = core.shape.said(core.shape.child(core.shape.list(core.shape.child(core.shape.child(where_to.v, "next"), "question"), "answers")[0], "input"), "shown")
+            let there = mktg.shell.said(at, ["start", "answer", "first-post", "--input", "{\"choice\":\"whatsapp\",\"shown\":\"$shown\",\"said\":\"whatsapp\"}", "--cwd", "$at/$name", "--json"])?
+            assert next_of(there) == "first-post" && core.disk.names_or_none(out).len() == 1
+            if name == "shop" {
+                assert !says(there).contains("folder")
+                let done = mktg.shell.said(at, ["start", "answer", "first-post", "--input", "{\"choice\":\"out\",\"said\":\"done\"}", "--cwd", "$at/$name", "--json"])?
+                assert core.shape.texts(done.v, "done").contains("first-post")
+            } else {
+                assert says(there).starts_with("You sent these very words on WhatsApp already, from your folder \"shop\".") && asks(there) == "Is it out?"
+                assert core.shape.child(there.v, "live") is .Null && !core.shape.texts(there.v, "done").contains("first-post")
+            }
+        }
+    }
+}
+
+test "a folder that nobody may write in is no other agent at work" {
+    provide { mktg.shell.Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("closed")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = tmp.path().clone()
+        ground.files.make_folder("$at/shop", 0o755)?
+        assert ground.programs.run("/bin/chmod", ["500", "$at/shop"], 5_000, .None).code == .Some(0)
+        let s = mktg.shell.said(at, ["start", "Rye bread for people in Bergen", "--json"])?
+        assert ground.programs.run("/bin/chmod", ["700", "$at/shop"], 5_000, .None).code == .Some(0)
+        assert s.code() == "IO_ERROR" && s.exit == 1 && core.shape.said(core.shape.child(s.v, "error"), "message").contains("shop is not open to you")
     }
 }
 

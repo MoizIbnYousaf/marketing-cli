@@ -25,7 +25,8 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.local.Near } fail
     let shown = core.shape.yes(answer, "shown") && !c.shared.dry
     let next = if state == "faults" && !c.has("--anyway") { "Put these right and run $again again. It was not opened for the person." }
         else if shown || c.shared.dry { "" }
-        else { "No window of Studio is open, so nobody sees it yet. Run mktg studio --json, then $again again." }
+        // A page in a browser does not go anywhere by itself, so there the person opens it.
+        else { "No window of Studio is open, so it did not come up by itself. Give the person this link: http://localhost:${mktg.local.port(c.shared.cwd) ?? "3001"}${core.shape.said(answer, "at")}" }
     let out = std.json.object()
     if next != "" { out.push("next", ground.js.of(next)) }
     if c.shared.dry { out.push("dryRun", .Bool { value: true }) }

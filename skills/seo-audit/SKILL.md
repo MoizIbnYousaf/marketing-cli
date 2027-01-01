@@ -91,7 +91,7 @@ The plan shows it, and the person's yes there starts it: change nothing before. 
 
 ### 5. Fix and check again
 
-After the yes, `mktg grow move <its id>` begins it. Fix in the code when you have it, one kind of fault at a time. Then run `mktg seo health` again and read `before`. Only what it no longer finds is fixed.
+After the yes, `mktg grow move <its id>` begins it. Fix in the code when you have it, one kind of fault at a time. Then run the same `mktg seo health` command again, with the same flags (`--strict` too), and read `before`. Only what it no longer finds is fixed. A plain check says nothing about the faults that only `--strict` looks for.
 
 ## When something is missing
 

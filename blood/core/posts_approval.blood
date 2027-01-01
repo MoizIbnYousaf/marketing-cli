@@ -386,7 +386,7 @@ fn Saved.not_perhaps_out(p: Saved, versions: Vec<SavedVersion>, not_out: Vec<Not
     }
     if names.len() == 0 { return }
     fail core.conflict("The ${std.text.join(names, " and ")} version may be out already. Look there first, then say if it is there"
-        "It is there: POST /api/posts/${p.id}/found. It is not: /retry to send it or /skip to leave it out, with notOut")
+        "It is there: POST /api/posts/${p.id}/found. It is not: POST /api/posts/${p.id}/retry to send it, or POST /api/posts/${p.id}/skip to leave it out, with notOut")
 }
 
 @derive(std.Copy, std.Eq)

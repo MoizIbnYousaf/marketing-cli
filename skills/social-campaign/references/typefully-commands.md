@@ -91,7 +91,7 @@ If you change only one account’s text in a multi-platform draft, pass `--platf
 
 ## Examples
 
-See `references/examples.md` for the full example library (drafts, media, setup, scheduling). Quick essentials:
+See `references/typefully-examples.md` for the full example library (drafts, media, setup, scheduling). Quick essentials:
 
 ```bash
 # Create a tweet

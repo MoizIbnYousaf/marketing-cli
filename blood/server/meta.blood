@@ -1,8 +1,8 @@
 /// What Studio says about itself, and the login of the screens.
 namespace server.meta
 
-pub fn health(app: server.routes.App) -> http.Response needs { http.SseHub, std.sys.Clock } {
-    server.answer.of(200, Health { version: app.table.version.clone(), ts: core.now(), subscribers: server.live.listeners() })
+pub fn health(app: server.routes.App) -> http.Response needs { http.SseHub, server.live.Audience, std.sys.Clock } {
+    server.answer.of(200, Health { version: app.table.version.clone(), ts: core.now(), subscribers: server.live.their_pages() })
 }
 @derive(std.Json)
 struct Health { ok: bool = true, version: str, ts: str, subscribers: u64 }

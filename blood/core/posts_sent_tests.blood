@@ -459,6 +459,27 @@ test "a choice is part of the yes, and a service that cannot do it does not get 
     } }
 }
 
+test "a place that nothing sends to does not reach the person, until they say who posts there" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let made = create(core.draft(["bluesky", "twitter"]), false)?
+        let nowhere = "INVALID_ARGS mktg knows no place called twitter, so nothing would send that version"
+        assert core.no((try ready(made.id, "cmo", .None, .None, false))) == nowhere
+        assert core.stored("SELECT status FROM posts")? == "working"
+        // Nor does a yes reach one that was never marked ready, or that has waited for it since an older version.
+        assert core.no((try approve(made.id, Yes { rev: 1 }, core.passed_by("cmo", "yes")))) == nowhere
+        core.sql.script("UPDATE posts SET status = 'needs_you'")?
+        assert core.no((try approve(made.id, Yes { rev: 1 }, core.YOU))) == nowhere && core.stored("SELECT status, approved_at FROM posts")? == "needs_you -"
+        // An agent sends an email and a blog itself.
+        for known in ["x", "email", "blog"] { assert ready(create(core.draft([known.clone()]), false)?.id, "cmo", .None, .None, false)?.status == .NeedsYou }
+        // To ask first is no answer to who sends it.
+        let _ = core.rules.set("twitter", .Some(0), .Same, core.YOU)?
+        assert (try ready(made.id, "cmo", .None, .None, false)) is .Err(_)
+        let _ = core.rules.set("twitter", .None, .Gone, core.YOU)?
+        assert ready(made.id, "cmo", .None, .None, false)?.status == .NeedsYou && approve(made.id, Yes { rev: 1 }, core.YOU)?.status == .Scheduled
+    } }
+}
+
 test "one that the platform would refuse does not reach the person" {
     provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
         core.tables.bring_up()?

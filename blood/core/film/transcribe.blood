@@ -94,10 +94,7 @@ const HOURS: u64 = 12 * 3_600_000
 /// What is missing on this computer, all of it at once.
 pub fn Order.ready(o: Order, home: str) needs { std.sys.Env, std.sys.Fs } fails { core.Refusal } {
     let lacks: Vec<(str, str)> = []
-    for (tool, fix, needed) in [
-        ("whisper-cli", "brew install whisper-cpp (or build from github.com/ggml-org/whisper.cpp)", true), ("ffmpeg", "brew install ffmpeg", true)
-        ("yt-dlp", "brew install yt-dlp", o.source.from is .Web { .. })
-    ] { if needed && std.sys.which(tool, .BinaryOnly) is .None { lacks.push((tool.clone(), fix.clone())) } }
+    for (tool, needed) in [("whisper-cli", true), ("ffmpeg", true), ("yt-dlp", o.source.from is .Web { .. })] { if needed && std.sys.which(tool, .BinaryOnly) is .None { lacks.push((tool.clone(), core.ready.get(tool))) } }
     if lacks.len() > 0 {
         let fixes: Vec<str> = [lacks[0].1.clone(), "Run `mktg doctor` to see all missing dependencies"]
         for i in 1..lacks.len() { fixes.push("${lacks[i].0}: ${lacks[i].1}") }
@@ -105,10 +102,10 @@ pub fn Order.ready(o: Order, home: str) needs { std.sys.Env, std.sys.Fs } fails 
     }
     let file = model_file(home, o.model)
     if !core.disk.is_file(file) {
-        fail core.missing("whisper model '${o.model}'", ["Expected at $file"
-            "Download: mkdir -p ~/.mktg/transcribe/models && curl -L -o $file https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-${o.model}.bin"])
+        fail core.missing("whisper model '${o.model}'", ["Expected at $file", "Download: ${download(file, o.model)}"])
     }
 }
+priv fn download(file: str, model: str) -> str { "mkdir -p ~/.mktg/transcribe/models && curl -L -o $file https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-$model.bin" }
 
 /// Everything is made in a folder of its own and gets its place at the end, so a run that fails leaves no half
 /// transcript and spoils no old one.
@@ -122,18 +119,19 @@ pub fn Order.heard(o: Order, home: str) -> Heard needs { core.media.Tools } fail
 
 priv fn Order.in_folder(o: Order, work: str, model: str) -> Heard needs { core.media.Tools } fails { core.Refusal, std.sys.IoError } {
     let recording = match o.source.from { .File { path } => path.clone(), .Web { url } => fetched(url, o.folder)? }
+    can_be_heard(recording)?
     let files = outputs(recording, o.folder)
     let (whole, speech) = (std.path.join(work, "whole.wav"), std.path.join(work, "speech.wav"))
     let pauses = core.pauses.report()
     let filter = "${core.pauses.REPORT},dynaudnorm,afftdn=nf=-25"
-    told("ffmpeg", ["-nostdin", "-hide_banner", "-i", recording, "-af", filter, "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", "-y", whole.clone()], { l => pauses.line(l) })?
+    told("ffmpeg", ["-nostdin", "-hide_banner", "-i", recording, "-af", filter, "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", "-y", whole.clone()], { l => pauses.line(l) }, { _ => .None })?
     let (kept, seconds) = pauses.cut(whole, speech)?
     let sentences: Vec<Vec<core.captions.Segment>> = []
     if kept.len() > 0 {
         told("whisper-cli", [
             "-m", model.clone(), "-f", speech.clone(), "-t", "${o.threads}", "--language", o.language.clone(), "--output-json-full", "--output-file", speech.clone()
             "--suppress-nst", "--no-fallback", "--max-context", "0", "--entropy-thold", "2.8", "--logprob-thold", "-1.0"
-        ], { _ => () })?
+        ], { _ => () }, { said => unloaded(said, model, o.model) })?
         let said = std.sys.Fs.read("$speech.json") catch { std.sys.IoError { .. } => fail broken("whisper-cli completed but wrote no $speech.json") }
         for s in words_of(said) ?? fail broken("whisper-cli wrote an answer that cannot be read. Its version may be too old") { sentences.push(core.pauses.count_back(s, kept)) }
     }
@@ -154,11 +152,32 @@ priv fn Order.in_folder(o: Order, work: str, model: str) -> Heard needs { core.m
     Heard { transcript, segments, seconds, language: o.language.clone(), files: Files { wav: if o.keep { files.wav.clone() } else { .None }, srt: files.srt.clone(), txt: files.txt.clone() }, warnings }
 }
 
+/// A recording without sound, or a file that is none, is told in plain words before FFmpeg and Whisper begin. Without
+/// ffprobe they begin, and say it in theirs.
+priv fn can_be_heard(path: str) needs { core.media.Tools } fails { core.Refusal } {
+    let probe = core.media.probe(path) catch { why => if why.is_damaged { fail why.of(path) } else { return } }
+    if !probe.has_audio { fail silent(path) }
+}
+fn silent(path: str) -> core.Refusal {
+    core.invalid("$path has no sound, so there is nothing to write down", ["Take the version that has its sound, and run this again", "See what is in it: mktg media probe ${core.say.shell_word(path)} --json"])
+}
+
+/// Whisper says so when the file of its model is cut off or is something else, as after a download that stopped.
+fn unloaded(said: str, file: str, model: str) -> Option<core.Refusal> {
+    if !said.contains("failed to load model") { return .None }
+    .Some(core.Refusal {
+        code: "MISSING_DEPENDENCY", exit: 3, message: "Whisper cannot load its model '$model'. The file is damaged, or its download stopped halfway: $file"
+        fixes: ["Download it again: ${download(file, model)}", "Then run this again"]
+    })
+}
+
 priv fn broken(why: str) -> core.Refusal { core.invalid("Transcription failed: $why", ["Check source accessibility", "Run `mktg doctor`"]) }
 
-priv fn told(program: str, args: [str], line: |str| -> () from { line }) needs { std.sys.Clock, std.sys.Process } fails { core.Refusal } {
+/// `known`: what its last words mean, when that can be said better.
+priv fn told(program: str, args: [str], line: |str| -> () from { line }, known: |str| -> Option<core.Refusal> from { known }) needs { std.sys.Clock, std.sys.Process } fails { core.Refusal } {
     let ran = ground.programs.heard(program, args, HOURS, line)
     if ran.code == .Some(0) { return }
+    if known(ran.err) is .Some(r) { fail r }
     let how = if ran.code is .Some(c) { "exit $c" } else if ran.timed_out { "stopped after 12 hours" } else { "stopped" }
     fail broken("$program failed ($how): ${ground.programs.last_of(ground.text.trim(ran.err), 1_000)}")
 }

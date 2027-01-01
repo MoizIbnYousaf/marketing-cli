@@ -35,12 +35,18 @@ const MANIFESTS: [str; 11] = [
 ]
 const CHANGELOG: str = "CHANGELOG.md"
 
-/// Looks, and changes nothing.
+/// Looks, and changes nothing. The steps and the files are those of marketing-cli itself, so another package is
+/// refused here, and a dry run promises it nothing.
 pub fn plan(root: str, bump: Bump) -> Plan needs { Tools } fails { core.Refusal } {
     let path = "$root/package.json"
-    let .Some(text) = core.disk.text(path)? else { fail core.not_found("package.json at $path", ["Run mktg release from a package root, or pass --cwd <path>"]) }
+    let .Some(text) = core.disk.text(path)? else { fail core.not_found("package.json at $path", ["Run mktg release in the marketing-cli repository, or pass --cwd <path>"]) }
     let of = ground.js.or_null(text)
     if !core.shape.is_object(of) { fail core.invalid("package.json is not valid JSON", []) }
+    if !core.disk.is_file("$root/blood/workspace.blood") {
+        fail core.invalid("mktg release is for the marketing-cli repository itself, and $root is another project. Nothing was changed", [
+            "To release a package of your own: npm version ${bump.word()}, and then npm publish", "In the marketing-cli repository: mktg release ${bump.word()} --dry-run --json"
+        ])
+    }
     let old = core.shape.text(of, "version") ?? "0.0.0"
     let numbers = core.semver.numbers(old)
     if numbers.is_empty() { fail core.invalid("package.json says version ${std.json.encode(old.clone())}, which is none that can be raised", ["Write one like 1.2.3 in package.json"]) }

@@ -182,7 +182,7 @@ pub struct CompetitorGap {
 /// True when an answer names or cites at least one tracked competitor while neither naming nor citing the own brand.
 pub fn is_competitor_gap(answer: Answer, s: Setup) -> bool needs { ground.text.Icu } {
     if answer.state != .Answered { return false }
-    if answer.names_brand(s.brand.name) { return false }
+    if answer.names_brand(s.brand.name) || answer.recommends(s.brand.name) { return false }
     if s.brand.domain != "" && answer.cites(s.brand.domain) { return false }
     for c in s.competitors {
         if answer.names_brand(c.name) { return true }

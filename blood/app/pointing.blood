@@ -272,7 +272,7 @@ pub fn about_field(s: Studio, mut v: ui.View<Msg>, f: AboutField, wide: f32, hig
     let look = s.look
     let across = std.f32.min(FIELD_WIDE, wide - 16.0)
     let has_along = (s.along.lookup(f.at) ?? []).len() > 0
-    let tall = 20.0 + LINE + 8.0 + 44.0 + (if has_along { ALONG + 14.0 } else { 0.0 }) + foot
+    let tall = 20.0 + LINE + 8.0 + (if s.is_tab { 16.0 + 4.0 * LINE + (if s.can_connect { 52.0 } else { 0.0 }) } else { 44.0 }) + (if has_along { ALONG + 14.0 } else { 0.0 }) + foot
     let (under_it, over_it) = (f.by.y + f.by.h + 8.0, f.by.y - 8.0 - tall)
     let x = std.f32.clamp(f.by.x, 8.0, std.f32.max(wide - across - 8.0, 8.0))
     let y = std.f32.clamp(if under_it + tall + 8.0 <= high || over_it < 8.0 { under_it } else { over_it }, 8.0, std.f32.max(high - tall - 8.0, 8.0))
@@ -283,7 +283,7 @@ pub fn about_field(s: Studio, mut v: ui.View<Msg>, f: AboutField, wide: f32, hig
             v.row("of", ui.Box { w: .Fill, h: .Fixed(LINE), align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v => cut(mut v, "is", f.label, across - 28.0, TEXT, 13.0, look.ink_3) }
             v.spacer("a", .Fill, .Fixed(8.0))
             words_along(s, mut v, f.at)
-            say_row(s, mut v, f.at, f.hint, f.leave.clone())
+            if s.is_tab { no_talk_here(s, mut v, across - 20.0) } else { say_row(s, mut v, f.at, f.hint, f.leave.clone()) }
             body(mut v, across - 28.0)
         }
     }

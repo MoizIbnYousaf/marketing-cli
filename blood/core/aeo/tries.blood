@@ -72,7 +72,7 @@ pub fn plan_try(root: str, n: Now, engine: core.sources.Engine, typed: Option<st
     let totals = totals_of(prices)?
     let say = if todo.is_empty() { "${if all.len() == 1 { "This was" } else { "These were" }} tried on ${name_of(engine)} today already, so it costs nothing" } else if totals.is_empty() { std.text.join(blocked, "; ") } else {
         let more = if times > 1 { ". Each is asked once more when it did not look on the web, and this covers that" } else { "" }
-        "${core.say.count(todo.len(), "question", "questions")} to ${name_of(engine)}. ${std.text.join([t.say.clone() for t in totals], ". ")}$more"
+        "${core.say.count(todo.len(), "question", "questions")} to ${name_of(engine)}. ${std.text.join([t.say.clone() for t in totals], ". ")}$more${what_else(prices, [(engine, q.text.clone()) for q in todo], country)?}"
     }
     .{ list: .{ engine, questions: todo.len(), prices, totals, say }, country, brands: if set is .Some(s) { s.everyone() } else { [] }, todo, there }
 }

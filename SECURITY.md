@@ -19,48 +19,38 @@ mktg runs commands on behalf of AI agents. The agent is not a trusted operator. 
 
 ## Input validation
 
-Every input passes through a validation pipeline before reaching any file system or command operation. All validators return `{ ok, message }` and never throw.
+Paths, names and JSON that an agent or a file gives are checked before anything is read, written or run. What fails a check is refused with exit code `2` and a message that says why, or with the matching HTTP status in Studio.
 
 ### Path safety
 
-**`sandboxPath(root, untrusted)`**: Resolves a path and verifies it stays within the project root.
+**A path inside the project** goes through `core.project.inside` ([`blood/core/files/project.blood`](blood/core/files/project.blood)) or directly through `ground.inside.path` ([`blood/ground/inside.blood`](blood/ground/inside.blood)). It refuses:
 
-- Rejects absolute paths (`/etc/passwd` → blocked)
-- Rejects traversal (`../../.ssh/id_rsa` → blocked)
-- Rejects symlink escapes (symlink pointing outside root → blocked)
-- What `mktg` keeps goes into `brand/`, `marketing/`, `teardowns/`, `.seo/`, `.aeo/` and `.mktg/`
+- an absolute path (`/etc/passwd`)
+- every path with `..` in it (`../../.ssh/id_rsa`)
+- a symbolic link in any part of the path
 
-**`detectDoubleEncoding(input)`**: Catches percent-encoding bypass attempts.
+`ground.inside.open` looks again at where the open file really lies, so a folder that is swapped for a link in between does not help.
 
-- Blocks double-encoded sequences (`%252e%252e` → would decode to `..`)
-- Blocks single-encoded path characters (`%2f` → `/`, `%5c` → `\`, `%2e` → `.`)
-- Blocks null-byte injection (`%00`), CRLF injection (`%0a`, `%0d`), tab injection (`%09`)
-- Case-insensitive; `%2E` and `%2e` are both caught
+**A file that Studio shows** goes through `core.inside.find` and `core.inside.open` ([`blood/core/files/inside.blood`](blood/core/files/inside.blood)). Here a link is fine as long as it stays inside the project. Hidden files and folders and `node_modules` are refused, because the folder also holds keys.
+
+**A hidden dot or slash** is refused by `core.say.refuse_encoded` ([`blood/core/words/say.blood`](blood/core/words/say.blood)) in `core.project.inside`, and for the files of the rights register, the schedule and the inventory:
+
+- encoded twice (`%252e`)
+- encoded once: `%2e`, `%2f`, `%5c`, `%00`, `%09`, `%0a` and `%0d`, in capitals or not
+
+What `mktg` keeps goes into `brand/`, `marketing/`, `teardowns/`, `.seo/`, `.aeo/` and `.mktg/`. A few commands that only read take a full path from anywhere on your computer, such as `mktg lint copy /path/to/draft.md`.
 
 ### Text inputs
 
-**`rejectControlChars(input)`**: Strips the attack surface from text fields.
+**`core.say.refuse_control`** refuses control characters: bytes 0 to 31 except tab and line breaks, 127, and U+0080 to U+009F. Nothing is cut out silently.
 
-- Blocks bytes `0x00`–`0x08`, `0x0B`, `0x0C`, `0x0E`–`0x1F` (C0 controls)
-- Blocks `0x7F` (DEL) and `0x80`–`0x9F` (C1 controls)
-- Allows tabs (`0x09`) and newlines (`0x0A`, `0x0D`), which are needed for markdown content
-
-**`validateResourceId(id)`**: Constrains skill names, brand file names, and command names.
-
-- Allows only `[a-z0-9][a-z0-9._-]*`
-- Rejects `?`, `#`, `%`, spaces, slashes, uppercase, and unicode
-- Enforces 128-character maximum length
+**`core.resource_id`** ([`blood/core/refusal.blood`](blood/core/refusal.blood)) checks names that may end up in a path, such as those of ad campaigns, email templates and tools: lowercase letters, digits, `.`, `_` and `-`, beginning with a letter or digit, 128 characters at most.
 
 ### JSON inputs
 
-**`parseJsonInput(raw)`**: Parses agent-supplied JSON with safety limits.
-
-- Enforces 64KB size limit
-- Detects prototype pollution (`__proto__`, `constructor` keys → rejected)
-
-### Combined pipeline
-
-**`validatePathInput(input)`**: Chains all path-relevant validators in sequence: control character rejection, double-encoding detection, then sandbox path resolution. One call, all checks.
+- `--input` takes at most 64 KB ([`blood/mktg/call.blood`](blood/mktg/call.blood)). So does a request to Studio, unless its schema allows more, as for a picture ([`blood/server/body.blood`](blood/server/body.blood)).
+- The keys `__proto__` and `constructor` are refused.
+- Studio checks each body against the schema of its address. A field that the schema does not name is refused.
 
 ## Your yes
 
@@ -74,9 +64,21 @@ What goes public, reaches people, changes an account or costs money needs a yes 
 - An approval in `marketing/growth.json` counts only on the computer where it was given. It carries a mark made with a key in `~/.mktg/yes/`, so a project from somebody else cannot bring its own.
 - A project's `.env.local` cannot set a standing yes, or say that a yes came from Studio.
 - A yes given in Studio goes along with the one command that Studio starts, and holds for no other.
-- What is the person's to do in Studio takes a yes from an agent by the same rule, and Activity shows their words. Four things take none and are only in the window: connecting an account, letting posts go out without asking, a higher monthly limit, and what they have seen.
+- What is the person's to do in Studio takes a yes from an agent by the same rule, and Activity shows their words. Five things take none and are only for the person in Studio: connecting an account with a key they type, letting posts go out without asking, a higher monthly limit, saying whether the CMO is right about something it doubts, and what they have seen.
+- Studio in a browser that is not connected refuses every yes, and what only the person may do, with `403 TERMINAL_ONLY` ([`blood/server/browser_policy.blood`](blood/server/browser_policy.blood)). That also covers a message to the CMO. See [A connected browser](#a-connected-browser).
 - `mktg seo`, `mktg aeo` and `mktg leads` spend inside a monthly limit instead. Only the person can raise it, in Studio, and without one nothing paid is asked. It is in `~/.mktg/spending.json`.
 - Scripts inside a skill, such as the Typefully one, are not `mktg` commands and ask for nothing.
+
+## A connected browser
+
+An agent can open Studio's address in a browser of its own, so the address alone proves nothing. A browser counts as yours when Studio opened the page in it ([`blood/server/guard.blood`](blood/server/guard.blood)).
+
+- Studio opens a link that works once and for 60 seconds. It gives that browser a cookie (`HttpOnly`, `SameSite=Strict`). The secret in it is new at each start and is only in Studio's memory, so a connection ends when Studio stops.
+- Studio opens the link only in the default browser, or in a well-known one that you named, such as Safari. A browser named by a path, or any other app, gets the plain address and is not connected. What `mktg studio` prints and its JSON have only the plain address.
+- **Connect this browser** makes Studio open such a link in your default browser. An agent that presses it in its own browser connects yours, not its own.
+- Only presses in the page count. A direct call to the API with the cookie is refused as before, and so are keys and passwords in every browser.
+
+**What it does not do.** An agent that controls your own browser, for instance through an extension, can press Connect there, and then every other button. So can any program that can read that browser's cookies, and any other server on `localhost` that you open in that browser, because a browser sends a cookie to every port. When an agent runs a Google Chrome of its own, macOS can hand the link to that one instead of yours: look which browser the page opened in. A program that runs under your account can also take the link before the browser does: from the list of running programs, or by standing in for the program that opens it. Such a program could already use your keys without mktg. Do not let an agent drive the browser in which Studio is connected, and close Studio when you want the connection gone.
 
 ## Exit codes
 

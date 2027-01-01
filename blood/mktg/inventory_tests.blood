@@ -21,6 +21,9 @@ test "inventory json ranks clips, unknown stays null, and a dry run writes nothi
                 let dry = mktg.call.Shared { json: true, cwd: shop.clone(), dry: true }
                 let preview = run(mktg.call.Call { shared: dry, flags: flags.clone(), words: ["import"] })?
                 assert ground.js.parse(preview.json)?.get_view("dryRun") is .Some(_)
+                // A look at a project without a database finds nothing, and leaves none behind.
+                let look = run(mktg.call.Call { shared: mktg.call.Shared { json: true, cwd: shop.clone(), dry: false }, flags: Map.new(), words: [] })?
+                assert core.shape.list(ground.js.parse(look.json)?, "posts").is_empty() && core.disk.names("$shop")? == ["marketing"]
                 provide { core.tables.Kept(core.tables.file(shop)), core.Live.Nobody } {
                     core.tables.bring_up()?
                     assert core.sql.rows("SELECT COUNT(*) AS n FROM inventory_posts", [])?.int(0, "n") == 0
@@ -41,6 +44,30 @@ test "inventory json ranks clips, unknown stays null, and a dry run writes nothi
                 assert core.shape.child(posts[3], "rate") is .Null
                 assert core.shape.child(core.shape.child(posts[3], "metrics"), "impressions") is .Null
                 assert done.display is .Some(text) && text.contains("1001") && !text.contains("\u{2014}")
+            }
+        }
+    }
+}
+
+test "with another path for the database, a look reads what the import wrote there" {
+    provide { std.os.Libc, std.sys.Host, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, ground.p256.Security, core.tables.Steps, mktg.place.Files, mktg.inside.Files, core.Stock.None } {
+        let tmp = std.r#test.TempDir.with_prefix("mktg-inventory-path")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let shop = "${tmp.path()}/shop"
+        std.sys.Fs.make_dir_all("$shop/data")?
+        std.sys.Fs.write("$shop/posts.json", std.sys.Fs.read("core/inventory/normalized.json")?)?
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "${tmp.path()}/home"), ("MKTG_STUDIO_DB", "$shop/data/mine.db")])?), mktg.place.At(.Some(tmp.path().clone()), "$shop/mktg", "", "") } {
+            provide { core.Place.At(shop.clone(), "${tmp.path()}/home"), core.calls.Line.Shut, core.calls.Kept, core.platforms.Direct(std.sys.Env.snapshot()) } {
+                let shared = mktg.call.Shared { json: true, cwd: shop.clone(), dry: false }
+                let flags: Map<str, Vec<str>> = Map.new()
+                flags.insert("--file", ["posts.json"])
+                flags.insert("--channel", ["x"])
+                let _ = run(mktg.call.Call { shared: shared.clone(), flags, words: ["import"] })?
+                let look = run(mktg.call.Call { shared: shared.clone(), flags: Map.new(), words: [] })?
+                assert core.shape.list(ground.js.parse(look.json)?, "posts").len() == 4
+                let one = run(mktg.call.Call { shared, flags: Map.new(), words: ["show", "1001"] })?
+                assert core.shape.said(ground.js.parse(one.json)?, "remoteId") == "1001"
+                assert !core.disk.exists("$shop/marketing.db")
             }
         }
     }

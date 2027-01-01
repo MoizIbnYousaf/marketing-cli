@@ -15,3 +15,16 @@ test "an empty word behind a flag is meant for it, and no word of its own" {
     let c = read(Shared { json: true, cwd: "/" }, ["run", "--max-credits", "", "breadbox.example", "--dry", ""], ground.js.or_null("{\"flags\":[{\"name\":\"--dry\",\"type\":\"boolean\"}]}"))
     assert c.has("--max-credits") && c.text("--max-credits") is .None && c.words == ["run", "breadbox.example", ""]
 }
+
+test "an example that nobody filled in is named, and a plain mistake in the JSON is not taken for one" {
+    for (text, named) in [
+        ("{\"days\":<30>,\"now\":<25: the goal number today>}", "<30>"), ("{...}", "{...}"), ("{\"a\": ...}", "..."), ("{\"say\":\"a <b>\",\"worth\":<1 to 5>}", "<1 to 5>")
+    ] {
+        let .Err(r) = try json(.Some(text.clone()), "Invalid --input JSON: ", []) else { assert false; return }
+        assert r.exit == 2 && r.message == "Invalid --input JSON: The JSON still says $named, which is the example. Write the real answer there"
+    }
+    for text in ["{\"say\":\"a <b> ...\",}", "{\"a\" 1}", "{"] {
+        let .Err(r) = try json(.Some(text.clone()), "", []) else { assert false; return }
+        assert r.message == "Invalid JSON"
+    }
+}

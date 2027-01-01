@@ -66,3 +66,68 @@ test "malformed Authorization never disables is_browser_cookie and is_person req
         }
     }
 }
+
+test "a link connects once and soon, and the one before it does no more" {
+    provide { ground.hash.CommonCrypto, Door.With(At { port: 4900 }, std.Redacted.new<str>("made up")) } {
+        assert Door.redeem("") is .None && Door.redeem("0".repeat(64)) is .None
+        let code = Door.invite("/posts/7") ?? ""
+        assert code.len() == 64
+        // Not two pages for two presses.
+        assert Door.invite("/posts/7") is .None
+        assert Door.redeem("0".repeat(64)) is .None && Door.redeem(code) == .Some("/posts/7")
+        assert Door.redeem(code) is .None && Door.redeem("") is .None
+    }
+    let one = Invite { code: std.Redacted.new<str>("abc"), page: "/", made: 100 * NANO }
+    assert one.opens("abc", 101 * NANO) && one.opens("abc", 159 * NANO) && !one.opens("abc", 160 * NANO) && !one.opens("abd", 101 * NANO)
+    assert one.is_recent(102 * NANO) && !one.is_recent(103 * NANO)
+    assert !(Invite { is_used: true, ..one.clone() }).opens("abc", 101 * NANO)
+}
+
+test "a link leads to a page of this Studio and nowhere else" {
+    for page in ["/", "/posts/7", "/leads/all", "/aeo/answers?of=3"] { assert page_of(page) == page }
+    for page in ["", "posts", "//evil.example", "/\\evil.example", "https://evil.example", "/a\r\nSet-Cookie: x=1", "/a b", "/connect/abc", "/é", "/${"a".repeat(600)}"] { assert page_of(page) == "/" }
+}
+
+/// Says who asks, as [[Probe]] does.
+layer Asks: http.Exchange needs { Door } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { b.add(.Get, "/who", 1u32, http.RoutePolicy {})? }
+    fn check_head(_meta: http.RequestMeta, _req: http.Request) -> http.ExchangeHeadVerdict { .Proceed }
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome { .Reply(http.Response.text(200, "${is_connected(req)} ${is_opened(req)}")) }
+    fn pull(_meta: http.RequestMeta, _flight: http.FlightId, mut _out: std.bytes.Bytes) -> http.PullStep { .Done }
+    fn on_close(_meta: http.RequestMeta, _reason: http.StreamCloseReason) {}
+}
+priv fn held() -> str needs { Door } { (Door.yours().split(";"))[0].clone() }
+priv fn asks(cookie: str, more: Vec<(str, str)>) -> str needs { http.Exchange } {
+    let req = http.TestReq.get("/who").host("localhost:4900").header("cookie", cookie)
+    for (name, value) in more { req = req.header(name, value) }
+    http.call_exchange(req).body_text() ?? ""
+}
+
+test "a browser is theirs with the secret of this start, at this port, and never for an agent" {
+    provide { ground.hash.CommonCrypto } {
+        let before = provide { Door.With(At { port: 4900 }, std.Redacted.new<str>("made up")) } { held() }
+        provide { Door.With(At { port: 4900 }, std.Redacted.new<str>("made up")), Asks } {
+            let own = held()
+            assert own.starts_with("mktg_studio_yours_4900=") && Door.yours().ends_with("; HttpOnly; SameSite=Strict; Path=/")
+            let page: Vec<(str, str)> = [("sec-fetch-site", "same-origin")]
+            assert asks("a=b; $own", page).starts_with("true") && asks(own, [("sec-fetch-site", "none")]).starts_with("true")
+            // The same token, and a start before.
+            assert before != own && asks(before, page).starts_with("false")
+            for cookie in ["", "mktg_studio_yours_4900=", "mktg_studio_yours_4901=${own[23..own.len()]}", "mktg_studio_session=${own[23..own.len()]}"] { assert asks(cookie, page).starts_with("false") }
+            // Another page on this computer, and whoever says nothing about itself.
+            for site in ["same-site", "cross-site"] { assert asks(own, [("sec-fetch-site", site.clone())]).starts_with("false") }
+            assert asks(own, []).starts_with("false")
+            assert asks(own, [page[0].clone(), ("authorization", "Bearer made up")]).starts_with("false") && asks(own, [page[0].clone(), ("x-studio-agent", "codex")]).starts_with("false")
+        }
+    }
+}
+
+test "a link that connects is followed only where somebody opens it from outside of every page" {
+    provide { ground.hash.CommonCrypto, Door.With(At { port: 4900 }, std.Redacted.new<str>("made up")), Asks } {
+        let opened: Vec<(str, str)> = [("sec-fetch-site", "none"), ("sec-fetch-mode", "navigate"), ("sec-fetch-dest", "document")]
+        assert asks("", opened).ends_with("true") && asks("", []).ends_with("true")
+        for (name, value) in [("sec-fetch-site", "same-origin"), ("sec-fetch-site", "cross-site"), ("sec-fetch-mode", "no-cors"), ("sec-fetch-dest", "iframe"), ("sec-purpose", "prefetch"), ("sec-purpose", "prefetch;prerender"), ("purpose", "prefetch")] {
+            assert asks("", [(name.clone(), value.clone())]).ends_with("false")
+        }
+    }
+}

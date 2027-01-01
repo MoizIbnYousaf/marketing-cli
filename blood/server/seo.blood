@@ -189,8 +189,8 @@ bundle Buys = { core.World, core.seo.Buying, server.live.Shows, std.tasks.Tasks 
 struct Answered<T: std.Json> { got: Option<T>, say: Option<str> }
 
 /// A dry run says what it would cost at the most, or what is in the way.
-priv fn price(a: server.asked.Asked, part: core.seo.Part) -> http.Response needs { core.seo.Buying } fails { core.Refusal } {
-    a.shown(std.json.encode(core.seo.price_now(core.Place.root(), part) catch { r => fail no(r) }))?
+priv fn price(a: server.asked.Asked, part: core.seo.Part, about: str = "") -> http.Response needs { core.seo.Buying } fails { core.Refusal } {
+    a.shown(std.json.encode(core.seo.price_now(core.Place.root(), part, about) catch { r => fail no(r) }))?
 }
 /// `note`: what to know about an answer that came.
 priv fn answer<T: std.Json + std.Clone>(a: server.asked.Asked, came: core.seo.Bought<T>, note: Option<str> = .None) -> http.Response needs { server.live.Shows } fails { core.Refusal } {
@@ -216,7 +216,7 @@ pub fn check_places(a: server.asked.Asked) -> http.Response needs { Buys } fails
     answer(a, core.seo.check_places(core.Place.root()) catch { r => fail no(r) })?
 }
 pub fn find_ideas(a: server.asked.Asked) -> http.Response needs { Buys } fails { core.Refusal } {
-    if a.dry { return price(a, .Ideas)? }
+    if a.dry { return price(a, .Ideas, a.maybe("words") ?? "")? }
     let came = core.seo.find_ideas(core.Place.root(), a.must("words")) catch { r => fail no(r) }
     let notes = if came is .Got(all) { core.seo.partial_notes(all) } else { [] }
     answer(a, came, notes.get_cloned(0))?
@@ -231,7 +231,7 @@ pub fn check_links(a: server.asked.Asked) -> http.Response needs { Buys } fails 
         let .Some(address) = core.site.address.typed(typed) else { fail core.invalid("\"${ground.text.first_units(typed, 80)}\" is not the address of a site", [FIX.clone()]) }
         other = .Some(core.site.address.site_of(address))
     }
-    if a.dry { return price(a, .Links)? }
+    if a.dry { return price(a, .Links, other ?? "")? }
     answer(a, core.seo.check_links(core.Place.root(), other) catch { r => fail no(r) })?
 }
 
@@ -240,7 +240,7 @@ priv fn log_research(input: core.seo.research_log.ResearchInput) needs { core.Wo
 }
 
 pub fn check_metrics(a: server.asked.Asked) -> http.Response needs { Buys } fails { core.Refusal } {
-    if a.dry { return price(a, .Metrics)? }
+    if a.dry { return price(a, .Metrics, std.text.join(a.texts("words") ?? [], ","))? }
     let root = core.Place.root()
     let words = a.texts("words") ?? []
     let came = core.seo.check_metrics(root, words) catch { r => fail no(r) }
@@ -252,7 +252,7 @@ pub fn check_metrics(a: server.asked.Asked) -> http.Response needs { Buys } fail
 }
 
 pub fn find_others(a: server.asked.Asked) -> http.Response needs { Buys } fails { core.Refusal } {
-    if a.dry { return price(a, .Competitors)? }
+    if a.dry { return price(a, .Competitors, std.text.join(a.texts("seeds") ?? [], ","))? }
     let root = core.Place.root()
     let seeds = a.texts("seeds") ?? []
     let came = core.seo.find_competitors(root, seeds) catch { r => fail no(r) }

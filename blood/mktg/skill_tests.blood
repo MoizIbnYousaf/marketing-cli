@@ -1,0 +1,26 @@
+namespace mktg.skill
+
+priv fn call(shop: str, words: [str]) -> mktg.call.Call { .{ shared: .{ json: true, cwd: shop.clone() }, flags: Map.new(), words: words.to_vec() } }
+
+test "a run is written down only for a skill that there is, and a registered one is listed" {
+    provide { std.os.Libc, std.sys.Host, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, mktg.place.Files, mktg.inside.Files, core.Stock.None } {
+        let tmp = std.r#test.TempDir.with_prefix("mktg-skill")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let shop = "${tmp.path()}/shop"
+        ground.files.write_whole("$shop/roast/SKILL.md", "---\nname: roast\ndescription: Name a new roast.\ntriggers:\n  - name a roast\n---\n# Roast\n")?
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "${tmp.path()}/home")])?), mktg.place.At(.Some(".."), "", "", "") } {
+            for wrong in ["does-not-exist", "roast"] {
+                let .Err(r) = try run(call(shop, ["log", wrong.clone()])) else { assert false; return }
+                assert r.code == "NOT_FOUND" && r.exit == 1
+            }
+            assert core.runs.all(shop)?.is_empty()
+            let _ = run(call(shop, ["register", "./roast"]))?
+            for right in ["roast", "brand-voice", "marketing-cli:brand-voice"] { let _ = run(call(shop, ["log", right.clone()]))? }
+            let kept = core.runs.all(shop)?
+            assert kept.len() == 3 && kept.count({ r => r.skill == "brand-voice" }) == 2
+            let all = ground.js.parse(mktg.list.run(call(shop, []))?.json)?
+            assert core.shape.list(all, "skills").view_of().any({ s => core.shape.said(s, "name") == "roast" && core.shape.yes(s, "installed") })
+            assert core.shape.count(all, "total") == core.shape.list(all, "skills").len()
+        }
+    }
+}

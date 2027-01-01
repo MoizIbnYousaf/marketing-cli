@@ -28,6 +28,7 @@ pub struct Page {
 
 /// One check of the site. `read`: the pages it read, and `fine` how many of them have nothing that stops or hurts.
 /// `stopped`: why it ended before every page was read. `closed`: pages that robots.txt closes, so they were not read.
+/// `strict`: it also looked for the faults of `--strict`. One that an older version kept does not say so.
 @derive(std.Json)
 pub struct Health {
     pub site: str
@@ -39,6 +40,7 @@ pub struct Health {
     pub stopped: Option<str>
     pub closed: u64
     pub pages: Vec<Page> = []
+    pub strict: bool = false
     /// The time before, on the same site.
     pub before: Option<Before>
 }

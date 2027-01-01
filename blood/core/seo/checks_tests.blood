@@ -1,7 +1,7 @@
 namespace core.seo
 
-test "all 39 fault ids are registered and known(id) resolves every one without panicking" {
-    assert FAULTS.len() == 39
+test "all 40 fault ids are registered and known(id) resolves every one without panicking" {
+    assert FAULTS.len() == 40
     let seen: std.BTreeSet<str> = std.BTreeSet.new()
     for f in FAULTS {
         assert seen.insert(f.id.clone())
@@ -20,6 +20,18 @@ fn not_quotable(tag: str, headers: Vec<(str, str)>) -> Vec<str> needs { ground.c
     let page = core.site.page.read(html("Harbor Coffee, roasted slowly", "Beans").replace("</head>", "$tag</head>"), at, headers)
     let seen = core.site.walk.Seen { address: at.clone(), status: 200, ms: 20, moved_to: .None, refused: false, say: .None, page: .Some(page), clicks: .Some(0) }
     [f.more.clone() ?? "" for f in find_faults(.{ start: at, seen: [seen], robots: .None, listed: .Some([]), closed: [], stopped: .None }) if f.id == "not-quotable"]
+}
+
+test "a page of which only the first part was read is told" {
+    provide { Computer, ground.cmem.CMemory } {
+        let at = "https://harbor.example/"
+        let seen = core.site.walk.Seen { address: at.clone(), status: 200, ms: 20, moved_to: .None, refused: false, say: .None, page: .Some(core.site.page.read(html("Harbor Coffee, roasted slowly", "Beans"), at, [])), clicks: .Some(0) }
+        for cut in [true, false] {
+            let found = find_faults(.{ start: at.clone(), seen: [core.site.walk.Seen { cut, ..seen.clone() }], robots: .None, listed: .Some([]), closed: [], stopped: .None })
+            assert found.any({ f => f.id == "too-big" }) == cut
+        }
+        assert known("too-big").level == .Hurts
+    }
 }
 
 test "a page that may not be quoted is told, and a short quote is no fault" {
@@ -136,4 +148,54 @@ test "a file that does not answer has repaired nothing, and neither has a fault 
     assert gone(before, checked_with(["unread-file"])) == 1
     // The other way round it is not new: the time before could not see it.
     assert gone(checked_with(["no-sitemap"]), checked_with(["unread-file"])) == 0
+}
+
+test "what the other check did not look for is neither fixed nor new" {
+    let strict = checked_with(["broken-page", "no-outgoing-links", "canonicalized-page", "redirect-loop", "rate-limited-page", "no-alt"])
+    strict.strict = true
+    // The same site without --strict: two faults have their usual name there, and three are not looked for.
+    let plain = checked_with(["long-way-round", "refused", "no-alt"])
+    assert gone(strict, plain) == 0 && gone(plain, strict) == 0
+    // Two strict checks do say it, and so does a plain one of what it looks for.
+    let repaired = checked_with(["no-alt"])
+    assert gone(strict, repaired) == 2
+    repaired.strict = true
+    assert gone(strict, repaired) == 5
+    // A check that read less knows nothing of the pages it did not get to, or of the site as a whole.
+    let whole = checked_with(["no-sitemap", "dead-link", "no-alt"])
+    whole.read = 9
+    let short = checked_with([])
+    short.stopped = .Some("It read 1 addresses, and 8 more were waiting")
+    short.pages = [Page { address: "https://harbor.example/", title: "", description: "", words: 0, schema: [] }]
+    assert gone(whole, short) == 1
+}
+
+test "a check that an older version kept is read, and says nothing of what it may not have looked for" {
+    let old = ground.js.ours("{\"site\":\"https://harbor.example/\",\"at\":\"2026-12-31T10:00:00Z\",\"read\":1,\"fine\":1,\"faults\":[],\"stopped\":null,\"closed\":0,\"before\":null}")
+    let Some(h) = ground.js.decoded<Health>(ground.js.compact(old)) else { assert false; return }
+    let now = checked_with(["broken-page", "no-alt"])
+    now.strict = true
+    assert !h.strict && gone(now, h) == 1
+}
+
+fn to(from: str, next: str) -> core.site.walk.Seen { .{ address: "https://harbor.example$from", status: 302, ms: 1, moved_to: .Some("https://harbor.example$next"), refused: false, say: .None, page: .None, clicks: .Some(0) } }
+test "a first page that leads back to itself is a circle, and one that leads on is none" {
+    assert circle_of([to("/", "/a"), to("/a", "/b"), to("/b", "/a")]) == .Some("https://harbor.example/ sends people in a circle, so no page opens: to /a, then /b, then /a")
+    assert circle_of([to("/", "/")]) == .Some("https://harbor.example/ sends people in a circle, so no page opens: to /")
+    assert circle_of([to("/", "/a")]) is .None && circle_of([]) is .None
+    let (bare, www) = ("https://harbor.example/", "https://www.harbor.example/")
+    let there = core.site.walk.Seen { moved_to: .Some(www.clone()), ..to("/", "/") }
+    let back = core.site.walk.Seen { address: www, ..to("/", "/") }
+    assert circle_of([there, back]) == .Some("$bare sends people in a circle, so no page opens: to https://www.harbor.example/, then $bare")
+}
+
+fn hop(from: str, next: str) -> core.site.walk.Seen { .{ address: from.clone(), moved_to: .Some(next.clone()), ..to("/", "/") } }
+fn long_ways(seen: Vec<core.site.walk.Seen>) -> Vec<str> {
+    let w = core.site.walk.Walk { start: seen[0].address.clone(), seen: seen.clone(), robots: .None, listed: .None, closed: [], stopped: .None }
+    [f.more.clone() ?? "" for f in find_faults(w) if f.id == "long-way-round"]
+}
+test "a long way between http, https and www shows the whole addresses, and one on the same site only the paths" {
+    let (plain, safe, www) = ("http://harbor.example/", "https://harbor.example/", "https://www.harbor.example/")
+    assert long_ways([hop(plain, safe), hop(safe, www)]) == ["$safe, then $www"]
+    assert long_ways([to("/a", "/b"), to("/b", "/c")]) == ["/b, then /c"]
 }

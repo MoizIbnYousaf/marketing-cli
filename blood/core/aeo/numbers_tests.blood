@@ -334,8 +334,8 @@ test "four pairs are too few, whatever the difference" {
 test "one verdict: what chance explains is no clear change, and nothing moves while too little stands side by side" {
     provide { Computer } {
         let s = shop(looking(10))
-        let before = check("2026-12-01", s, many("chatgpt", 10, 3))
-        assert compare_runs([before.clone(), check("2026-12-08", s, many("chatgpt", 10, 4))], s, []) is .Some(a) && a.named.way == .Noise && a.say == "No clear change: you are named in 4 of 10 answers, 3 of 10 before"
+        let before = check("2026-12-01", s, counted_now(many("chatgpt", 10, 3)))
+        assert compare_runs([before.clone(), check("2026-12-08", s, counted_now(many("chatgpt", 10, 4)))], s, []) is .Some(a) && a.named.way == .Noise && a.say == "No clear change: you are named in 4 of 10 answers, 3 of 10 before"
         // Eight of ten would be "more often", and 80% is not enough to tell.
         let .Some(b) = compare_runs([check("2026-12-01", s, many("chatgpt", 10, 0)), check("2026-12-08", s, many("chatgpt", 8, 8))], s, []) else { assert false; return }
         assert b.named.way == .TooFew && b.engines[0].named.way == .TooFew && b.trend is .Some(t) && t.status == .Incomplete && b.say == t.say && b.say.contains("8 of 10") && b.say.contains("90%")
@@ -356,7 +356,7 @@ test "whom they recommend is compared once this check is read" {
     }
 }
 
-fn by_model(model: Option<str>, named: u64) -> Vec<(str, Answer)> { [(key.clone(), Answer { model: model.clone(), ..a.clone() }) for (key, a) in many("claude", 6, named)] }
+fn by_model(model: Option<str>, named: u64) -> Vec<(str, Answer)> { [(key.clone(), Answer { model: model.clone(), names_by: .Some(NAMES_BY), ..a.clone() }) for (key, a) in many("claude", 6, named)] }
 test "another model is one line beside the change, and keeps no two answers apart" {
     provide { Computer } {
         let s = shop(looking(6), [.Claude])

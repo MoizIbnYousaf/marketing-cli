@@ -130,6 +130,21 @@ priv fn Ways.problem_of(w: Ways, address: str) -> Option<str> {
     if way.end is .Some(i) && w.seen[i].page is .Some(p) && p.hidden { .Some("asks not to be in search") } else { .None }
 }
 
+priv fn origin_of(address: str) -> str { if core.site.address.read(address) is .Some(u) { core.site.address.origin(u) } else { address.clone() } }
+/// What to say when the first address of a site never ends on a page.
+pub fn circle_of(seen: [core.site.walk.Seen]) -> Option<str> {
+    if seen.len() == 0 { return .None }
+    let w = ways(seen)
+    let way = w.follow(seen[0].address)
+    if !way.circle { return .None }
+    .Some("${seen[0].address} sends people in a circle, so no page opens: to ${std.text.join(way.on(), ", then ")}")
+}
+/// Where it goes on to. Between www and no www, or http and https, the paths are the same and say nothing.
+priv fn Way.on(way: Way) -> Vec<str> {
+    let is_far = way.stops.view_of().any({ s => origin_of(s) != origin_of(way.stops[0]) })
+    [if is_far { way.stops[i].clone() } else { path_of(way.stops[i]) } for i in 1..way.stops.len()]
+}
+
 pub fn find_faults(walk: core.site.walk.Walk) -> Vec<Finding> { find_faults_with(walk, false) }
 
 /// `strict`: also reports OpenSEO parity checks that split `refused`/`long-way-round` or flag 4xx/dead-end/canonicalized
@@ -173,6 +188,7 @@ pub fn find_faults_with(walk: core.site.walk.Walk, strict: bool) -> Vec<Finding>
         for s in walk.seen { if !s.refused && s.status >= 400 && s.status < 500 { out.push(.{ id: "broken-page", address: s.address.clone(), more: .Some("it answered ${s.status}") }) } }
     }
     for s in walk.seen { if !s.refused && (s.status == 0 || s.status >= 500) { out.push(.{ id: "down", address: s.address.clone(), more: .Some(s.say.clone() ?? "it answered ${s.status}") }) } }
+    for s in walk.seen { if s.cut && s.page is .Some(_) { out.push(.{ id: "too-big", address: s.address.clone() }) } }
     let dead: ground.by_name.ByName<Vec<str>> = ground.by_name.ByName.new()
     for r in read {
         for link in r.page.links {
@@ -233,9 +249,8 @@ pub fn find_faults_with(walk: core.site.walk.Walk, strict: bool) -> Vec<Finding>
         let way = w.follow(s.address)
         // A circle has no first address, so any of it will do.
         if !way.circle && (passed.contains(s.address) || way.stops.len() < 3) { continue }
-        let on = [path_of(way.stops[i]) for i in 1..way.stops.len()]
         let id = if strict && way.circle { "redirect-loop" } else { "long-way-round" }
-        out.push(.{ id, address: s.address.clone(), more: .Some("${std.text.join(on, ", then ")}${if way.circle { ", in a circle" } else { "" }}") })
+        out.push(.{ id, address: s.address.clone(), more: .Some("${std.text.join(way.on(), ", then ")}${if way.circle { ", in a circle" } else { "" }}") })
     }
     let .Some(listed) = walk.listed else { return out }
     if walk.stopped is .None { for r in wanted { if r.clicks is .None { out.push(.{ id: "no-way-in", address: r.at.clone() }) } } }

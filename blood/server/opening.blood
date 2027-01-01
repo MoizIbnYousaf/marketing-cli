@@ -15,6 +15,9 @@ pub struct Asked {
     pub session: Option<str> = .None
     /// An agent opened it: it ends by itself when nobody uses it any more.
     pub behind: bool = false
+    /// The terminal Studio took the place of one that ran without a screen. When the person leaves the terminal, that one
+    /// runs again.
+    pub goes_on: bool = false
     /// The last words in the terminal of `mktg studio`: once it is closed, and when it ended with an error, exit code 4.
     /// `<code>` in `failed` is what Studio itself ended with.
     pub closed: str = ""
@@ -28,6 +31,23 @@ pub fn Asked.over(a: Asked, code: u8) -> u8 needs { std.sys.Stdio } {
     if last != "" { std.sys.Stdio.write_out("$last\n") ?? () }
     if code != 0 && a.failed != "" { 4 } else { code }
 }
+
+/// The one without a screen runs again, at the same address, for the agents and the browser pages that use it. It starts
+/// by itself once this one is over. `mktg`: the program.
+pub fn go_on(mktg: str, folder: str, project: str, port: u64, shell: Vec<str>) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    open([mktg.clone(), "studio", "--no-open", "--json", "--port", "$port", "--cwd", project.clone()], shell)
+    // The terminal is the person's again. A block of Rex has none, and nobody reads it there.
+    if std.sys.Stdio.is_tty(1) { std.sys.Stdio.write_out("Studio goes on in the background. To close it: mktg studio --close\n") ?? () }
+    // The next terminal Studio may start the moment this program is gone. It waits for whoever has the turn to open, so that
+    // one comes first.
+    let end = std.sys.Clock.now() + TAKES_ITS_TURN * 1_000_000
+    while std.sys.Clock.now() < end {
+        if ground.lock.holder(server.place.turn(folder)) is .Some(pid) && ground.lock.is_alive(pid) { return }
+        std.time.sleep(std.time.millis(5))
+    }
+}
+/// A program that starts needs a part of this, also on a busy computer.
+const TAKES_ITS_TURN: u64 = 2_000
 
 /// A word it does not know is left alone, as ever.
 pub fn asked(args: [str]) -> Asked {
@@ -72,28 +92,89 @@ priv fn safe_browser(name: str) -> bool {
     true
 }
 
-/// How the page is opened: a program and its words, or nothing when no page may come up.
-pub fn Asked.way(a: Asked, url: str) -> Vec<str> needs { std.sys.Env } {
-    if !(a.open ?? (std.sys.Env.var("MKTG_STUDIO_OPEN") != .Some("false"))) { return [] }
-    if !ground.web.local_http(url) { return [] }
+/// The program that opens a page, and its words before the address. `may_connect`: it is the browser of this computer, or
+/// one that people use, by its name. Any other could be an agent's own, such as the Chromium that it drives, and would read
+/// the link that connects.
+pub struct Opener { pub words: Vec<str>, pub may_connect: bool = false }
+const OF_PEOPLE: [str; 19] = [
+    "safari", "safari technology preview", "google chrome", "firefox", "firefox developer edition", "microsoft edge", "brave browser", "arc", "dia", "opera"
+    "vivaldi", "orion", "zen", "zen browser", "duckduckgo", "librewolf", "comet", "chatgpt atlas", "helium"
+]
+
+pub fn Asked.opener(a: Asked) -> Option<Opener> needs { std.sys.Env } {
+    if !(a.open ?? (std.sys.Env.var("MKTG_STUDIO_OPEN") != .Some("false"))) { return .None }
     let browser = a.browser.clone() ?? std.sys.Env.var_non_empty("MKTG_STUDIO_BROWSER") ?? std.sys.Env.var_non_empty("BROWSER") ?? ""
-    if browser != "" && !safe_browser(browser) { return [] }
-    if std.os.macos() {
-        // `open` of macOS knows an app by its name.
-        if browser == "" { ["open", url.clone()] } else if !browser.contains("/") || browser.ends_with(".app") { ["open", "-a", browser, url.clone()] } else { [browser, url.clone()] }
-    } else {
-        if browser == "" { ["xdg-open", url.clone()] } else { [browser, url.clone()] }
-    }
+    if browser == "" { return .Some(own_opener()) }
+    if !safe_browser(browser) { return .None }
+    // `open` of macOS knows an app by its name.
+    let (is_name, low) = (!browser.contains("/"), std.text.ascii_lower_str(browser))
+    .Some(if std.os.macos() && (is_name || browser.ends_with(".app")) { Opener { words: ["open", "-a", browser], may_connect: is_name && OF_PEOPLE.any({ n => n == low }) } } else { Opener { words: [browser] } })
 }
+priv fn own_opener() -> Opener { Opener { words: [if std.os.macos() { "open" } else { "xdg-open" }], may_connect: true } }
+
+/// How the page is opened: a program and its words, or nothing when no page may come up.
+pub fn Asked.way(a: Asked, url: str) -> Vec<str> needs { std.sys.Env } { if a.opener() is .Some(by) { by.way(url) } else { [] } }
+pub fn Opener.way(by: Opener, url: str) -> Vec<str> {
+    if !ground.web.local_http(url) { return [] }
+    let out = by.words.clone()
+    out.push(url.clone())
+    out
+}
+
+/// The same with a link that connects the browser, where the opener may have one. Nothing when one was opened a moment ago.
+fn Opener.way_in(by: Opener, page: str) -> Vec<str> needs { server.guard.Door } {
+    let url = "http://localhost:${server.guard.Door.at().port}"
+    if !by.may_connect { return by.way(if page == "/" { url } else { "$url$page" }) }
+    if server.guard.Door.invite(page) is .Some(code) { by.way("$url${server.guard.CONNECT}$code") } else { [] }
+}
+
+/// The browser of this computer, or nothing where no page can come up. A person who presses in a page has no say in which
+/// program it is: an agent could press too.
+pub fn here() -> Option<Opener> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("MKTG_STUDIO_OPEN") == .Some("false") { return .None }
+    if !std.os.macos() {
+        let has_screen = ["DISPLAY", "WAYLAND_DISPLAY"].any({ n => std.sys.Env.var_non_empty(n) is .Some(_) })
+        if !has_screen || std.sys.which("xdg-open", .BinaryOnly) is .None { return .None }
+    }
+    .Some(own_opener())
+}
+
+/// Opens a page of Studio that is connected, in the browser of this computer. False: no page can come up here. Whoever
+/// asked learns no more than that.
+pub fn connect(page: str) -> bool needs { server.guard.Door, server.settings.Shell, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let .Some(by) = here() else { return false }
+    opened(by.way_in(page))
+}
+/// The first page once more, for `mktg studio` while Studio runs. The link stays in this program. `browser`: its name,
+/// where somebody named one.
+pub fn again(browser: str) -> bool needs { server.guard.Door, server.settings.Shell, std.sys.Env, std.sys.Process } {
+    let by = if browser == "" { own_opener() } else { (Asked { open: .Some(true), browser: .Some(browser.clone()) }).opener() ?? return false }
+    by.may_connect && opened(by.way_in("/"))
+}
+
+/// So long an opener is waited for. That of macOS is done in a moment, and some of Linux stay as long as the browser.
+const OPENS: u64 = 2_000_000_000
+/// Nothing to open is fine: a page came up a moment ago.
+priv fn opened(way: Vec<str>) -> bool needs { server.settings.Shell, std.sys.Process } {
+    if way.is_empty() { return true }
+    let .Some(c) = started(way, without_browser(server.settings.Shell.all())) else { return false }
+    if (std.sys.IoChild.wait_within(mut c, OPENS) ?? .None) is .Some(_) { return (std.sys.IoChild.close_exit(move c) ?? std.sys.Exit.Code { code: 1 }) == .Code { code: 0 } }
+    ground.programs.let_go(move c) ?? ()
+    true
+}
+
+/// `xdg-open` starts the program that BROWSER names.
+priv fn without_browser(shell: Vec<str>) -> Vec<str> { [s.clone() for s in shell if !s.starts_with("BROWSER=")] }
+fn Opener.around(by: Opener, shell: Vec<str>) -> Vec<str> { if by.may_connect { without_browser(shell) } else { shell.clone() } }
 
 /// An open page looks for Studio every five seconds.
 const COMES_BACK: u64 = 7_000
 
 /// The page, unless one is open: that of the Studio before finds this one by itself. `waits`: there was one when it stopped.
-pub fn show(way: Vec<str>, shell: Vec<str>, waits: bool) needs { http.SseHub, std.sys.Clock, std.sys.Process } {
+pub fn show(by: Opener, shell: Vec<str>, waits: bool) needs { http.SseHub, server.guard.Door, server.live.Audience, std.sys.Clock, std.sys.Process } {
     let end = std.sys.Clock.now() + COMES_BACK * 1_000_000
-    while waits && way.len() > 0 && server.live.listeners() == 0 && std.sys.Clock.now() < end { std.time.sleep(std.time.millis(100)) }
-    if server.live.listeners() == 0 { open(way, shell, true) }
+    while waits && server.live.pages() == 0 && std.sys.Clock.now() < end { std.time.sleep(std.time.millis(100)) }
+    if server.live.pages() == 0 { open(by.way_in("/"), by.around(shell), true) }
 }
 
 /// A page that is open when Studio is told to stop is written down, before the server lets go of it. Without that line the
@@ -103,7 +184,7 @@ layer LeavesPage(folder: str, project: str, port: u16): std.sys.Signals needs { 
     fn poll_fd(w: view std.sys.SignalWatcher) -> Option<std.os.BorrowedFd> { std.sys.Signals.poll_fd(w) }
     fn try_recv(w: std.sys.SignalWatcher) -> Option<std.sys.Signal> fails { std.sys.IoError } {
         let got = std.sys.Signals.try_recv(w)?
-        if got is .Some(_) && server.live.listeners() > 0 { server.place.leave_page(folder, project, port) ?? () }
+        if got is .Some(_) && server.live.pages() > 0 { server.place.leave_page(folder, project, port) ?? () }
         if got is .Some(_) { server.live.Audience.ends() }
         got
     }
@@ -111,20 +192,10 @@ layer LeavesPage(folder: str, project: str, port: u16): std.sys.Signals needs { 
     fn close(move w: std.sys.SignalWatcher) fails { std.sys.IoError } { std.sys.Signals.close(move w)? }
 }
 
-/// Opens the page without the token, which every program on this computer could read from there. Without a
-/// browser the address is in the terminal.
+/// Opens the page without the token. What stands in the words of a program can be read by every other one here, so a link
+/// that connects works once, and the browser has used it by then. Without a browser the address is in the terminal.
 pub fn open(way: Vec<str>, shell: Vec<str>, reap: bool = false) needs { std.sys.Process } {
-    if way.is_empty() || !safe_browser(way[0]) { return }
-    let cmd = std.sys.command(way[0])
-    for i in 1..way.len() { std.sys.arg(mut cmd, way[i]) }
-    cmd.env = .Some(shell.clone())
-    let options = std.sys.SpawnOptions.piped()
-    options.stdin = .Null
-    options.stdout = .Null
-    options.stderr = .Null
-    options.detached = true
-    // A browser that was started by its path is this program itself, and goes on without us.
-    if (try std.sys.spawn_io(cmd, options)) is .Ok(child) {
+    if started(way, shell) is .Some(child) {
         if reap {
             // The server's page worker has no other job. Reap the opener
             // even if it exits later. Shutdown never joins this worker.
@@ -140,6 +211,20 @@ pub fn open(way: Vec<str>, shell: Vec<str>, reap: bool = false) needs { std.sys.
     }
 }
 
+priv fn started(way: Vec<str>, shell: Vec<str>) -> Option<std.sys.IoChild> needs { std.sys.Process } {
+    if way.is_empty() || !safe_browser(way[0]) { return .None }
+    let cmd = std.sys.command(way[0])
+    for i in 1..way.len() { std.sys.arg(mut cmd, way[i]) }
+    cmd.env = .Some(shell.clone())
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Null
+    options.stdout = .Null
+    options.stderr = .Null
+    options.detached = true
+    // A browser that was started by its path is this program itself, and goes on without us.
+    (try std.sys.spawn_io(cmd, options)).ok()
+}
+
 pub fn help() -> str {
     """
     Marketing Studio local server, on this computer
@@ -147,7 +232,7 @@ pub fn help() -> str {
       mktg-studio                    start Marketing Studio's local API server
       mktg-studio --port <n>         listen on this port (default 3001, or STUDIO_PORT)
       mktg-studio --no-open          start the server without opening a browser tab
-      mktg-studio --browser <name>   open the local status URL in this browser: a macOS app name, or a path
+      mktg-studio --browser <name>   open the page in this browser: a macOS app name, or a path (then it is not connected)
       mktg-studio --intent <word>    what it is opened for, for the agent that reads /api/project/current
       mktg-studio --session <id>     the session it belongs to, for the same agent
       mktg-studio --behind           end by itself when nobody has looked at it for eight hours (an agent opened it)

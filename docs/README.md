@@ -9,6 +9,10 @@ indexes under `skills/cmo/rules/`:
 | File | What it covers |
 |------|----------------|
 | [AGENT-SETUP.md](AGENT-SETUP.md) | Copy-paste setup prompt for any coding agent, Rex live-push listener, and Terminal Browser OAuth rules |
+| [commands.md](commands.md) | All commands with their subcommands, and the flags every command takes |
+| [settings.md](settings.md) | Every key and setting, and what a project's `.env.local` may not do |
+| [agent-apps.md](agent-apps.md) | The lines to add, update and remove the skills in each agent app, and where each app looks |
+| [architecture.md](architecture.md) | What happens when a command runs, Studio opens, or something goes out. Folders, database, built with |
 | [grok-bot.md](grok-bot.md) | Grok Bot CMO template: import, Linux install, channels, approvals, costs, and limits |
 | [skill-contract.md](skill-contract.md) | Skill format: frontmatter, body structure, manifest entry, cross-harness CI checks, and validation |
 | [EXIT_CODES.md](EXIT_CODES.md) | Exit codes 0 to 6, their constructors, findings and failures, and the security helpers |

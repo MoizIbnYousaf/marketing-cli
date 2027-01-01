@@ -164,7 +164,6 @@ pub fn here(c: Call, app: server.routes.App) -> Did needs { Here } fails { core.
         "signal.review" => c.does { a => server.signals.review(a, a.must("feedback"))? }?
 
         "GET /api/jobs/:id" => c.does { a => server.jobs.read(a)? }?
-        "POST /api/skill/run" | "skill.run" => c.does { a => server.work.skill(a)? }?
         "POST /api/cmo/playbook" | "playbook.run" => c.does { a => server.work.playbook(a)? }?
         "POST /api/opportunities/push" | "next.suggest" => c.does { a => server.work.suggest(a)? }?
         "GET /api/publish/history" => c.does { a => server.publish.history(a)? }?
@@ -310,6 +309,7 @@ pub fn outside(c: Call, app: server.routes.App) -> Did needs { Others } fails { 
         "POST /api/start/change" | "setup.change" | "brand.change" => c.does { a => server.setup.change(a)? }?
         "brand.agree" => c.does { a => server.setup.agree(a)? }?
         "POST /api/init" | "project.setup" => c.does { a => server.work.init(a)? }?
+        "POST /api/skill/run" | "skill.run" => c.does { a => server.work.skill(a)? }?
 
         "GET /api/settings/env/status" => c.does { a => server.settings.status(a)? }?
         "POST /api/settings/env" => c.does { a => server.settings.save(a)? }?

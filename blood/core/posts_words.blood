@@ -16,6 +16,9 @@ priv const PLACES: [str; 18] = [
     "whatsapp", "hackernews", "youtube", "tiktok", "pinterest", "instagram"
 ]
 
+/// An agent sends these itself and reports it with `post.delivered`.
+const BY_THE_CMO: [str; 2] = ["email", "blog"]
+
 pub fn is_place(platform: str) -> bool { PLACES.any({ p => p == platform }) }
 pub fn is_keeper(adapter: str) -> bool { KEEPERS.any({ k => k == adapter }) }
 

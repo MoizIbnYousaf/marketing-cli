@@ -9,6 +9,11 @@ pub struct Gap {
 pub struct PlannedGap { pub part: str, pub nth: u64, pub planned: Planned, pub state: PlannedState }
 pub fn PlannedGap.is_over(g: PlannedGap) -> bool { g.state is .Skip | .Done | .Dropped }
 
+/// How the Notebook says that they do the last of it themselves, on their own site.
+const THEIRS_LAST: [str; 3] = ["You change ", "You paste ", "You put "]
+/// The work on it is done, and nothing is better before they did their part. Nobody has looked since.
+pub fn is_half_done(state: str, source: str, takes: str) -> bool { state == "done" && source == "gap" && THEIRS_LAST.any({ w => takes.starts_with(w) }) }
+
 pub fn Growth.gaps(g: Growth) -> Vec<PlannedGap> {
     let .Some(plan) = g.plan else { return [] }
     let out: Vec<PlannedGap> = []

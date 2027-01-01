@@ -30,6 +30,7 @@ pub fn all() -> Vec<Host> {
 
 const REPO: str = "MoizIbnYousaf/marketing-cli"
 const CURSOR: str = "~/.cursor/plugins/local/marketing-cli"
+const OPENCODE: str = "opencode plugin marketing-cli@latest --global"
 const AGY: str = "agy plugin install https://github.com/$REPO"
 
 pub fn find(id: str) -> Host { for a in core.plugins.apps() { if a.id == id { return about(id, a.copies) } }; about(id, "") }
@@ -51,11 +52,12 @@ priv fn about(id: str, copies: str) -> Host {
         }
         "cursor" => Host {
             name: "Cursor", detect: [".cursor"], agents: .Some(".cursor/agents")
-            install: ["git clone --depth 1 https://github.com/$REPO $CURSOR"], update: ["git -C $CURSOR pull --depth 1"]
+            install: ["git clone --depth 1 https://github.com/$REPO $CURSOR"], update: ["git -C $CURSOR fetch --depth 1 origin main", "git -C $CURSOR checkout -B main FETCH_HEAD"]
         }
         "opencode" => Host {
             name: "OpenCode", detect: [".config/opencode"], agents: .Some(".config/opencode/agents")
-            install: ["opencode plugin add marketing-cli@latest"], update: ["opencode plugin update marketing-cli"]
+            // It never looks for a newer `latest` while it has one, not even with --force.
+            install: [OPENCODE], update: ["rm -rf ~/.cache/opencode/packages/marketing-cli@latest", OPENCODE]
         }
         "pi" => Host { name: "Pi", detect: [".pi"], agents: .Some(".pi/agent/agents"), install: ["pi install npm:marketing-cli"], update: ["pi update npm:marketing-cli"] }
         "windsurf" => copied(id, "Windsurf", ".codeium/windsurf")

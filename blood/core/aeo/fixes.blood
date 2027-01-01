@@ -89,8 +89,8 @@ priv fn wrong_facts(score: Score, s: Setup) -> Vec<Found> needs { ground.text.Ic
         let evidence = [w.key.clone() for w in same]
         evidence.append_cloned(from)
         out.push(.{ fix: .{
-            id: "wrong/${slug(first.truth)}", kind: .Wrong, name: ground.text.first_units("Get AI to say what is true: ${first.truth}", 120), skill: "ai-seo"
-            why: "${core.say.count(same.len(), "answer says", "answers say")} something wrong about this. What is true: ${first.truth}.$comes $MACHINE_WROTE ${in_marks(first.says, 200)}."
+            id: "wrong/${slug(first.truth)}", kind: .Wrong, name: ground.text.first_units("Get AI to say what is true: ${core.say.going_on(first.truth)}", 120), skill: "ai-seo"
+            why: "${core.say.count(same.len(), "answer says", "answers say")} something wrong about this. What is true: ${core.say.sentence(first.truth)}$comes $MACHINE_WROTE ${in_marks(first.says, 200)}."
             how: if page is .Some(url) && is_ours { "Correct $url" } else if page is .Some(url) && can_ask { "Say it plainly on your own site, and ask ${host_of(url)} to correct $url" } else { "Say it plainly on your own page about this, in one sentence, with the date" }
             who: if can_ask { "person" } else { "cmo" }, questions: once([w.question.clone() for w in same]), evidence
         } })

@@ -15,6 +15,8 @@ pub enum Msg {
     /// Points at something for the CMO, or no more, and what they do while they point.
     PointAt
     Point { what: PointMsg }
+    /// Opens this page once more in the person's browser, so that Studio knows that they are there.
+    ConnectHere
     Talk { what: TalkMsg }
     Doubt { what: DoubtMsg }
     Made { what: MadeMsg }
@@ -284,6 +286,14 @@ pub struct Studio {
     near: Set<u64>
     /// Counts what has changed, so a card is drawn anew only then.
     news: u64 = 0
+    /// It stands in a tab of a browser that is not connected. That proves no person, so what needs their word is not
+    /// offered there.
+    is_tab: bool = false
+    /// It stands in a browser, connected or not. Nothing tells which part of a made page is pressed there.
+    is_web: bool = false
+    /// Studio can open a page here that is connected, and they asked for it.
+    can_connect: bool = false
+    to_connect: bool = false
     /// What the loop has to ask Studio next.
     asks: Vec<Ask> = []
     /// What the person decided and nobody has taken yet, and what is still waited for.
@@ -393,7 +403,7 @@ pub fn draw(s: Studio, mut v: ui.View<Msg>) {
     if !s.video.is_active() && s.desk.draft is .None && s.made_now.about is .None && s.pointing is .None {
         v.key(.Char { ch: 91u32 }, ui.Mods {}, .ToggleSide)
     }
-    if s.here() != .Web && s.here() != .Review { v.key(.Char { ch: 112u32 }, ui.Mods {}, .PointAt) }
+    if s.here() != .Web && s.here() != .Review && !s.is_tab { v.key(.Char { ch: 112u32 }, ui.Mods {}, .PointAt) }
     if s.pointing is .Some(_) { return }
     if s.on_strip { strip_keys(mut v) }
     match s.here() {
@@ -465,6 +475,7 @@ pub fn on(mut s: Studio, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Go { to } => { s.path = to; s.moves.piece = .None; s.on_web = false; s.pointing = .None; s.agent_highlight = .None; s.is_side_over = false; s.menu = .None; s.is_slow = false; s.told = .None; s.pasting = .None; s.sure = .None; s.takes = .None; s.reveal = .None; s.stop_video(); s.new_post = .None }
         .Web { to } => { s.path = to; s.on_web = true; s.told = .None }
         .ToggleSide => s.toggle_side()
+        .ConnectHere => s.to_connect = true
         .Heard => s.told = .None
         .Seen => s.pointed = .None
         .DismissHighlight => { s.agent_highlight = .None; s.pointed = .None }

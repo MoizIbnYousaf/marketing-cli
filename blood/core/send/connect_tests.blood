@@ -261,6 +261,7 @@ test "a server that is asked for, a build server that has nobody, a post that do
             assert answer(home, asks.connect ?? "", "mastodon.example")?.state == .Waiting
 
             let shop = "$home/shop"
+            for p in core.places.PLACES { assert problem_at(p, .ByHand, .{ text: " \n", media: [], options: std.json.object().finish() }) == .Some("This post has no text and no picture.") }
             let long = waiting(home, "bluesky", std.text.repeat("a", 301), core.sending.nobody("bluesky"), FAR)?
             let no_fit = connect(home, Asked { place: "bluesky", project: shop.clone(), post: .Some(long.id.clone()) })?
             assert no_fit.state == .NotThisPost && no_fit.why == .Some("This is too long for Bluesky.")

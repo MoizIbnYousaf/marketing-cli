@@ -6,7 +6,11 @@ pub const TELL_YOUR_AGENT: str = "Tell your agent: set up the marketing."
 const WHAT_DO_YOU_SELL: str = "What do you sell, and to whom? One sentence is enough."
 const LOST: str = "I lost my notes, so I read your site once more. Your own words are still here."
 const ONLY_HERE: str = "That address only works on your computer. I read the project folder instead."
+const ONLY_THERE: str = "That address only works on your computer. Give me the one that other people open, or let me start in the folder that holds the site."
 const NOT_READABLE: str = "I could not read your site. Tell me in one sentence what you sell, and to whom."
+/// Under it stands [[NOT_READABLE]].
+fn tried(address: str, why: str) -> str { "I tried $address: ${core.say.sentence(if why.starts_with("HTTP ") { "it did not give me the page ($why)" } else { why.clone() })}" }
+fn not_from_there(why: str, s: Source) -> str { "I could not read your site (${ground.text.without_end(why, ".")}), so this comes from ${s.noun()}." }
 priv fn cannot_read(place: str) -> str { "I cannot read $place from here. Tell me in one sentence what you sell, and to whom." }
 
 /// What was read, as the person would call it.
@@ -16,9 +20,10 @@ priv fn Source.stands(s: Source, from: str) -> str {
 }
 
 /// The first ten seconds: their own business, one good thing, and one thing worth fixing.
-fn first_look(c: Card, s: Source, fix: Option<str>, has_posts: bool) -> str {
+fn first_look(c: Card, s: Source, fix: Option<str>, has_posts: bool, problem: Option<str>) -> str {
     let about = if c.one_line is .Some(line) && line != "" { core.say.sentence(core.html.clip(line, 240)) } else { "" }
     let lines: Vec<str> = [if s.said is .Some(_) && s.url is .None && s.folder is .None { "You told me: $about" } else { ground.text.trim("**${c.name}.** $about") }]
+    if problem is .Some(why) { lines.push(not_from_there(why, s)) }
     if c.best_line is .Some(b) { lines.push("Your best line is already ${s.stands(b.from)}: \"${core.say.sentence(core.html.clip(b.text, 140))}\" I build on that.") }
     if fix is .Some(one) { lines.push("One thing worth fixing: $one") }
     lines.push(if has_posts { "Who it is for comes next." } else { "Your first post comes next." })
@@ -54,6 +59,14 @@ fn post_lines(p: PostNow) -> str needs { ground.text.Icu } {
     "Your first post${if p.place is .Some(at) { ", for ${at.name}" } else { "" }}:\n\n${std.text.join(quoted, "\n")}\n\nWhy this one: $why"
 }
 
+priv fn folder_of(p: core.sending.Post) -> str { std.path.file_name(p.project) ?? p.project }
+/// Another folder of theirs has the same post for the same place, so nothing is opened for this one.
+fn same_elsewhere(p: core.sending.Post, place: str) -> str {
+    let said = if p.state == .Sent { "You sent these very words on $place already, from your folder \"${folder_of(p)}\"." } else { "These very words wait for $place already, in your folder \"${folder_of(p)}\"." }
+    "$said I open nothing twice. Send it yourself if it shall go out for this one too, or tell me what to change."
+}
+fn sent_elsewhere(p: core.sending.Post, place: str) -> str { "These very words went out on $place before, from your folder \"${folder_of(p)}\", so I did not send them again." }
+
 const NOTHING_TO_CONNECT: str = "That was the set-up, and you did not have to connect anything."
 const OUT_BY_HAND: str = "Your first post is out. $NOTHING_TO_CONNECT"
 const TAKEN_BACK: str = "Taken back. Nothing went out."
@@ -87,7 +100,7 @@ priv fn day_of(at: str) -> str needs { std.sys.Clock } {
 /// At most three facts, from what was kept.
 fn State.welcome_back(s: State) -> str needs { std.sys.Clock } {
     let did: Vec<str> = []
-    if s.read is .Some(_) { did.push("read ${s.source.noun()}") }
+    if s.read is .Some(_) { did.push("read ${s.heard().noun()}") }
     if s.first_post is .Some(_) { did.push("wrote your first post") }
     if did.is_empty() { return "Welcome back." }
     let post = if s.first_post is .None { "" } else if s.live is .Some(_) { " It is out." } else { " It waits for you." }

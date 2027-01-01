@@ -65,7 +65,7 @@ pub fn control_chars(v: std.json.Value, field: str) -> Option<str> {
 priv struct Wrong { path: str, why: str, is_kind: bool }
 
 priv fn checked(schema: std.json.Value, v: std.json.Value, path: str, mut wrong: Vec<Wrong>) -> std.json.Value {
-    for either in ["anyOf", "oneOf"] { if schema.get_view(either) is .Some(.List { items }) { return one_of(items.view_of(), v, path, mut wrong) } }
+    for either in ["anyOf", "oneOf"] { if schema.get_view(either) is .Some(.List { items }) { return one_of(items.view_of(), options(schema), v, path, mut wrong) } }
     let kind = word(schema, "type")
     // A schema that names no kind takes anything, whatever names it has: the rules that read it say what is wrong.
     if kind == "" && v is .Object { .. } { return v.clone() }
@@ -89,7 +89,7 @@ priv fn checked(schema: std.json.Value, v: std.json.Value, path: str, mut wrong:
 }
 
 /// The first that fits. When only one is of the right kind, what it says is the answer.
-priv fn one_of(schemas: [std.json.Value], v: std.json.Value, path: str, mut wrong: Vec<Wrong>) -> std.json.Value {
+priv fn one_of(schemas: [std.json.Value], choices: str, v: std.json.Value, path: str, mut wrong: Vec<Wrong>) -> std.json.Value {
     let near: Vec<Vec<Wrong>> = []
     for s in schemas {
         let mine: Vec<Wrong> = []
@@ -99,7 +99,7 @@ priv fn one_of(schemas: [std.json.Value], v: std.json.Value, path: str, mut wron
         if !mine.any({ w => w.is_kind }) || (schemas.len() == 2 && word(s, "type") != "null" && schemas.any({ o => word(o, "type") == "null" })) { near.push(move mine) }
     }
     if near.len() == 1 { for w in near[0] { wrong.push(Wrong { path: w.path.clone(), why: w.why.clone(), is_kind: w.is_kind }) } }
-    else { wrong.push(Wrong { path: path.clone(), why: "Invalid input", is_kind: true }) }
+    else { wrong.push(Wrong { path: path.clone(), why: if choices != "" { "Invalid option: expected one of $choices" } else { "Invalid input" }, is_kind: true }) }
     v.clone()
 }
 
@@ -126,8 +126,7 @@ priv fn object(schema: std.json.Value, keys: [str], values: [std.json.Value], pa
                     .Some(d) => out.push(name, d.to_owned())
                     .None => if required(schema, name) {
                         let choices = options(s)
-                        let kind = word(s, "type")
-                        let why = if choices != "" { "Invalid option: expected one of $choices" } else { "Invalid input: expected ${if kind == "integer" { "number" } else { kind }}, received undefined" }
+                        let why = if choices != "" { "Invalid option: expected one of $choices" } else { "Invalid input: expected ${std.text.join(kinds(s), " or ")}, received undefined" }
                         wrong.push(Wrong { path: below(path, name), why, is_kind: true })
                     }
                 }
@@ -169,8 +168,23 @@ priv fn required(schema: std.json.Value, name: str) -> bool {
     schema.get_view("required") is .Some(.List { items }) && items.view_of().any({ n => (n.as_str() ?? "") == name })
 }
 
+/// What a field takes, each once: `number` and `null` where either is fine.
+priv fn kinds(schema: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in shapes(schema) { for k in kinds(s) { if !out.contains(k) { out.push(k.clone()) } } }
+    match word(schema, "type") { "" => {}, "integer" => out.push("number"), kind => out.push(kind) }
+    if out.len() == 0 { ["a value"] } else { out }
+}
+/// The ones to choose from, where a field has several.
+priv fn shapes(schema: std.json.Value) -> Vec<std.json.Value> {
+    for either in ["anyOf", "oneOf"] { if schema.get_view(either) is .Some(.List { items }) { return items.view_of().to_vec() } }
+    []
+}
+
 /// `"idea"|"working"`, or nothing when every text is fine.
 priv fn options(schema: std.json.Value) -> str {
+    let each = shapes(schema).map({ s => options(s) })
+    if each.len() > 0 { return if each.any({ o => o == "" }) { "" } else { std.text.join(each, "|") } }
     if schema.get_view("const") is .Some(only) { return ground.js.compact(only) }
     let .Some(.List { items }) = schema.get_view("enum") else { return "" }
     let out: Vec<str> = []

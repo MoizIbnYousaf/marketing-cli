@@ -76,8 +76,9 @@ priv fn at(place: Option<f64>) -> str { if place is .Some(p) { core.say.commas(p
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
 struct Costs { dry_run: bool, can: bool, say: str, fix: Option<str> }
-priv fn price(root: str, part: core.seo.Part, command: str) -> mktg.output.Done needs { core.sources.Asks, std.sys.Env } fails { core.Refusal } {
-    let p = core.seo.price_now(root, part)?
+/// `about`: what they typed, so that the price knows what was asked before.
+priv fn price(root: str, part: core.seo.Part, command: str, about: str = "") -> mktg.output.Done needs { core.sources.Asks, std.sys.Env } fails { core.Refusal } {
+    let p = core.seo.price_now(root, part, about)?
     .{ json: json(Costs { dry_run: true, can: p.can, say: p.say.clone(), fix: p.fix.clone() }), display: .Some(p.say.clone()), help: if p.can { ["mktg seo $command --json"] } else { [] } }
 }
 
@@ -127,7 +128,7 @@ priv fn of_ideas(all: Vec<core.seo.Idea>) -> mktg.output.Done {
 
 priv fn metrics(c: mktg.call.Call, word: Option<str>) -> mktg.output.Done needs { Outside } fails { core.Refusal } {
     let root = c.shared.cwd
-    if c.shared.dry { return price(root, .Metrics, "metrics")? }
+    if c.shared.dry { return price(root, .Metrics, "metrics", word ?? "")? }
     let raw: Vec<str> = []
     if word is .Some(w) { for part in w.split(",") { if ground.text.trim(part) != "" { raw.push(ground.text.trim(part)) } } }
     match core.seo.check_metrics(root, raw)? { .No(no) => nobody(no)?, .Got(all) => of_ideas(all) }
@@ -136,8 +137,8 @@ priv fn metrics(c: mktg.call.Call, word: Option<str>) -> mktg.output.Done needs 
 priv fn others(c: mktg.call.Call) -> mktg.output.Done needs { Outside } fails { core.Refusal } {
     let (root, dry) = (c.shared.cwd.clone(), c.shared.dry)
     if c.has("--find") {
-        if dry { return price(root, .Competitors, "others --find")? }
         let seeds = each(c, "--seeds")
+        if dry { return price(root, .Competitors, "others --find", std.text.join(seeds, ","))? }
         return match core.seo.find_competitors(root, seeds)? {
             .No(no) => nobody(no)?
             .Got(list) => .{ json: json(list), display: .Some(rows(["${r.site}  ${number(r.intersections)}  ${number(r.keywords)}  ${number(r.visits)}" for r in list])) }
@@ -194,7 +195,7 @@ priv fn ideas(c: mktg.call.Call, word: Option<str>) -> mktg.output.Done needs { 
     let root = c.shared.cwd
     let .Some(words) = word else { return of_ideas(core.seo.open_ideas(root, core.seo.read(root)?.searches)?) }
     if ground.text.trim(words) == "" || ground.text.units(words) > core.seo.LONGEST { fail core.invalid("Use up to ${core.seo.LONGEST} letters", ["mktg seo ideas \"coffee beans\" --dry-run --json"]) }
-    if c.shared.dry { return price(root, .Ideas, "ideas ${core.say.shell_word(words)}")? }
+    if c.shared.dry { return price(root, .Ideas, "ideas ${core.say.shell_word(words)}", words)? }
     match core.seo.find_ideas(root, words)? { .No(no) => nobody(no)?, .Got(all) => of_ideas(all) }
 }
 
@@ -205,7 +206,7 @@ priv fn links(c: mktg.call.Call, word: Option<str>) -> mktg.output.Done needs { 
         let .Some(address) = core.site.address.typed(typed) else { fail core.invalid("\"${ground.text.first_units(typed, 80)}\" is not the address of a site", ["mktg seo links other.com --dry-run --json"]) }
         other = .Some(core.site.address.site_of(address))
     }
-    if c.shared.dry { return price(root, .Links, if other is .Some(site) { "links $site" } else { "links" })? }
+    if c.shared.dry { return price(root, .Links, if other is .Some(site) { "links $site" } else { "links" }, other ?? "")? }
     match core.seo.check_links(root, other)? {
         .No(no) => nobody(no)?
         .Got(l) => .{ json: json(l), display: .Some("${core.say.commas(l.sites)} sites link to ${l.site}\n${rows([r.from.clone() for r in l.rows])}") }
@@ -217,7 +218,7 @@ priv fn links(c: mktg.call.Call, word: Option<str>) -> mktg.output.Done needs { 
 priv fn overview(root: str) -> mktg.output.Done needs { Outside, ground.db.Sqlite } fails { core.Refusal } {
     let prices = core.seo.prices(root)?
     let l = core.seo.look(root, prices)?
-    let db_path = core.tables.file(root)
+    let db_path = core.studio.file(root)
     if core.disk.is_file(db_path) {
         let _ok = (try { provide { ground.db.Db.Reading(db_path) } { l.enrich_from_db(0, 500) } }).is_ok()
     }
@@ -233,7 +234,7 @@ priv fn overview(root: str) -> mktg.output.Done needs { Outside, ground.db.Sqlit
     if k.ideas.len() > 0 { out.push("\nWorth going after\n${rows(["  ${i.words}  ${number(i.volume)}" for i in k.ideas])}") }
     let payload = l.json(prices)
     if steps.get_cloned(0) is .Some(top) { payload = core.shape.with(payload, "today", ground.js.of(top)) }
-    let help: Vec<str> = [s.how.clone() for s in steps]
+    let help: Vec<str> = [core.areas.to_type(s.how) for s in steps]
     .{ json: ground.js.compact(payload), display: .Some(std.text.join(out, "\n")), help }
 }
 
@@ -297,8 +298,8 @@ priv fn save(c: mktg.call.Call, word: Option<str>) -> mktg.output.Done needs { O
 
 // --- The check of a site
 
-priv fn persist_report_db(root: str, report: core.seo.HealthReport) needs { ground.cmem.CMemory, ground.db.Sqlite, core.tables.Steps, std.sys.Fs } {
-    let db_path = core.tables.file(root)
+priv fn persist_report_db(root: str, report: core.seo.HealthReport) needs { std.sys.Env, ground.cmem.CMemory, ground.db.Sqlite, core.tables.Steps, std.sys.Fs } {
+    let db_path = core.studio.file(root)
     if !core.disk.is_file(db_path) { return }
     let _saved = (try {
         provide { core.tables.Kept(db_path), core.Live.Nobody } {
@@ -363,7 +364,7 @@ priv fn opportunities(c: mktg.call.Call) -> mktg.output.Done needs { Outside, gr
     if c.text("--provider") is .Some(name) {
         named = .Some(core.seo.parse_analytics_provider(name) ?? fail core.invalid("Unknown analytics provider '$name'", ["Use one of: ga4, plausible, posthog, umami"]))
     }
-    let rep = provide { core.tables.Kept(if dry { ":memory:" } else { core.tables.file(root) }), core.Live.Nobody } {
+    let rep = provide { core.tables.Kept(if dry { ":memory:" } else { core.studio.file(root) }), core.Live.Nobody } {
         core.seo.find_opportunities(root, named, c.text("--start"), c.text("--end"), limit, dry)?
     }
     let lines: Vec<str> = ["${o.score}/100  pos ${std.text.fmt_f64_fixed(o.position, 1)}  ${core.say.commas(o.impressions)} imp  ${o.business_says()}  ${o.url}" for o in rep.opportunities]
@@ -379,7 +380,7 @@ priv fn opportunities(c: mktg.call.Call) -> mktg.output.Done needs { Outside, gr
 priv fn cannibal(c: mktg.call.Call) -> mktg.output.Done needs { Outside, ground.db.Sqlite, core.tables.Steps } fails { core.Refusal } {
     let (root, dry) = (c.shared.cwd.clone(), c.shared.dry)
     let config = core.seo.CannibalConfig { min_total_impressions: ground.text.number(c.text("--min-impressions") ?? "100") ?? 100.0, min_secondary_share: ground.text.number(c.text("--min-share") ?? "0.15") ?? 0.15 }
-    let out = provide { core.tables.Kept(if dry { ":memory:" } else { core.tables.file(root) }), core.Live.Nobody } {
+    let out = provide { core.tables.Kept(if dry { ":memory:" } else { core.studio.file(root) }), core.Live.Nobody } {
         core.seo.find_shared_searches(root, config, c.text("--start"), c.text("--end"), dry)?
     }
     let lines: Vec<str> = []
@@ -396,7 +397,7 @@ priv fn alerts(c: mktg.call.Call) -> mktg.output.Done needs { Outside, ground.db
     // Up to today: the alerts leave the unfinished days out themselves.
     let def_end = core.days.today()
     let start = core.days.add(def_end, -45)
-    let db_path = if dry { ":memory:" } else { core.tables.file(root) }
+    let db_path = if dry { ":memory:" } else { core.studio.file(root) }
     let series: Vec<core.seo.DailyOrganicPoint> = []
     let trouble: Option<str> = .None
     provide { core.tables.Kept(db_path), core.Live.Nobody } {
@@ -475,6 +476,8 @@ priv fn local_config_from_call(c: mktg.call.Call, root: str) -> core.seo.LocalGr
     }
 }
 
+const NO_LOCAL_KEY: str = "This scan asks DataForSEO, and no DataForSEO key is here"
+const LOCAL_KEY_WAY: str = "The person types the login and password of their DataForSEO account in Studio, on the page Sources, as login:password, and sets a monthly limit there. In a file it is DATAFORSEO_API_KEY in .env.local"
 priv fn local(c: mktg.call.Call, word: Option<str>) -> mktg.output.Done needs { Outside, ground.db.Sqlite } fails { core.Refusal } {
     let (root, dry) = (c.shared.cwd.clone(), c.shared.dry)
     let action = word ?? "status"
@@ -523,9 +526,12 @@ priv fn local(c: mktg.call.Call, word: Option<str>) -> mktg.output.Done needs { 
             let max_usd = core.money.clean(total_points.to_f64() * core.seo.LOCAL_POINT_MOST)
             let who = core.sources.Id.who(.DataForSeo)
             let over = core.spending.over(who, max_usd, core.spending.budget(who.id)?)
+            // A limit is no use without a key, so the key comes first.
+            let raw_key = ground.text.trim(core.sources.Settings.of("DATAFORSEO_API_KEY")?)
             let price_say = "Up to ${core.money.amount(max_usd, who.unit)} at ${who.name} ($total_points Maps grid points, zoom ${zoom}z)"
             if dry {
                 let (can, say, fix): (bool, str, Option<str>) = match over {
+                    _ if raw_key == "" => (false, "$NO_LOCAL_KEY. $price_say", .Some(LOCAL_KEY_WAY.clone()))
                     .Some(no) => (false, no, .Some(core.spending.SET_A_LIMIT.clone()))
                     .None => (true, price_say.clone(), .None)
                 }
@@ -535,12 +541,9 @@ priv fn local(c: mktg.call.Call, word: Option<str>) -> mktg.output.Done needs { 
                     help: if can { ["mktg seo local run --id ${cfg.id} ${core.gate.WITH_YES} --json"] } else { [] }
                 }
             }
+            if raw_key == "" { fail core.Refusal { code: "MISSING_DEPENDENCY", exit: 3, message: NO_LOCAL_KEY.clone(), fixes: [LOCAL_KEY_WAY.clone()] } }
             if over is .Some(no) {
                 fail core.Refusal { code: "OVER_LIMIT", exit: 3, message: no, fixes: [core.spending.SET_A_LIMIT.clone()] }
-            }
-            let raw_key = ground.text.trim(core.sources.Settings.of("DATAFORSEO_API_KEY")?)
-            if raw_key == "" {
-                fail core.Refusal { code: "MISSING_DEPENDENCY", exit: 3, message: "DATAFORSEO_API_KEY is required to run a local geo-grid scan", fixes: ["Export DATAFORSEO_API_KEY and set a monthly DataForSEO limit in Studio"] }
             }
             let parts: Map<str, str> = Map.new()
             parts.insert("grid", "${cfg.id} (${cfg.grid_size}x${cfg.grid_size}, zoom ${zoom}z)")
@@ -605,7 +608,7 @@ priv fn research_log(c: mktg.call.Call) -> mktg.output.Done needs { Outside, gro
     let kind = c.text("--kind")
     let limit = ground.text.count(c.text("--limit") ?? "50") ?? 50
     let days = (ground.text.count(c.text("--days") ?? "90") ?? 90).to_i64()
-    let db_path = core.tables.file(root)
+    let db_path = core.studio.file(root)
     let out = ResearchLogCliOut { entries: [], total_cost_cents: 0, retention_days: core.seo.research_log.RETENTION_DAYS }
     if core.disk.is_file(db_path) {
         let fetched: Option<ResearchLogCliOut> = try {

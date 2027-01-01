@@ -47,7 +47,7 @@ pub fn move_card(s: Studio, mut v: ui.View<Msg>, of: Move, number: u64, is_picke
     let id = of.id
     let card = Whole {
         key: change_of(id), title: of.title.clone(), number: .Some(number), has_keys: s.moves.has_keys == .Some(id.clone()), is_open: waits || is_picked
-        side: if waits { "" } else { said_as(STATES_SAY, of.state) }
+        side: if waits { "" } else if core.growth.is_half_done(of.state, of.source, of.takes) { core.growth.HALF_DONE.clone() } else { said_as(STATES_SAY, of.state) }
         msg: if waits { .None } else { .Some(.Go { to: if is_picked { "/plan" } else { "/plan/$id" } }) }
     }
     whole_card(s, mut v, card, on.room) { mut v, room => move_says(s, mut v, of, room, on.is_narrow) }

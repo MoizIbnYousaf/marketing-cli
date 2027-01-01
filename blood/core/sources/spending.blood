@@ -13,6 +13,8 @@ const TURN: core.project.Turn = .{ lock: ".mktg/spending.lock", busy: "Another a
 const KEEP_MONTHS: u64 = 13
 /// After this long, a call that never said what it cost counts as paid.
 const HOLD_NS: i64 = 86_400_000_000_000
+/// How long the same call is remembered as one whose answer never came.
+const LOST_NS: i64 = 31 * 86_400_000_000_000
 const MOST: f64 = 1_000_000.0
 pub const WHERE_LIMITS: str = "Studio, on the page Sources"
 pub const SET_A_LIMIT: str = "The person sets it in Studio, on the page Sources"
@@ -40,6 +42,9 @@ struct Book {
     /// What the calls of the last day ended with. Two programs can have sent the same one, and the second adds only
     /// what it paid above that. An older file has none.
     settled: Map<str, Settled> = Map.new()
+    /// Calls that counted as paid after a day because no answer came, by their name, and when they went out. Asked once
+    /// more they can cost a second time, and the price says so. An older file has none.
+    lost: Map<str, str> = Map.new()
 }
 
 /// `limit`: none is set, so nothing that costs money is asked. `used`: with the calls that are still out, each at the
@@ -56,6 +61,7 @@ priv fn is_right(b: Book) -> bool {
     b.limits.for_each({ _, n => fine = fine && core.money.is_amount(n) })
     b.open.for_each({ _, h => fine = fine && core.money.is_amount(h.most) && ground.dates.moment(h.at) is .Some(_) })
     b.settled.for_each({ _, s => fine = fine && core.money.is_amount(s.cost) && ground.dates.moment(s.at) is .Some(_) })
+    b.lost.for_each({ _, at => fine = fine && ground.dates.moment(at) is .Some(_) })
     b.months.for_each({ _, sources => sources.for_each({ _, s =>
         fine = fine && core.money.is_amount(s.amount) && core.money.is_amount(s.calls)
         s.on.for_each({ _, n => fine = fine && core.money.is_amount(n) })
@@ -63,7 +69,7 @@ priv fn is_right(b: Book) -> bool {
     fine
 }
 
-priv fn is_over(at: str) -> bool needs { std.sys.Clock } { if ground.dates.moment(at) is .Some(t) { std.sys.Clock.wall().ns - t.ns >= HOLD_NS } else { true } }
+priv fn is_over(at: str, after: i64 = HOLD_NS) -> bool needs { std.sys.Clock } { if ground.dates.moment(at) is .Some(t) { std.sys.Clock.wall().ns - t.ns >= after } else { true } }
 
 /// The book, and the file as it was, with whatever else stands in it. A file that cannot be read is said and never
 /// replaced: nothing is spent without knowing the limit.
@@ -78,7 +84,9 @@ priv fn load() -> (Book, std.json.Value) needs { core.Place, std.sys.Clock, std.
         // In the month it went out.
         let at = ground.dates.moment(h.at) ?? std.sys.Clock.wall()
         book.close(id, h, h.most, month(at))
+        book.lost.insert(h.same.clone(), h.at.clone())
     }
+    for same in book.lost.keys() { if book.lost.lookup(same) is .Some(at) && is_over(at, LOST_NS) { let _ = book.lost.shift_remove(same) } }
     for id in book.settled.keys() { if book.settled.lookup(id) is .Some(s) && is_over(s.at) { let _ = book.settled.shift_remove(id) } }
     (book, was)
 }
@@ -111,6 +119,8 @@ priv fn Book.add(mut b: Book, source: str, question: str, cost: f64, when: str, 
 
 priv fn Book.close(mut b: Book, id: str, h: Hold, cost: f64, when: str) needs { std.sys.Clock } {
     let _ = b.open.shift_remove(id)
+    // Its answer came, and it is paid.
+    if cost > 0.0 { let _ = b.lost.shift_remove(h.same) }
     b.settled.insert(id.clone(), Settled { cost, at: core.now() })
     b.add(h.source, h.question, cost, when, 1.0)
 }
@@ -119,6 +129,25 @@ priv fn Book.used(b: Book, source: str) -> f64 needs { std.sys.Clock } {
     let n = if b.months.lookup(this_month()) is .Some(m) && m.lookup(source) is .Some(s) { s.amount } else { 0.0 }
     b.open.for_each({ _, h => if h.source == source { n += h.most } })
     core.money.clean(n)
+}
+
+/// The names of the calls that went out to this source less than a day ago and have no answer yet. Each is put aside
+/// already, so the same one fits also where nothing is left: [[hold]] says `Again`.
+pub fn waiting(source: str) -> Vec<str> needs { core.Place, std.sys.Clock, std.sys.Fs } fails { core.Refusal } { load()?.0.waiting(source) }
+priv fn Book.waiting(b: Book, source: str) -> Vec<str> {
+    let out: Vec<str> = []
+    b.open.for_each({ _, h => if h.source == source { out.push(h.same.clone()) } })
+    out
+}
+
+/// Whether one of these calls, by their names, went out and never answered. `open`: less than a day ago, so it goes out
+/// again as the same one. `late`: longer ago, and it counts as paid.
+@derive(std.Copy)
+pub struct Silent { pub open: bool, pub late: bool }
+pub fn silent(source: str, names: [str]) -> Silent needs { core.Place, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let (b, _) = load()?
+    let waiting = b.waiting(source)
+    Silent { open: names.any({ n => waiting.contains(n) }), late: names.any({ n => b.lost.contains(n) && !waiting.contains(n) }) }
 }
 
 // --- The limit

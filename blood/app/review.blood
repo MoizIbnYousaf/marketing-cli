@@ -128,10 +128,24 @@ pub fn Studio.review_approve(mut s: Studio, mut cmds: ui.Cmds<Msg>) {
     s.approve(id, mut cmds)
     if s.post(id) is .Some(after) && after.status == .Scheduled {
         s.review.passed_count += 1
+        s.review.passing.push(id)
+        s.review.passing_words = s.typed.lookup(REVIEW_FIELD) ?? ""
         s.review.left_pile = [x for x in s.review.left_pile if x != id]
     }
     s.review.swipe_dx = 0.0
     s.review.swipe_start_x = .None
+}
+
+/// What became of a yes given here. One that was not kept does not count, and its card stands there again,
+/// unless they have begun to write on the next one. Words from before the yes were about this one.
+pub fn Studio.review_answered(mut s: Studio, id: u64, is_kept: bool) {
+    if !s.review.passing.contains(id) { return }
+    s.review.passing = [x for x in s.review.passing if x != id]
+    if is_kept { return }
+    s.review.passed_count -= 1
+    if s.review.deck == .ReviewPile { s.review.left_pile.push(id) }
+    let words = s.typed.lookup(REVIEW_FIELD) ?? ""
+    if words.is_empty() || words == s.review.passing_words { s.review.active_post = .Some(id) }
 }
 
 /// Restore only the parked card. This changes the local deck, never the post or its delivery.

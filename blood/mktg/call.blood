@@ -163,10 +163,20 @@ pub fn json(given: Option<str>, trouble: str, fixes: Vec<str>) -> Option<std.jso
     let text = given ?? ""
     if text == "" { return .None }
     if text.len() > LARGEST_INPUT { fail core.invalid("${trouble}JSON input exceeds 64KB limit", fixes) }
-    let v = ground.js.parse(text) catch { std.json.Bad { .. } => fail core.invalid("${trouble}Invalid JSON", fixes) }
+    let v = ground.js.parse(text) catch {
+        std.json.Bad { .. } => fail core.invalid(if still_says(text) is .Some(f) { "${trouble}The JSON still says $f, which is the example. Write the real answer there" } else { "${trouble}Invalid JSON" }, fixes)
+    }
     let whole = ground.js.compact(v)
     if whole.contains("\"__proto__\"") || whole.contains("\"constructor\"") { fail core.invalid("${trouble}Unsafe JSON keys detected", fixes) }
     .Some(v)
+}
+
+/// What the examples of the help leave open, when it stands where JSON cannot have it: `<30>`, or three dots. Inside
+/// quotes it is valid JSON, and the command itself says so.
+fn still_says(text: str) -> Option<str> {
+    let bare = ground.rx.of(r#""(?:[^"\\]|\\.)*""#, "g").replace_all(text, { _ => "\"\"" })
+    let f = ground.rx.of(r"<[^<>]+>|\{\s*\.\.\.\s*\}|\.\.\.", "").first(bare, 0) ?? return .None
+    .Some(core.say.one_line(f.text(bare, 0), 60))
 }
 
 @derive(std.Copy)

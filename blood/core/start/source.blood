@@ -5,8 +5,8 @@ const ADDRESS: str = r"^(?:https?:\/\/\S+|[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?(?
 const LOCAL: str = r"^(?:localhost|127\..*|10\..*|192\.168\..*|172\.(?:1[6-9]|2\d|3[01])\..*|0\.0\.0\.0|\[?::1\]?|.*\.(?:local|localhost))$"
 const MOST_SAID: u64 = 1_000
 
-/// `local`: they gave an address that nobody else can open.
-struct Asked { source: Source = Source {}, local: bool = false }
+/// `local`: they gave an address that nobody else can open. `is_cut`: they said more than is kept.
+struct Asked { source: Source = Source {}, local: bool = false, is_cut: bool = false }
 fn Asked.is_empty(a: Asked) -> bool { !a.local && a.source.url is .None && a.source.folder is .None && a.source.said is .None }
 
 /// Each line once, in the order they said it.
@@ -33,6 +33,7 @@ fn read_source(root: str, given: [str]) -> Asked needs { std.sys.Fs } fails { co
             out.source.folder = .Some(if from_here == "" { "." } else { from_here })
         } else if address.test(one) { addresses.push(one) } else if ground.rx.of(r"\s", "").test(one) {
             let said = core.person.flat(one)
+            out.is_cut = out.is_cut || ground.text.units(said) > MOST_SAID
             out.source.said = also_said(out.source.said, .Some(ground.text.first_units(said, MOST_SAID)))
             // "my shop is odasoven.example" holds both.
             for word in said.split(" ") {

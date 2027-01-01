@@ -14,17 +14,20 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { core.calls.Line, mktg.
         fail core.invalid("Pass either --check or --upgrade, not both.", ["`--check` is read-only; `--upgrade` runs the install. Pick one.", "Examples: `mktg update --check --json`, `mktg update --upgrade`"])
     }
     let version = mktg.inside.version(mktg.inside.files())
+    let way = if c.has("--check") || c.has("--upgrade") { core.installed.way(mktg.place.Package.program(), mktg.place.home()) } else { core.installed.Way {} }
     if c.has("--upgrade") {
-        let (n, u) = core.upgrade.upgrade(version, s.dry)?
-        let below = if u.executed { "${s.green("  \u{2713} upgraded - npm exited 0")}\n${s.dim("  Your apps get their skills from their own plugin. Run mktg update to see what each one needs.")}" } else if n.upgrade_available {
-            "${s.yellow("  would run: ${core.host_report.UPGRADE}")}\n${s.dim("  (dry run - npm not invoked)")}"
+        let (n, u) = core.upgrade.upgrade(version, way, s.dry)?
+        let below = if u.executed { "${s.green("  \u{2713} upgraded to ${n.latest}")}\n${s.dim("  Your apps get their skills from their own plugin. Run mktg update to see what each one needs.")}" } else if n.upgrade_available {
+            "${s.yellow("  would run: ${n.upgrade_command}")}\n${s.dim("  (dry run - nothing was started)")}"
         } else { s.dim("  = already at latest version, nothing to upgrade") }
         return .{ json: ground.js.compact(core.shape.merged(ground.js.of(n), ground.js.of(u))), display: .Some(versions("mktg update --upgrade${if s.dry { " --dry-run" } else { "" }}", n, below, s)), help: if u.executed && s.json { ["mktg update --json"] } else { [] } }
     }
     if c.has("--check") {
-        let n = core.upgrade.newest(version, "check")?
-        let below = if n.upgrade_available { "${s.green("  \u{2191} Upgrade available - run: ${core.host_report.UPGRADE}")}\n${s.dim("     or: mktg update --upgrade")}" } else { s.dim("  = up to date") }
-        return .{ json: std.json.encode(n), display: .Some(versions("mktg update --check", n, below, s)) }
+        let n = core.upgrade.newest(version, "check", way)?
+        let below = if !n.upgrade_available { s.dim("  = up to date") } else if n.upgrade_command == "" { s.green("  \u{2191} Upgrade available. ${way.why}:") } else { s.green("  \u{2191} Upgrade available - run: ${n.upgrade_command}") }
+        if n.upgrade_available && !way.words.is_empty() { below.push("\n${s.dim("     or: ${core.host_report.UPGRADE}")}") }
+        let help: Vec<str> = if n.upgrade_available && n.upgrade_command == "" { way.by_hand() } else { [] }
+        return .{ json: std.json.encode(n), display: .Some(versions("mktg update --check", n, "$below${std.text.join(["\n     $h" for h in help], "")}", s)), help }
     }
 
     let host = mktg.apps.asked(c, "auto") ?? fail core.Refusal { code: "INVALID_HOST", exit: 2, message: core.hosts.wrong(), fixes: ["mktg update --host auto --json", "mktg update --host all --json"] }

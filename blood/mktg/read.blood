@@ -38,6 +38,14 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.local.Near } fail
     .{ json: ground.js.compact(mktg.local.call(mktg.local.Ask { path: "/api/${known ?? ""}$query" }, c.shared.cwd)?) }
 }
 
+/// The page that reads this address, as it is typed here: `posts/7`.
+pub fn page(address: str) -> Option<str> {
+    for (name, to) in PAGES { if to == address { return .Some(name.clone()) } }
+    if address == "leads/rows" { return .Some("leads/all") }
+    let parts = address.split("/")
+    if parts.len() == 2 && parts[1] != ":id" && ["posts", "made"].any({ p => p == parts[0] }) { .Some(address.clone()) } else { .None }
+}
+
 priv fn address(path: str) -> Option<str> {
     for (from, to) in ONE_OF { if path.starts_with(from) { return .Some("$to${path[from.len()..path.len()]}") } }
     let first = path.split("/").get_cloned(0) ?? ""

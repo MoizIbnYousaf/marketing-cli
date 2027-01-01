@@ -8,7 +8,12 @@ namespace studio
 
 priv const MAX_BROWSER_SESSIONS: u64 = 16u64
 priv const SESSION_IDLE_NS: u64 = 1_800_000_000_000u64 // 30 minutes
-priv const POLL_TIMEOUT_MS: u64 = 15_000u64
+/// The server notices only when it answers that a tab was closed. Until then that tab counts as an open page, and
+/// `mktg studio` opens no other one, so the answer does not take long.
+priv const POLL_TIMEOUT_MS: u64 = 5_000u64
+/// So often a page that waits looks whether it has just opened its connected twin. Then it asks again at once: most often
+/// that is the same browser, so this page is connected too.
+priv const POLL_LOOKS_MS: u64 = 1_000u64
 
 @derive(std.Json)
 priv struct BrowserEventIn {
@@ -40,9 +45,13 @@ struct BrowserSession {
     last_path: str
     last_title: str
     handoff: Option<TerminalHandoff>
+    /// Which card had the keyboard in the last frame.
+    card: str = ""
     date_draft: str
     color_draft: str
     focused_field: Option<u64>
+    /// Whether the editor was open in the last frame. It takes the keyboard once, when it opens.
+    has_editor: bool = false
     last_active_ns: u64
     vp_w: f32
     vp_h: f32
@@ -51,6 +60,8 @@ struct BrowserSession {
     last_stage_up_ns: u64 = 0u64
     last_stage_up_x: f32 = 0.0
     last_stage_up_y: f32 = 0.0
+    /// The controls that lay under that press. What it did may have moved them since.
+    last_stage_up_on: Vec<u64> = []
     ssr_dark: bool
     theme_locked: bool
 }
@@ -83,6 +94,9 @@ fn BrowserSession.open(
     }
     let s = Studio.from_opening(o)
     s.reduce_motion = true
+    s.is_web = true
+    s.is_tab = !env.is_yours
+    s.can_connect = env.can_connect
     s.opens()
     s.arrive()
     let scene = ui.Scene.open<Msg>(2_000, w, h)
@@ -191,8 +205,39 @@ priv fn media_url_for(w: Wanted, stamp: u64) -> str {
     ""
 }
 
+/// Their browser can be connected while a page is open in it, and is not any more after a new start. True: that changed.
+fn BrowserSession.sync_who(mut sess: BrowserSession, env: server.browser.Env) -> bool {
+    sess.studio.can_connect = env.can_connect
+    if sess.studio.is_tab != env.is_yours { return false }
+    sess.studio.is_tab = !env.is_yours
+    sess.studio.pointing = .None
+    sess.studio.news += 1
+    if env.is_yours {
+        sess.handoff = .None
+        sess.studio.tell(CONNECTED, .None, false)
+    }
+    true
+}
+
+/// They asked for a connected page. It opens at the same place, and what was refused here is not done by itself there.
+fn BrowserSession.sync_connect(mut sess: BrowserSession, env: server.browser.Env, connect: |str| -> bool) {
+    if !std.mem.replace(mut sess.studio.to_connect, false) || env.is_yours { return }
+    let page = sess.studio.path.clone()
+    let is_opened = connect(page)
+    let was = sess.handoff.clone() ?? TerminalHandoff {
+        action: "connect",
+        page,
+        native_open: env.native_open,
+        native_cmd: server.browser_policy.handoff_command(page, .None, false),
+        rex_cmd: server.browser_policy.handoff_command(page, .None, true),
+        why: "No browser can be opened from here.",
+    }
+    sess.handoff = .Some(TerminalHandoff { is_opened, can_connect: false, ..was })
+}
+
 /// First layer of "My yes stays mine" enforcement: refuses terminal-only `Decision`s BEFORE calling `server.near.done`,
-/// opening the Terminal Handoff modal with the exact copyable command while executing safe edits live.
+/// opening the Terminal Handoff modal with the exact copyable command while executing safe edits live. In a connected
+/// browser the person decides as in the window, and only a key stays out.
 fn BrowserSession.sync_hand_over(
     mut sess: BrowserSession,
     env: server.browser.Env,
@@ -201,9 +246,19 @@ fn BrowserSession.sync_hand_over(
     if sess.studio.decided.is_empty() { return }
     let items = std.mem.replace(mut sess.studio.decided, [])
     for one in items {
+        // That something was looked at is the person's word, and a tab that is not connected proves no person. Nobody
+        // asked for it, so nothing is refused. It stays new for them, and a changed line goes on its way.
+        if !env.is_yours && one.what is .Seen { .. } | .MadeSeen { .. } {
+            sess.studio.did(one.what, .Kept { problem: .None }, one.before)
+            continue
+        }
         let deed = one.what.deed()
-        let moving_scheduled = one.what is .Move { post, .. } && sess.studio.post(post) is .Some(p) && p.status == .Scheduled
-        let refused = !deed.is_dry && (server.browser_policy.is_terminal_only_action(deed.name) || moving_scheduled)
+        // What it says and when it goes is what the yes was for, and the server holds a tab to that as well.
+        let changes: Option<u64> = match one.what { .Move { post, .. } | .Edit { post, .. } | .Undo { post } => .Some(post), _ => .None }
+        let changes_scheduled = changes is .Some(post) && sess.studio.post(post) is .Some(p) && p.status == .Scheduled
+        let is_key = !deed.is_dry && server.browser_policy.is_secret(deed.name)
+        let refused = !deed.is_dry && (is_key || (!env.is_yours && (server.browser_policy.is_terminal_only_action(deed.name) || changes_scheduled)))
+        let can_connect = env.can_connect && !is_key
         if refused {
             let pid = one.what.post()
             let page = sess.studio.path.clone()
@@ -225,9 +280,10 @@ fn BrowserSession.sync_hand_over(
                 native_open: env.native_open,
                 native_cmd,
                 rex_cmd,
-                why: "My yes stays mine: ${deed.name} can only run in terminal or native Marketing Studio, never from the browser.",
+                why: if is_key { if deed.name == "account.connect" { "Connecting an account can take a key or a password, so it is done in Studio's own window." } else { "Studio takes a key or a password only in its own window or the terminal. It is a secret." } } else { "My yes stays mine: ${deed.name} can only run in terminal or native Marketing Studio, not in this browser." },
+                can_connect,
             })
-            sess.studio.did(one.what, .No { why: "Finish this in terminal or native Studio." }, one.before)
+            sess.studio.did(one.what, .No { why: if can_connect { "Connect this browser first." } else { "Finish this in terminal or native Studio." } }, one.before)
             continue
         }
         let wish: server.near.Wish = if deed.is_address {
@@ -275,7 +331,25 @@ priv fn BrowserSession.sync_external(
     true
 }
 
-priv fn BrowserSession.build_portals(mut sess: BrowserSession, seats: Seats) -> WebPortals {
+/// A tab opens no panel of this computer and no mail program. A file is chosen among those of the project,
+/// and a page of somebody else has opened by itself, see [[outside_link]].
+priv fn BrowserSession.sync_chosen(mut sess: BrowserSession) needs { std.os.Libc, std.sys.Fs } {
+    if sess.studio.choosing is .Some(what) {
+        sess.studio.choosing = .None
+        sess.studio.chosen_for = what
+        let _ = sess.studio.open_inline_picker("pick-file ${what.ends()}")
+    }
+    if std.mem.replace(mut sess.studio.pending_picked_file, .None) is .Some(path) {
+        let what = sess.studio.chosen_for
+        let inside: Option<str> = if sess.studio.home.project.root is .Some(root) { what.read_project(root, path) } else { .None }
+        sess.studio.take_file(path, what, inside)
+    }
+    if std.mem.replace(mut sess.studio.to_browse, .None) is .Some(url) {
+        if !opens_in_a_tab(url) { sess.studio.tell("A browser tab cannot open this. Copy the words here, or open Studio in its own window with mktg studio.", .None, true) }
+    }
+}
+
+fn BrowserSession.build_portals(mut sess: BrowserSession, seats: Seats) -> WebPortals {
     let video_url: Option<str> = .None
     if seats.video is .Some(vp) && vp.visible {
         if sess.studio.video.path != "" && is_inside(sess.studio.video.path) {
@@ -316,8 +390,7 @@ priv fn BrowserSession.build_portals(mut sess: BrowserSession, seats: Seats) -> 
         if sess.date_draft.is_empty() {
             let due: Option<std.time.Timestamp> = if sess.studio.post(pid) is .Some(p) { p.due() } else { .None }
             let ts = due ?? sess.studio.clock.at(std.time.add_days(sess.studio.clock.today(), 1), 9, 0)
-            let iso = std.time.format_rfc3339(ts)
-            sess.date_draft = if iso.len() >= 16u64 { iso[0u64..16u64].clone() } else { "2026-12-28T09:00" }
+            sess.date_draft = sess.studio.clock.in_box(ts)
         }
         date_value = .Some(sess.date_draft.clone())
     } else {
@@ -366,8 +439,9 @@ priv fn BrowserSession.render_view(
     env: server.browser.Env,
     ask_fn: |server.near.Call| -> Option<http.Response>,
     mut v: web.View<WebMsg>,
-) needs { Sizes, std.sys.Clock } {
+) needs { Sizes, std.os.Libc, std.sys.Clock, std.sys.Fs } {
     sess.studio.tick(std.time.Timestamp { ns: std.time.wall_ns() })
+    sess.sync_chosen()
     sess.settle_page_data(env, ask_fn)
 
     sess.shell.theme = if sess.studio.look.light == .Night { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
@@ -400,6 +474,12 @@ priv fn BrowserSession.render_view(
     }
 
     let portals = sess.build_portals(seats)
+    let has_editor = portals.editor_text is .Some(_) && seats.words is .Some(place) && place.visible
+    if has_editor && !sess.has_editor { sess.cmds.focus_sel(".bw-ed") }
+    sess.has_editor = has_editor
+    let card = if sess.handoff is .Some(h) { if h.is_opened { "opened" } else { h.action.clone() } } else { "" }
+    if card != sess.card && card != "" { sess.cmds.focus_sel(".bw-handoff .bw-go") }
+    sess.card = card
     paint_frame_to_view(mut sess.shell, mut sess.scene, sess.metrics, sess.studio.look, sess.img_urls, portals, mut v)
 }
 
@@ -461,6 +541,14 @@ fn BrowserSession.apply_event(mut sess: BrowserSession, ev: BrowserEventIn, now_
             if ke.key == "Escape" { sess.handoff = .None }
             return
         }
+        // The box for a date or a colour has its own keys. There an "a" is for AM, and no yes.
+        if sess.studio.picks_day is .Some(_) || sess.studio.brand.picks is .Some(_) {
+            if ke.key == "Escape" {
+                let _ = sess.studio.picked_day("day")
+                sess.studio.brand.picks = .None
+            }
+            return
+        }
         if sess.focused_field is .Some(_) || sess.studio.writes != .Nothing {
             // Native <input>/<textarea> owns character typing, selection, copy/paste.
             if ke.key == "Escape" {
@@ -476,20 +564,25 @@ fn BrowserSession.apply_event(mut sess: BrowserSession, ev: BrowserEventIn, now_
         return
     }
     if ev.kind != "slot" { return }
-    let .Some((msg, _ev_kind)) = sess.live.rec.binding_at(ev.slot) else { return }
+    let .Some((msg, ev_kind)) = sess.live.rec.binding_at(ev.slot) else { return }
+    if ev_kind == web.EVENT_INPUT || ev_kind == web.EVENT_CHANGE { sess.live.rec.note_value(ev.slot, ev.payload) }
     match msg {
         .HandoffClose => { sess.handoff = .None }
+        .Connect => { sess.studio.to_connect = true }
         .CtrlClick { id, cx, cy } => {
-            sess.handoff = .None
             let x = cx.to_f32()
             let y = cy.to_f32()
             // Prevent double-fire clicks: a browser mouse click on <button> emits StageDown -> StageUp -> CtrlClick
-            // in strict FIFO order. If StageUp already delivered the click at this control within 500ms, suppress the duplicate.
+            // in strict FIFO order. If StageUp already delivered the click at this control within 500ms, suppress the duplicate,
+            // wherever the control stands now: a refused Save brings up a line that pushes the button down.
             let recent_up = sess.last_stage_up_ns > 0u64 && now_ns >= sess.last_stage_up_ns && (now_ns - sess.last_stage_up_ns) <= 500_000_000u64
-            if recent_up && pointer_matches_control(sess.scene, id, sess.last_stage_up_x, sess.last_stage_up_y, x, y) {
+            let is_near = std.f32.abs(sess.last_stage_up_x - x) <= 48.0 && std.f32.abs(sess.last_stage_up_y - y) <= 32.0
+            if recent_up && (is_near || sess.last_stage_up_on.contains(id)) {
+                // What the press brought up, such as the way to the terminal, stays.
                 sess.last_stage_up_ns = 0u64
                 return
             }
+            sess.handoff = .None
             sess.last_stage_up_ns = 0u64
             sess.pointer_x = x
             sess.pointer_y = y
@@ -528,6 +621,8 @@ fn BrowserSession.apply_event(mut sess: BrowserSession, ev: BrowserEventIn, now_
             apply_editor_text(mut sess, ev.payload)
         }
         .EditorKeyDown => {
+            // The key goes to the dialog, which hears it next. Escape there keeps what they wrote here.
+            if sess.handoff is .Some(_) { return }
             let ke = web.KeyEvent.parse(ev.payload)
             let has_cmd = (ke.mods & (web.MOD_META | web.MOD_CTRL)) != 0u32
             if ke.key == "Escape" {
@@ -549,8 +644,8 @@ fn BrowserSession.apply_event(mut sess: BrowserSession, ev: BrowserEventIn, now_
             sess.date_draft = ev.payload.clone()
         }
         .DateApply => {
-            if parse_datetime_local_sec(sess.date_draft) is .Some(sec) {
-                let _ = sess.studio.picked_day("day $sec")
+            if sess.studio.clock.from_box(sess.date_draft) is .Some(at) {
+                let _ = sess.studio.picked_day("day ${at.ns / 1_000_000_000}")
             } else {
                 let _ = sess.studio.picked_day("day")
             }
@@ -567,13 +662,14 @@ fn BrowserSession.apply_event(mut sess: BrowserSession, ev: BrowserEventIn, now_
             let clean = sess.color_draft.replace("#", "").trim()
             if clean.len() == 6u64 {
                 let _ = sess.studio.picked_colour("colour $clean")
-            } else {
-                let _ = sess.studio.picked_colour("colour")
             }
+            sess.studio.brand.picks = .None
         }
         .ColorCancel => {
-            let _ = sess.studio.picked_colour("colour")
+            sess.studio.brand.picks = .None
         }
+        // What lies under the box is not pressed.
+        .BoxPress => ()
         .StageDown => {
             if sess.handoff is .Some(_) { return }
             let pe = web.PointerEvent.parse(ev.payload)
@@ -599,6 +695,7 @@ fn BrowserSession.apply_event(mut sess: BrowserSession, ev: BrowserEventIn, now_
             sess.last_stage_up_ns = now_ns
             sess.last_stage_up_x = x
             sess.last_stage_up_y = y
+            sess.last_stage_up_on = controls_at(sess.scene, x, y)
             sess.studio.do_by_hand(mut sess.scene, .Up { x, y })
             sess.studio.do_by_hand(mut sess.scene, .Tick { now_ns })
         }
@@ -640,7 +737,8 @@ priv fn apply_single_field_value(mut sess: BrowserSession, id: u64, val: str, no
         mut sess.studio,
         target,
         ui.FieldChange {
-            operation: .Commit,
+            // Words that are put in cannot be none, so an emptied field is one whose words are deleted.
+            operation: if val.is_empty() { .Backspace } else { .Commit },
             selection: ui.doc.Selection { anchor: 0u64, caret: old_len },
             text: val.clone(),
             time_ns: now_ns,
@@ -689,12 +787,18 @@ priv fn apply_editor_action(mut sess: BrowserSession, kind: str) {
     }
 }
 
-priv fn parse_datetime_local_sec(raw: str) -> Option<i64> {
+/// A moment as the date box of a browser writes it, "2026-12-28T09:00". The box knows no zone, so it holds what the
+/// person's own clock shows, as the card does.
+fn Clock.in_box(c: Clock, at: std.time.Timestamp) -> str {
+    let there = c.local(at)
+    let (hour, minute) = (there.time.hour.to_u64(), there.time.minute.to_u64())
+    "${day_key(there.date)}T${if hour < 10 { "0" } else { "" }}$hour:${if minute < 10 { "0" } else { "" }}$minute"
+}
+fn Clock.from_box(c: Clock, raw: str) -> Option<std.time.Timestamp> {
     let s = raw.trim()
-    if s.len() < 16u64 { return .None }
-    let full = if s.len() == 16u64 { "${s}:00Z" } else if s.ends_with("Z") { s.clone() } else { "${s}Z" }
-    let ts = (try std.time.parse_rfc3339(full)).ok()?
-    .Some(ts.ns / 1_000_000_000)
+    let shown = (try std.time.parse_rfc3339(if s.len() == 16u64 { "${s}:00Z" } else { "${s}Z" })).ok()?
+    let there = time.TimeZone.utc().date_time_at(shown)
+    .Some(c.at(there.date, there.time.hour.to_i64(), there.time.minute.to_i64()))
 }
 
 priv fn map_browser_mods(bits: u32) -> ui.Mods {
@@ -740,7 +844,7 @@ priv fn commit_bwop_response(mut sess: BrowserSession, move next: web.View<WebMs
     if full_resync {
         sess.live.rec.mount(move next, mut sess.live.ops)
     } else {
-        sess.live.rec.update(move next, mut sess.live.ops)
+        sess.live.rec.update_noted(move next, mut sess.live.ops)
     }
     sess.cmds.emit_into(mut sess.live.ops)
     sess.cmds.clear()
@@ -766,18 +870,15 @@ priv fn escape_html_attr(raw: str) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
-priv fn pointer_matches_control(scene: ui.Scene<Msg>, id: u64, ux: f32, uy: f32, cx: f32, cy: f32) -> bool {
+/// The controls that lie there in the last frame, which is the one that the browser shows.
+priv fn controls_at(scene: ui.Scene<Msg>, x: f32, y: f32) -> Vec<u64> {
     let hit_cap = std.num.max<u64>(std.num.max<u64>(scene.slab.v.decl.len(), scene.slab.shown.ghost_cap), 64u64)
     let mirror = ui.engine.Projected { hits: Vec.with_capacity<ui.engine.Hit>(hit_cap), runs: [], quads: [] }
     scene.project_controls(mut mirror)
-    for hit in mirror.hits {
-        if hit.id.bits == id && hit.at.w > 0.0 && hit.at.h > 0.0 {
-            if ux >= hit.at.x - 2.0 && ux <= hit.at.x + hit.at.w + 2.0 && uy >= hit.at.y - 2.0 && uy <= hit.at.y + hit.at.h + 2.0 {
-                return true
-            }
-        }
-    }
-    std.f32.abs(ux - cx) <= 48.0 && std.f32.abs(uy - cy) <= 32.0
+    [hit.id.bits for hit in mirror.hits
+        if hit.at.w > 0.0 && hit.at.h > 0.0
+        && x >= hit.at.x - 2.0 && x <= hit.at.x + hit.at.w + 2.0
+        && y >= hit.at.y - 2.0 && y <= hit.at.y + hit.at.h + 2.0]
 }
 
 priv fn render_ssr_document(sid: str, path: str, body_html: str, dark: bool) -> str {
@@ -816,9 +917,8 @@ priv struct SessionPool {
 }
 
 /// Live `server.browser.Host` layer provided by `studio.main()` for every running `mktg studio` server.
-pub layer BrowserStudioHost: server.browser.Host needs { Sizes, std.sys.Clock, std.sys.Fs } {
+pub layer BrowserStudioHost: server.browser.Host needs { Sizes, ground.hash.CommonCrypto, std.os.Libc, std.sys.Clock, std.sys.Fs } {
     let pool: std.sync.Mutex<SessionPool> = std.sync.Mutex.new<SessionPool>(SessionPool {})
-    let next_sid: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(1u64)
 
     fn is_live() -> bool { true }
     fn enforces_browser_policy() -> bool { true }
@@ -831,8 +931,8 @@ pub layer BrowserStudioHost: server.browser.Host needs { Sizes, std.sys.Clock, s
         ask: |server.near.Call| -> Option<http.Response>,
     ) -> http.Response {
         let now_ns = std.sys.Clock.now()
-        let id_num = next_sid.fetch_add(1u64, .AcqRel)
-        let sid = "s$id_num"
+        // No page guesses the name of another one, and one that was open before a new start is never taken for a new one.
+        let sid = ground.hash.random_hex(16)
         let explicit_night = query.contains("theme=night") || query.contains("night=1")
         let explicit_day = query.contains("theme=day") || query.contains("day=1")
         let dark = explicit_night
@@ -854,6 +954,7 @@ pub layer BrowserStudioHost: server.browser.Host needs { Sizes, std.sys.Clock, s
         body: [u8],
         ask: |server.near.Call| -> Option<http.Response>,
         news_since: |u64| -> (u64, Vec<(u64, str)>),
+        connect: |str| -> bool,
     ) -> http.Response {
         let now_ns = std.sys.Clock.now()
         let text = std.text.from_utf8_lossy(body)
@@ -879,10 +980,11 @@ pub layer BrowserStudioHost: server.browser.Host needs { Sizes, std.sys.Clock, s
             }
         }
 
+        let is_other = sess.sync_who(env)
         let _ = sess.sync_external(news_since, ask)
 
         let same_theme = sess.theme_locked || ev.dark == sess.ssr_dark
-        let res = if ev.kind == "init" && !is_new && same_theme && ev.w == 1280u64 && ev.h == 860u64 {
+        let res = if ev.kind == "init" && !is_new && !is_other && same_theme && ev.w == 1280u64 && ev.h == 860u64 {
             // Exact match with SSR frame: send adopt + event-bind resume frame with zero DOM rebuild.
             sess.last_active_ns = now_ns
             sess.cmds.emit_into(mut sess.live.ops)
@@ -895,8 +997,11 @@ pub layer BrowserStudioHost: server.browser.Host needs { Sizes, std.sys.Clock, s
         } else {
             let full_resync = is_new || ev.kind == "resync" || ev.kind == "init"
             sess.apply_event(ev, now_ns)
+            sess.sync_connect(env, connect)
             let next = sess.live.rec.begin_view()
             sess.render_view(env, ask, mut next)
+            // The click of that press comes after this answer, however long it took.
+            if sess.last_stage_up_ns == now_ns { sess.last_stage_up_ns = std.sys.Clock.now() }
             commit_bwop_response(mut sess, move next, full_resync)
         }
 
@@ -913,15 +1018,16 @@ pub layer BrowserStudioHost: server.browser.Host needs { Sizes, std.sys.Clock, s
         wait_change: |u64, u64| -> u64,
     ) -> http.Response {
         let now_ns = std.sys.Clock.now()
-        let last_said_opt: Option<u64> = peek_last_said(pool, sid)
-        let .Some(known_said) = last_said_opt else {
+        let .Some(known) = peek_known(pool, sid) else {
             return http.Response.text(410, "RESYNC").with_header("Cache-Control", "no-store")
         }
 
-        // Block cleanly on Audience WaitFlag until external edit arrives or 15s heartbeat expires.
-        let after_said = wait_change(known_said, POLL_TIMEOUT_MS)
-        if after_said == known_said {
-            return http.Response.text(200, "NOOP").with_header("Cache-Control", "no-store")
+        // Block cleanly until external edit arrives or POLL_TIMEOUT_MS passes. A browser that was
+        // connected since then hears of it at once.
+        let waited: u64 = 0u64
+        while known.is_yours == env.is_yours && wait_change(known.said, POLL_LOOKS_MS) == known.said {
+            waited += POLL_LOOKS_MS
+            if waited >= POLL_TIMEOUT_MS || (peek_known(pool, sid) is .Some(now) && now.is_connecting) { return http.Response.text(200, "NOOP").with_header("Cache-Control", "no-store") }
         }
 
         let taken = checkout_session(pool, sid, now_ns)
@@ -929,7 +1035,8 @@ pub layer BrowserStudioHost: server.browser.Host needs { Sizes, std.sys.Clock, s
             return http.Response.text(410, "RESYNC").with_header("Cache-Control", "no-store")
         }
         sess.last_active_ns = now_ns
-        let changed = sess.sync_external(news_since, ask)
+        let is_other = sess.sync_who(env)
+        let changed = sess.sync_external(news_since, ask) || is_other
         let res = if changed {
             let next = sess.live.rec.begin_view()
             sess.render_view(env, ask, mut next)
@@ -969,10 +1076,13 @@ pub layer BrowserStudioHost: server.browser.Host needs { Sizes, std.sys.Clock, s
     }
 }
 
-priv fn peek_last_said(pool: std.sync.Mutex<SessionPool>, sid: str) -> Option<u64> needs { std.sys.Clock } {
+/// What this page heard last, and whether it was the person's then.
+@derive(Copy)
+priv struct TabHeard { said: u64, is_yours: bool, is_connecting: bool }
+priv fn peek_known(pool: std.sync.Mutex<SessionPool>, sid: str) -> Option<TabHeard> needs { std.sys.Clock } {
     for _ in 0u64..80u64 {
-        let (found, busy): (Option<u64>, bool) = std.sync.Mutex.with(pool, { p =>
-            for s in p.list { if s.sid == sid { return (Option.Some(s.last_said), false) } }
+        let (found, busy): (Option<TabHeard>, bool) = std.sync.Mutex.with(pool, { p =>
+            for s in p.list { if s.sid == sid { return (Option.Some(TabHeard { said: s.last_said, is_yours: !s.studio.is_tab, is_connecting: if s.handoff is .Some(h) { h.is_opened } else { false } }), false) } }
             (Option.None, p.in_flight.contains(sid))
         })
         if found is .Some(v) { return .Some(v) }

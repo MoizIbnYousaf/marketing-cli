@@ -90,6 +90,16 @@ test "it is polite: a second between two requests, and it goes away when somebod
     } } }
 }
 
+test "a page that is longer than what we read is marked" {
+    provide { Computer } { provide { std.sys.Clock.Test, std.sys.Dns.Memory, Site.Made, core.sources.Settings.Of([]) } { provide { Line.Made } {
+        std.sys.DnsTable.set("mine.example", ["93.184.216.34"])
+        says("/", links(["/long"]))
+        says("/long", "<p>${"x".repeat(5_000_000)}</p>")
+        let w = go(2)
+        assert !w.seen[0].cut && w.seen[1].cut
+    } } }
+}
+
 test "nobody is led to a private address, by a name, a link or a redirect" {
     provide { Computer } { provide { std.sys.Clock.Test, std.sys.Dns.Memory, Site.Made, core.sources.Settings.Of([]) } { provide { Line.Made } {
         std.sys.DnsTable.set("mine.example", ["93.184.216.34"])
@@ -129,6 +139,12 @@ test "a page says its name, its words and what it hides, whatever it is written 
         // A word to another reader says nothing about the page's own word.
         for (header, meta, hidden) in [("otherbot: noindex", "noindex", true), ("otherbot: noindex", "", false), ("googlebot: noindex", "", true), ("max-image-preview: none", "index, follow", false), ("", "NONE", true), ("max-snippet: 20, noindex", "", true)] {
             assert core.site.page.read("<meta name=robots content=\"$meta\">", "https://mine.example/", [("x-robots-tag", header.clone())]).hidden == hidden
+        }
+        // A main heading that shows nothing is none. A picture in it is something.
+        for (top, levels) in [("<h1></h1><h1>One</h1><h2>Two</h2>", [1u64, 2].to_vec()), ("<h1> &nbsp;<span></span>\n</h1><p>x</p>", []), ("<h1><img src=a alt=Logo></h1><h1><svg></svg></h1>", [1, 1])
+            // So is a name for a logo from CSS, and a tag that JavaScript fills.
+            ("<h1><a href=/ aria-label=Harbor><i></i></a></h1><h1 aria-labelledby=x></h1><h1><my-logo></my-logo></h1>", [1, 1, 1]), ("<a aria-label=Menu></a><h1><a href=/><i></i></a></h1>", []), ("<h1>One", [1])] {
+            assert core.site.page.read(top, "https://mine.example/", []).headings == levels
         }
         assert core.site.page.read("<div id=root></div><script src=a></script>", "https://mine.example/", []).empty && !core.site.page.read("<p>Hi</p>", "https://mine.example/", []).empty
         assert core.site.page.letters([0x3cu8, 0xe9], "text/html") == "<é" && core.site.page.letters([0xffu8, 0xfe, 0x41, 0], "") == "A" && core.site.page.letters(std.bytes.of_str("<meta charset=utf-16>é"), "") == "<meta charset=utf-16>é"

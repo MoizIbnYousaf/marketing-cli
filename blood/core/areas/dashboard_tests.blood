@@ -222,3 +222,8 @@ priv fn series_val(series: [SeriesPoint], target_day: str) -> f64 {
     for pt in series { if pt.day == target_day { return pt.value } }
     -1.0
 }
+
+test "a day of another year has no comma on the chart" {
+    assert short_day_label("2026-12-20", "2027-01-01") == "Dec 20"
+    assert short_day_label("2027-01-01", "2027-01-08") == "Jan 1"
+}

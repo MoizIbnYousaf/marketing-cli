@@ -280,7 +280,7 @@ pub struct Named { from: u64, to: u64, is_mine: bool }
 
 /// The first place each followed brand is named. The first of `brands` is the person's.
 pub fn named_in(text: str, names: Vec<Name>, brands: Vec<BrandName>) -> Vec<Named> {
-    let sorted = [Name { name: n.name.clone(), at: n.at } for n in names if n.at >= 0.0]
+    let sorted = [n.clone() for n in names if n.at >= 0.0]
     sorted.sort_by { a, b => if a.at < b.at { .Less } else if a.at > b.at { .Greater } else { .Equal } }
     let out: Vec<Named> = []
     let (byte, unit) = (0u64, 0.0f64)
@@ -291,9 +291,10 @@ pub fn named_in(text: str, names: Vec<Name>, brands: Vec<BrandName>) -> Vec<Name
             byte += next.len
         }
         if unit != seen.at { continue }
-        let end = byte
+        // An answer can write it with other signs than the brand does, so only the one who found it knows where it ends.
+        let end = if seen.to is .Some(to) && to > seen.at { letters_on(text, byte, (to - seen.at).to_u64()) } else { byte }
         for b in brands {
-            if b.name != seen.name { continue }
+            if b.name != seen.name || end > byte { continue }
             for way in b.spellings() { let to = letters_on(text, byte, units(way)); if to > end && std.text.lower(text[byte..to].clone()) == std.text.lower(way) { end = to } }
         }
         let is_free = if out.len() > 0 { byte >= out[out.len() - 1].to } else { true }

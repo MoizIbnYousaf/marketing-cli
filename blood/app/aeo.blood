@@ -235,9 +235,10 @@ pub struct Judged { recommended: Vec<Name>, wrong: Vec<Wrong>, passed_over: Opti
 pub struct Wrong { says: str, truth: str, from: Option<str> }
 @derive(std.Json)
 pub struct Cited { url: str, title: Option<str> }
-/// A brand, and where in the plain words it is named first, as a browser counts letters.
+/// A brand, and where in the plain words it is named first, as a browser counts letters. `to`: where that ends, when the
+/// file says it.
 @derive(std.Json)
-pub struct Name { name: str, at: f64 = 0.0 }
+pub struct Name { name: str, at: f64 = 0.0, to: Option<f64> = .None }
 
 /// What asking every question once would cost, before anybody is asked. `yes` is what a press agrees to.
 @derive(Eq)

@@ -96,11 +96,19 @@ priv fn has_disallowed_options(adapter: str, v: SavedVersion) -> bool {
     keys.view_of().any({ k => !TYPEFULLY_OPTIONS.any({ allowed => allowed == k }) })
 }
 
+/// They would say yes to something that nothing ever sends.
+fn SavedVersion.has_a_place(v: SavedVersion, then: str) needs { ground.db.Db, core.Seal } fails { core.Refusal } {
+    if is_place(v.platform) || BY_THE_CMO.any({ p => p == v.platform }) || core.rules.has_said_who(v.platform)? { return }
+    fail core.invalid("mktg knows no place called ${v.platform}, so nothing would send that version"
+        ["$then. It knows ${std.text.join(PLACES.to_vec(), ", ")}, email and blog. For another place, ask the person who posts there, and keep the answer with the action rule.sender"])
+}
+
 /// Why the person cannot get this post yet, as an answer to the agent.
 priv fn fits(p: Saved, then: str) needs { core.Asks } fails { core.Refusal } {
     let here: Vec<SavedVersion> = []
     for v in p.versions {
         if v.has_left() { continue }
+        v.has_a_place(then)?
         let .Some(adapter) = core.rules.standing(v.platform)?.adapter else { continue }
         if adapter == "direct" { here.push(v.clone()) } else if has_disallowed_options(adapter, v) {
             // Choices that a service would drop without a word.

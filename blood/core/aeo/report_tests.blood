@@ -18,7 +18,7 @@ fn stood(name: str, recommended: u64, named: u64, cited: u64, read: u64 = 60) ->
 }
 fn cell_of(engine: core.sources.Engine, answers: u64, named: u64, recommended: Option<u64>, others: Vec<str>) -> Cell { .{ engine, answers, named, cited: 0, recommended, others: others.clone(), say: .None } }
 fn gave(way: str, surface: Option<str> = .None, model: Option<str> = .None) -> Answer {
-    .{ at: "2026-12-01T10:00:00Z", way: way.clone(), state: .Answered, say: .None, searched: .None, sources: [], names: [], judged: .None, surface: surface.clone(), model: model.clone() }
+    .{ at: "2026-12-01T10:00:00Z", way: way.clone(), state: .Answered, say: .None, searched: .None, sources: [], names: [], judged: .None, surface: surface.clone(), model: model.clone(), names_by: .Some(NAMES_BY) }
 }
 
 /// The same, and somebody has read it.
@@ -295,9 +295,9 @@ test "a country is named only for answers that were asked from there" {
     provide { Computer } {
         let (own, paid, by_hand) = (gave("own-engine", .Some("claude-code")), gave("treg"), gave("pasted", .Some("app")))
         let none = answered_by_two(by_hand, own)?
-        assert none.period == "Check of 1 Dec 2026" && none.methodology.contains("None of them was asked from Canada, because nobody set a country for them.")
+        assert none.period == "Check of 1 Dec 2026" && none.methodology.contains("These answers do not say where they were asked from. Your set is for Canada.")
         let some = answered_by_two(paid, own)?
-        assert some.period == "Check of 1 Dec 2026" && some.methodology.contains("1 of 2 answers were asked from Canada. Nobody set a country for the others.")
+        assert some.period == "Check of 1 Dec 2026" && some.methodology.contains("1 of 2 answers were asked from Canada. The others do not say where they were asked from.")
         let all = answered_by_two(paid, gave("dataforseo"))?
         assert all.period == "Check of 1 Dec 2026, asked from Canada" && all.methodology.contains("All of them were asked from Canada.")
     }

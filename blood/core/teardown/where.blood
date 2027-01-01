@@ -71,7 +71,7 @@ pub fn now(connection: core.firecrawl.Connection) -> Now needs { Reads, core.are
     for d in domains() { if !keep.any({ k => k.domain == d }) { brands.push(where_is(d, .None, connection)?) } }
     let steps = core.areas.next_steps(core.Place.root(), core.Place.home(), .Some("teardown"))
     let next = if steps.get_cloned(0) is .Some(s) {
-        Next { say: ground.text.without_end(s.ask, "?"), command: s.how }
+        Next { say: ground.text.without_end(s.ask, "?"), command: core.areas.to_type(s.how) }
     } else {
         Next { say: "Find brands like yours", command: "mktg teardown like-yours --json" }
     }

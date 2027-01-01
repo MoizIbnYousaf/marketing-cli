@@ -29,6 +29,8 @@ pub const CLORO: [core.sources.Engine; 5] = [.ChatGpt, .Gemini, .Copilot, .AiMod
 pub const CLAUDE_PATH: str = "/v3/ai_optimization/claude/llm_responses/live"
 pub const PERPLEXITY_PATH: str = "/v3/ai_optimization/perplexity/llm_responses/live"
 pub const CHATGPT_LLM_PATH: str = "/v3/ai_optimization/chat_gpt/llm_responses/live"
+/// What is put aside for one answer. treg refuses a call that it expects to cost more, but the bill follows what
+/// Claude reads and writes, so one answer can end above this.
 pub const CLAUDE_MOST: f64 = 0.05
 pub const PERPLEXITY_MOST: f64 = 0.015
 pub const CHATGPT_LLM_MOST: f64 = 0.03

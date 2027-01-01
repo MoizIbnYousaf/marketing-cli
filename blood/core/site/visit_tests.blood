@@ -103,7 +103,7 @@ test "honest bot-challenge classifier distinguishes 200/202/401/403/429/503 chal
     assert challenge_kind(v_200_article) is .None
 }
 
-struct SeqResp { status: u16, retry_after: str = "" }
+struct SeqResp { status: u16 = 200, retry_after: str = "", ms: u64 = 0, lost: bool = false }
 shareable service SeqWeb {
     fn push(r: SeqResp)
     fn next() -> SeqResp
@@ -123,9 +123,10 @@ layer SeqWeb.Live: SeqWeb {
 layer Line.Seq: core.calls.Line needs { SeqWeb } {
     fn ask(_r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
         let s = SeqWeb.next()
+        if s.lost { fail .NoAnswer { why: "timeout", timeout: true } }
         let hdrs: Vec<(str, str)> = [("content-type", "text/html")]
         if s.retry_after != "" { hdrs.push(("retry-after", s.retry_after)) }
-        ground.web.Answer { status: s.status, headers: hdrs, body: std.bytes.of_str("<p>ok</p>") }
+        ground.web.Answer { status: s.status, headers: hdrs, body: std.bytes.of_str("<p>ok</p>"), first_ms: s.ms }
     }
 }
 
@@ -156,5 +157,43 @@ test "sticky adaptive 429 pacing doubles delay up to 10s, never speeds back up, 
         assert v.visit("https://public.example/g1").status == 429 && v.consecutive_refusals() == 1 && v.stopped() is .None
         assert v.visit("https://public.example/g2").status == 429 && v.consecutive_refusals() == 2 && v.stopped() is .None
         assert v.visit("https://public.example/g3").status == 429 && v.consecutive_refusals() == 3 && v.stopped() is .Some(_)
+    } } }
+}
+
+test "a page that was slow or silent once is asked for again, and a site that stays silent is left" {
+    provide { Computer } { provide { std.sys.Clock.Test, Names, SeqWeb.Live, core.sources.Settings.Of([]) } { provide { Line.Seq } {
+        let v = visitor_twice(.None, 1_500)
+        let start = std.sys.Clock.now()
+        for (first, second, status, ms) in [
+            (SeqResp { ms: 4_000 }, SeqResp { ms: 200 }, 200u16, 200u64), (SeqResp { lost: true }, SeqResp { ms: 300 }, 200, 300)
+            (SeqResp { ms: 4_000 }, SeqResp { status: 500, ms: 10 }, 200, 4_000), (SeqResp { ms: 4_000 }, SeqResp { ms: 5_000 }, 200, 4_000)
+            (SeqResp { lost: true }, SeqResp { lost: true }, 0, 0)
+        ] {
+            SeqWeb.push(first)
+            SeqWeb.push(second)
+            let got = v.visit("https://public.example/")
+            assert got.status == status && got.ms == ms && v.stopped() is .None
+        }
+        // Two seconds of rest before each second try, and one second between two others.
+        assert (std.sys.Clock.now() - start) / 1_000_000_000 == 14
+        // The second try of a slow page meets a 429: the first answer stands, and the site is asked less often from then on.
+        SeqWeb.push(SeqResp { ms: 4_000 })
+        SeqWeb.push(SeqResp { status: 429, retry_after: "30" })
+        let paced = visitor_twice(.None, 1_500)
+        let kept = paced.visit("https://public.example/")
+        assert kept.status == 200 && kept.ms == 4_000 && paced.gap_ms() == 2_000 && paced.stopped() is .None
+        // Everybody else asks once.
+        SeqWeb.push(SeqResp { ms: 4_000 })
+        let once = visitor(.None)
+        assert once.visit("https://public.example/").ms == 4_000
+
+        // Three in a row are asked for twice, nine more once, and then it is enough.
+        for _ in 0..15u64 { SeqWeb.push(SeqResp { lost: true }) }
+        let silent = visitor_twice(.None, 1_500)
+        for i in 1..=12u64 { assert silent.visit("https://public.example/$i").status == 0 && silent.stopped().is_some() == (i == 12) }
+        assert silent.stopped() == .Some("12 pages in a row did not answer, so nothing more was asked. See whether the site is up, then check again")
+        assert v.visit("https://public.example/").status == 200 && v.stopped() is .None
+        std.sys.Clock.TestControl.advance(std.time.seconds(90 * 60))
+        assert v.visit("https://public.example/").status == 200 && v.stopped() == .Some("It took 90 minutes, and a check takes no longer. Check fewer pages")
     } } }
 }

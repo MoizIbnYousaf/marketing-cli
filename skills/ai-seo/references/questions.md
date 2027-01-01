@@ -36,7 +36,7 @@ In this order. Stop when you have enough.
 
 Name the ones buyers really weigh, not the ones the person watches: from the calls, `brand/competitors.md` and the first answers. When an answer recommends somebody nobody follows, `untracked` says so, and `mktg aeo track` adds them, in old answers too.
 
-- `aliases`: every way a name is written.
+- `aliases`: every other way a name is written, such as a short form or a name without its accent. "&" and "and", apostrophes, quotes, hyphens and spaces need no alias, as long as the name has its capitals: "Crumb and Co" is Crumb & Co, "crumb and co" is not. When buyers type it small, add that spelling. For H&M add "H and M".
 - `notConfusedWith`: words that show the name is somebody else, such as a town with the same name.
 
 ## Which engines

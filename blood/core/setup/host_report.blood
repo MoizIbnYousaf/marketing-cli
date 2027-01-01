@@ -2,7 +2,7 @@
 /// `init`, `setup` and `doctor` say the same.
 namespace core.host_report
 
-pub const UPGRADE: str = "npm i -g marketing-cli@latest"
+pub const UPGRADE: str = "mktg update --upgrade"
 pub const PLUGINS: str = "mktg update --plugins"
 pub const CLEANUP: str = "mktg cleanup"
 
@@ -52,7 +52,8 @@ priv fn Look.plugin(l: Look, h: core.hosts.Host) -> Report needs { core.cleanup.
     if !p.installed {
         let folder = ground.files.real("${l.home}/${h.copies}")
         let copied = for use in l.cleanup.in_use { if ground.files.real(use.folder) == folder { break use.count } } else { 0 }
-        r.commands = joined(first, h.install)
+        // OpenCode adds what it fetched before, which may be a version that it cannot load.
+        r.commands = joined(first, if h.id == "opencode" && core.disk.exists("${l.home}/${core.plugins.OPENCODE}") { h.update } else { h.install })
         if copied > 0 {
             r.state = .Copies
             r.detail = "${h.name} uses $copied copied ${if copied == 1 { "skill" } else { "skills" }}. Add the plugin first, then remove the copies$note"
@@ -78,6 +79,10 @@ priv fn Look.plugin(l: Look, h: core.hosts.Host) -> Report needs { core.cleanup.
         r.state = .Behind
         r.detail.push(note)
         r.commands = joined(first, h.update)
+        if h.id == "cursor" && l.own_commits() {
+            r.detail.push(". Its folder has commits of your own, which an update would take out of it. Give them a branch, then run $PLUGINS")
+            r.commands = [BRANCH]
+        }
     } else {
         r.state = .CliBehind
         r.commands = [UPGRADE]
@@ -127,6 +132,21 @@ priv fn Look.changed_by_hand(l: Look) -> Vec<str> needs { ground.hash.CommonCryp
 }
 priv fn names_in(dir: str) -> Vec<str> needs { std.sys.Fs } { [name.clone() for name in core.disk.names_or_none(dir) if name != ".DS_Store"] }
 
+// --- The clone in Cursor. An update puts `main` there on what GitHub has, and the commits that only `main` had are gone.
+
+const CURSOR: str = ".cursor/plugins/local/marketing-cli"
+const BRANCH: str = "git -C ~/$CURSOR branch mine"
+
+/// Read from the files of git, because a report starts no program. A clone without its past names in `shallow` where it was cut.
+priv fn Look.own_commits(l: Look) -> bool needs { std.sys.Fs } {
+    let git = "${l.home}/$CURSOR/.git"
+    let now = said_by("$git/refs/heads/main")
+    if now == "" || said_by("$git/HEAD") != "ref: refs/heads/main" || said_by("$git/refs/remotes/origin/main") == now { return false }
+    for known in ["$git/packed-refs", "$git/shallow"] { if said_by(known).contains(now) { return false } }
+    !names_in("$git/refs/heads").view_of().any({ name => name != "main" && said_by("$git/refs/heads/$name") == now })
+}
+priv fn said_by(path: str) -> str needs { std.sys.Fs } { ground.text.trim(core.disk.text_or_none(path) ?? "") }
+
 // --- What to run next
 
 /// Every command once, in an order that never leaves an app without skills: `mktg cleanup` goes last.
@@ -169,10 +189,10 @@ pub fn Look.add(l: Look, r: Report) -> Added needs { core.cleanup.Looking, std.s
     let problem: Option<str> = .None
     // Every step, also after one that failed: a marketplace that is there already is no reason to stop.
     for step in r.steps() {
-        let .Some(trouble) = l.did(step) else { continue }
+        let .Some(trouble) = l.did(step, r.name) else { continue }
         problem = .Some(trouble)
-        // The next one would delete what this one had to save.
-        if step == SET_ASIDE { break }
+        // The next one would delete what this one had to save, or needs what this one had to fetch.
+        if step == SET_ASIDE || step.starts_with("git ") { break }
     }
     let after = look(l.ours, l.home).of([core.hosts.find(r.host)])
     let added = !after[0].needs_plugin()
@@ -180,13 +200,20 @@ pub fn Look.add(l: Look, r: Report) -> Added needs { core.cleanup.Looking, std.s
 }
 
 const MINUTES: u64 = 5
-priv fn Look.did(l: Look, step: str) -> Option<str> needs { std.sys.Process } {
+priv fn Look.did(l: Look, step: str, app: str) -> Option<str> needs { std.sys.Process } {
     let words: Vec<str> = [if ground.text.after(w, "~/") is .Some(rest) { "${l.home}/$rest" } else { w.clone() } for w in step.split(" ")]
     let ran = ground.programs.run(words[0], words[1..words.len()], MINUTES * 60_000, .None)
-    if ran.code == .Some(0) { return .None }
-    if ran.timed_out { return .Some("`$step` took longer than $MINUTES minutes") }
+    if ran.code == .Some(0) { .None } else { .Some(trouble(step, app, ran)) }
+}
+priv fn trouble(step: str, app: str, ran: ground.programs.Ran) -> str {
+    if ran.timed_out { return "`$step` took longer than $MINUTES minutes" }
     let said = ground.text.trim("${ran.err}\n${ran.out}")
+    // Somebody who gets the command explained typed one that this version does not have. No line of that is a reason.
+    if ground.rx.of("^\\s*(usage|options|positionals|commands|subcommands)(:|$)", "im").test(said) { return "this $app does not know `$step`. Update $app, then run this again" }
     let lines: Vec<str> = said.split("\n")
     let last = ground.text.trim(lines[lines.len() - 1])
-    .Some(if last != "" { last } else if ran.code is .Some(c) { "`$step` stopped with code $c" } else { "`$step` could not be started" })
+    // Many say "Aborting" or "Done" below the reason.
+    let reason = ground.rx.of("^\\s*(?:[■✘✗]\\s*(.+)|(?:error|fatal): .+)$", "i")
+    for line in lines { if reason.first(line, 0) is .Some(found) { last = ground.text.trim(if found.text(line, 1) != "" { found.text(line, 1) } else { line.clone() }) } }
+    if last != "" { last } else if ran.code is .Some(c) { "`$step` stopped with code $c" } else { "`$step` could not be started" }
 }

@@ -56,7 +56,7 @@ Show the person the list once, with who they are compared with. After their yes 
 
 ## Ask the engines
 
-Say the price first. `mktg aeo ask --dry-run --json` lists it for each engine. treg asks all seven, Firecrawl all but Claude and Perplexity, a DataForSEO key only those two. It stops at the monthly limit, and the same command goes on. `--top` is a small first look.
+Say the price first. `mktg aeo ask --dry-run --json` lists it for each engine. treg asks all seven, Firecrawl all but Claude and Perplexity, a DataForSEO key only those two. It stops at the monthly limit, and the same command goes on. With Claude it can end above it, because its price is only known after each answer. Say so with the price. `--top` is a small first look.
 
 Nobody has to pay to begin:
 

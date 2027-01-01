@@ -31,8 +31,9 @@ priv fn adapter(a: server.asked.Asked) -> str fails { core.Refusal } {
     name
 }
 
-pub fn accounts(a: server.asked.Asked) -> http.Response needs { server.command.Mktg } fails { core.Refusal } {
+pub fn accounts(a: server.asked.Asked) -> http.Response needs { core.Place, server.command.Mktg, std.sys.Fs } fails { core.Refusal } {
     let by = adapter(a)?
+    if by == core.native.ID { return a.shown(std.json.encode(core.native.connected(core.Place.root()).integrations))?.with_header("X-Adapter", by) }
     match server.command.Mktg.run(["publish", "--adapter", by.clone(), "--list-integrations"], .None, TIME) {
         .Data(v) => a.shown(ground.js.compact(core.shape.child(v, "integrations")))?.with_header("X-Adapter", by)
         .No { message, .. } => degraded(message, .Some(by))
@@ -52,8 +53,8 @@ pub fn scheduled(a: server.asked.Asked) -> http.Response needs { Here, server.po
         let posts = if v is .List { .. } { core.shape.items(v) } else { core.shape.list(v, "posts") }
         return a.shown(ground.js.compact(ground.js.list(posts)))?.with_header("X-Adapter", by)
     }
-    let v = server.command.Mktg.run(["publish", "--native-list-posts"], .None, TIME).data()?
-    let kept: Vec<std.json.Value> = [p.clone() for p in core.shape.list(v, "posts") if (core.shape.said(p, "date")) >= from && (core.shape.said(p, "date")) <= to]
+    let all = core.native.queue(core.Place.root())?.posts
+    let kept: Vec<std.json.Value> = [p.clone() for p in all if (core.shape.said(p, "date")) >= from && (core.shape.said(p, "date")) <= to]
     a.shown(ground.js.compact(ground.js.list(kept)))?.with_header("X-Adapter", by)
 }
 priv fn day(a: server.asked.Asked, name: str, usual: i64) -> str fails { core.Refusal } {
@@ -81,11 +82,17 @@ pub fn history(a: server.asked.Asked) -> http.Response needs { core.World } fail
 @std.Json(rename_all: "camelCase")
 struct Sent { id: i64, adapter: str, providers: std.json.Value, content_preview: str, result: std.json.Value, items_published: i64, items_failed: i64, created_at: str }
 
-/// The key itself is never answered. `apiKeyPreview` has its last six characters.
-pub fn queue(a: server.asked.Asked) -> http.Response needs { server.command.Mktg } fails { core.Refusal } {
-    let v = server.command.Mktg.run(["publish", "--native-account"], .None, TIME).data()?
+/// The key itself is never answered. `apiKeyPreview` has its last characters. Reading makes no account: `account` is null
+/// until the first channel is there.
+pub fn queue(a: server.asked.Asked) -> http.Response needs { core.Place, core.native.Keeps } fails { core.Refusal } {
+    let summary = core.native.account(core.Place.root(), true)?
+    summary.dry_run = .None
+    summary.would_create = .None
+    summary.detail = .None
+    let v = ground.js.of(summary)
     let account = std.json.object()
     let whole = core.shape.child(v, "account")
+    if whole is .Null { return a.shown(ground.js.compact(v))? }
     for name in core.shape.names(whole) { if name != "apiKey" { account.push(name, core.shape.child(whole, name)) } }
     let over = std.json.object()
     over.push("account", account.finish())
@@ -93,13 +100,12 @@ pub fn queue(a: server.asked.Asked) -> http.Response needs { server.command.Mktg
 }
 
 /// Add a channel to the queue on this computer, or change it.
-pub fn channel(a: server.asked.Asked) -> http.Response needs { Here } fails { core.Refusal } {
+pub fn channel(a: server.asked.Asked) -> http.Response needs { core.Place, core.native.Keeps, server.live.Shows } fails { core.Refusal } {
     if server.body.control_chars(a.body, "name") is .Some(f) { fail server.body.strange(f) }
-    let input = ground.js.compact(a.body)
-    if a.dry { return a.older_dry(Would { adapter: "mktg-native", input: .Some(a.body.clone()) }) }
-    let v = server.command.Mktg.run(["publish", "--native-upsert-provider", "--input", input], .None, TIME).data()?
+    let made = core.native.put(core.Place.root(), a.body, a.dry)?
+    if a.dry { return a.older_dry(Would { adapter: core.native.ID, input: .Some(a.body.clone()) }) }
     server.live.show("queue-changed", Channel { channel: a.must("identifier") })
-    server.answer.done(ground.js.compact(v))
+    server.answer.done(std.json.encode(made))
 }
 @derive(std.Json)
 struct Channel { channel: str }

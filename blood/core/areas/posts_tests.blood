@@ -21,6 +21,7 @@ test "what went out through a service is told, and what nobody knows about, was 
         ])?
         assert a.now == "Posts: 3 went to Postiz and Typefully." && a.state == .Work && a.next.len() == 1 && a.next[0].how == "post.create"
         assert posts_with([])?.state == .Empty
+        assert to_type(a.next[0].how) == "mktg studio do post.create" && to_type("mktg grow --json") == "mktg grow --json"
     }
 }
 

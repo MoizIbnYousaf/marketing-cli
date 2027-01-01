@@ -17,7 +17,7 @@ fn context(root: str, s: Option<State>, t: Texts, more: str) -> Context needs { 
     said.push(more.clone())
     let words: Vec<str> = core.project.never_say(root) catch { core.Refusal { .. } => [] }
     for word in never_say(t.voice) { words.push(word.clone()) }
-    let source = if s is .Some(now) { now.source.clone() } else { Source {} }
+    let source = if s is .Some(now) { now.heard() } else { Source {} }
     Context {
         said: std.text.join([one.clone() for one in said if one != ""], "\n"), words
         claims: [row[0].clone() for row in core.lint.blacklist(core.disk.text_or_none("$root/brand/landscape.md") ?? "")]

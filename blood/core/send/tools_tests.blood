@@ -72,6 +72,28 @@ test "the list that ships names a file and a kind for every command" {
     }
 }
 
+test "a tool without its key says which one, and its own words are told without the JSON around them" {
+    provide { std.os.Libc, std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("tools-key")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let t = tool("dub", "{}")
+        t.env = ["DUB_API_KEY"]
+        let r = Runner { js: "/bin/sh", folder: tmp.path().clone(), env: [] }
+        for (script, code, exit, message) in [
+            ("echo '{\"error\":\"DUB_API_KEY is not set\"}' >&2; exit 3", "MISSING_DEPENDENCY", 3u8, "dub needs a key: DUB_API_KEY is not set")
+            ("echo '{\"error\":\"Unknown command\",\"usage\":{\"links\":\"links list\"}}'; exit 2", "INVALID_ARGS", 2u8, "Unknown command")
+            ("echo '{\"error\":\"no\",\"id\":7}'; exit 1", "INVALID_ARGS", 2u8, "{\"error\":\"no\",\"id\":7}")
+            ("echo 'it broke' >&2; exit 1", "INVALID_ARGS", 2u8, "it broke")
+        ] {
+            ground.files.write_whole("${tmp.path()}/${t.file}", "$script\n")?
+            let .Err(f) = try r.call(t, ["links", "list"]) else { assert false; return }
+            let said = f.of(t)
+            assert said.code == code && said.exit == exit && said.message == message
+            assert said.fixes[0].contains(if code == "MISSING_DEPENDENCY" { "DUB_API_KEY=<yours>" } else { "mktg tool dub --help" })
+        }
+    }
+}
+
 test "Runner.leaves handles empty words without indexing out of bounds" {
     provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto } {
         let tmp = std.r#test.TempDir.with_prefix("tools-leaves")?

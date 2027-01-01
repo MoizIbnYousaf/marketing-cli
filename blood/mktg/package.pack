@@ -691,7 +691,9 @@
         "change one thing on this picture",
         "change the price on this picture",
         "remove something from this photo",
-        "draw a cover image"
+        "draw a cover image",
+        "picture for a post",
+        "image for an instagram post"
       ],
       "review_interval_days": 30,
       "version": "1.1.0"
@@ -781,7 +783,11 @@
         "checklist",
         "template",
         "free resource",
-        "opt-in"
+        "opt-in",
+        "signup gift",
+        "gift for signing up",
+        "freebie",
+        "free download"
       ],
       "review_interval_days": 90,
       "version": "1.0.0",
@@ -922,7 +928,11 @@
         "listicle placements",
         "get listed in listicles",
         "domain authority",
-        "backlinks"
+        "backlinks",
+        "get reviews",
+        "more reviews",
+        "ask for reviews",
+        "star reviews"
       ],
       "review_interval_days": 60,
       "version": "1.0.0"
@@ -1046,7 +1056,8 @@
         "post to bluesky",
         "post to mastodon",
         "post to threads",
-        "schedule via postiz"
+        "schedule via postiz",
+        "post this to linkedin"
       ],
       "review_interval_days": 30,
       "version": "1.0.0",
@@ -1225,7 +1236,11 @@
         "google does not find our site",
         "fewer visitors from search",
         "is our site healthy for google",
-        "broken link on our site"
+        "broken link on our site",
+        "found on google",
+        "find our shop on google",
+        "find our website on google",
+        "show up on google"
       ],
       "review_interval_days": 30,
       "version": "1.0.0"
@@ -1279,7 +1294,8 @@
         "batch of pages",
         "pages roadmap",
         "we need traffic",
-        "plan many pages that bring visitors"
+        "plan many pages that bring visitors",
+        "top of google"
       ],
       "review_interval_days": 30,
       "version": "1.0.0",
@@ -1342,7 +1358,16 @@
         "cross-post",
         "schedule post",
         "publish to social",
-        "typefully"
+        "typefully",
+        "write a post",
+        "write a tweet",
+        "instagram post",
+        "post for instagram",
+        "instagram caption",
+        "post for linkedin",
+        "facebook post",
+        "post for facebook",
+        "reddit post"
       ],
       "review_interval_days": 30,
       "version": "1.1.0",
@@ -1547,7 +1572,8 @@
         "roas",
         "cpa",
         "payback period",
-        "ad audit"
+        "ad audit",
+        "post to use in ads"
       ],
       "review_interval_days": 30,
       "version": "2.9.0"
@@ -5392,7 +5418,7 @@ Show the person the list once, with who they are compared with. After their yes 
 
 ## Ask the engines
 
-Say the price first. `mktg aeo ask --dry-run --json` lists it for each engine. treg asks all seven, Firecrawl all but Claude and Perplexity, a DataForSEO key only those two. It stops at the monthly limit, and the same command goes on. `--top` is a small first look.
+Say the price first. `mktg aeo ask --dry-run --json` lists it for each engine. treg asks all seven, Firecrawl all but Claude and Perplexity, a DataForSEO key only those two. It stops at the monthly limit, and the same command goes on. With Claude it can end above it, because its price is only known after each answer. Say so with the price. `--top` is a small first look.
 
 Nobody has to pay to begin:
 
@@ -5690,7 +5716,7 @@ In this order. Stop when you have enough.
 
 Name the ones buyers really weigh, not the ones the person watches: from the calls, `brand/competitors.md` and the first answers. When an answer recommends somebody nobody follows, `untracked` says so, and `mktg aeo track` adds them, in old answers too.
 
-- `aliases`: every way a name is written.
+- `aliases`: every other way a name is written, such as a short form or a name without its accent. "&" and "and", apostrophes, quotes, hyphens and spaces need no alias, as long as the name has its capitals: "Crumb and Co" is Crumb & Co, "crumb and co" is not. When buyers type it small, add that spelling. For H&M add "H and M".
 - `notConfusedWith`: words that show the name is somebody else, such as a town with the same name.
 
 ## Which engines
@@ -6753,12 +6779,11 @@ One person cannot keep all of this in mind. You do. They run their marketing by 
 
 **They see there what you made.** `mktg show <file> --as <you> --json` for each page, picture and video, and again after every change. When faults come back, they have not seen it: put those right first. What a page needs stands in its file or beside it: scripts from other sites do not run there, pictures and fonts from an https address do.
 
-**Built-in `blood-browser` (4 superpowers), search intelligence, and inspiration.**
+**Built-in `blood-browser` (3 superpowers), search intelligence, and inspiration.**
 Use the pinned, SHA-256-verified local `blood-browser` companion across every marketing workflow before reaching for paid scrapers or heavy Chrome:
 1. **Install and keep healthy:** `mktg browser install`, `mktg browser check-update --json`, `mktg browser update` (or `--latest` for the newest upstream release), and `mktg browser doctor --json` install and verify the managed binary (never needed to start, and `mktg doctor` keeps it optional).
 2. **Free 20 ms local JS page reading ahead of Firecrawl:** run `mktg browser read <url> --json` to read any public JS-rendered page (competitor landing pages, pricing, cited AEO sources, lead sites) returning `{ url, title, markdown, links, metadata, status, waf_blocked }`, and `core.sources` automatically routes `.Page` fetches through `blood-browser` first. Firecrawl remains the automatic fallback when a page hits Cloudflare or another anti-bot WAF (`waf_blocked: true`). Never pass OAuth tokens, session cookies, or account secrets to `blood-browser` (public URLs only; private, loopback, and `file:` URLs are strictly blocked).
-3. **Zero-Chrome 20 ms social graphic and `/made` preview rendering:** render HTML social cards, carousel slides, and `/made` page previews cleanly at 20 ms without launching a full Chrome window, then verify them with `mktg show <file> --as <you> --json`.
-4. **SPA and Core Web Vitals audits:** run `mktg seo health --render` for rendered-DOM, JS hydration gap, LCP, and CLS audits alongside the fast crawler.
+3. **SPA and Core Web Vitals audits:** run `mktg seo health --render` for rendered-DOM, JS hydration gap, LCP, and CLS audits alongside the fast crawler.
 
 **Visible signed-in browser (`terminal-browser`):** When a task needs a real signed-in browser inside the terminal (especially on a VM: Instagram Reels, YouTube Shorts, LinkedIn, account login, live visual checks, or local HTML review pages), keep `terminal-browser` (`https://github.com/zenbu-labs/terminal-browser`) up to date (`terminal-browser upgrade`), install its agent skill (`terminal-browser setup`), open the page beside the user (`terminal-browser open <url> --split right`), ask them to log in when needed, drive it visibly (`ls --json`, `webmcp`, `snapshot`, `click`/`fill`), and finish with `terminal-browser action done`. Follow `rules/terminal-browser.md`.
 
@@ -6779,7 +6804,9 @@ When Marketing Studio is open as a native Rex custom block (`com.moiz.mktg.studi
    - `sidebar '{"visible":false}'` and `theme '{"theme":"night"}'` adjust chrome and theme (`auto`, `night`, `day`).
 3. **Human-only gate:** Approvals, publishing, sending, spending, deleting, and disconnecting are never exposed over block RPC. Use `highlight`, `video`, and `snapshot` to present and verify work; only the person clicks Yes.
 
-**Browser vs terminal Studio:** `mktg studio --json` names both entry ways (`entryWays.browser` for the live local browser Studio at `http://localhost:<port>`, and `entryWays.terminal` / `entryWays.rexBlock` / `entryWays.cli` for terminal/Rex panes and `mktg studio do`). No skill requires a browser. Pick terminal/native Studio or `mktg studio do` for scripts, approvals, publishing, spending, deletes, account sign-ins, and secret env changes (the browser refuses those server-side with a terminal handoff); pick the browser URL when the person wants to inspect, filter, or edit drafts in a browser tab synced live with terminal Studio.
+**Browser vs terminal Studio:** `mktg studio --json` names both entry ways (`entryWays.browser` for the live local browser Studio at `http://localhost:<port>`, and `entryWays.terminal` / `entryWays.rexBlock` / `entryWays.cli` for terminal/Rex panes and `mktg studio do`). No skill requires a browser. Pick terminal/native Studio or `mktg studio do` for scripts and secret env changes. Approvals, publishing, spending, deletes and the talk also work for the person in a browser they connected: the page that Studio opened itself, or one where they pressed **Connect this browser**. Any other tab refuses those and shows that button. Keys and passwords go in through terminal/native Studio only.
+
+**Never press Connect this browser, and never say yes in a page for the person**, not even in a browser they let you drive. Both are theirs. Ask them: "Open Studio with `mktg studio`, or press Connect this browser, then press Approve."
 
 ## The loop
 
@@ -8376,7 +8403,7 @@ When a request is strategic or ambiguous, run the **B2B Archetype Check** first 
 
 ## 8. Email Infrastructure
 **Trigger:** "set up our email system", "wire up Resend", "email infrastructure", "email setup". Led by `send-email`.
-1. `email-sequences` (welcome, nurture, launch, win-back; validate via `mktg email snapshot --images-off` and `mktg email qa`).
+1. `email-sequences` (welcome, nurture, launch, win-back; validate via `mktg email snapshot <file> --images-off` and `mktg email qa <file>`).
 2. `send-email` (transactional sends and webhook/inbound setup via Resend).
 **Stop:** Test send verified, env vars documented in `brand/stack.md`.
 
@@ -8530,7 +8557,7 @@ A yes is good for one go and for exactly this. When a word, a picture, an accoun
 On a Grok Bot, show that exact copy in the chat and wait for the person's own words. An Auto Review card is not this yes. Follow `grok-bot.md`.
 
 ## Failures & Native Notes
-- Listings (`--list-integrations`, `--native-list-posts`) never write; missing account returns `accountState: "missing"`.
+- The listing `mktg publish --adapter <name> --list-integrations --json` never writes. Without a key it says which one is missing (exit 3).
 - Postiz 429 (hourly cap on creates): report exact sent/waiting counts and reset time, send the waiting items with `direct` where the account is connected, then Typefully, or `file` for the rest. Re-run same manifest after reset, without the items you sent another way: sent-markers only skip what Postiz accepted.
 - Corrupt sent-marker or unreadable `account.json`: fails closed (exit 4); never auto-wipe.
 
@@ -8745,7 +8772,7 @@ One agent at a time is the CMO, from any app, and the work stays when the agent 
 
 1. **Look back, then write.** Read the last five posts on that platform, what is planned around the date (`mktg studio read 'posts?status=posted,scheduled,needs_you&from=<day>&to=<day>' --json`) and the agreed lessons in `brand/learnings.md`, and start from what did better than their usual once there are enough posts to say that (`rules/grow.md`, "Why one post did well or badly"). When another post makes the same promise within about three days, say something clearly different or move the date; a series the owner planned is the exception. Then `post.create` with `title`, `versions` (one per platform, in that platform's own words), `dueAt` with a time zone, `why` in one sentence, `format` (desktop-demo, before-after, tip, comparison, thread, meme, reply, or another short name), and `checks` for what you really checked. A version can have `options`, see below. Change the format later with `post.update` or `mktg scorecard tag`.
 2. **Show progress.** `post.note` with `kind` and `text`. The screen prints your name first, so write "checked the opening hours", not "Checked the opening hours."
-3. **Mark it ready.** `post.ready`. The `why` stands on the post, so send `message` only to say more than that, such as what you changed: it stands there instead. When only the person knows the answer, use `post.ask` with `question` and up to four `choices` instead. Send `askBecause` when they must see it even on a platform they set to auto. A `BAD_INPUT` says why the post cannot go out, such as too many letters: fix that and mark it ready again. They have not seen it. `versions[].stock` names what they see underlined, phrases people know from AI: say each another way first, and leave a real quote.
+3. **Mark it ready.** `post.ready`. The `why` stands on the post, so send `message` only to say more than that, such as what you changed: it stands there instead. When only the person knows the answer, use `post.ask` with `question` and up to four `choices` instead. Send `askBecause` when they must see it even on a platform they set to auto. A `BAD_INPUT` says why the post cannot go out, such as too many letters or a place that mktg does not know (X is `x`, not `twitter`): fix that and mark it ready again. They have not seen it. `versions[].stock` names what they see underlined, phrases people know from AI: say each another way first, and leave a real quote.
 4. **Keep listening** with `mktg cmo listen --as <you> --json`. Feedback on a post comes there, with the post in `about.post`. How to wait, and when to stop: `rules/talk.md`.
 5. **Act on it.** Read `GET /api/posts/:id`, change it with `post.words` or `post.update` and the `rev` you read, and `post.ready` again. A picture that mktg drew for it is drawn again with `mktg start week --input - --json` and `{"agent":"<you>","post":7,"picture":{"layout":"statement","text":"<few words>"}}`. `post.ready` is refused while nothing has changed since they asked: when the post should stay as it is, answer them why first. Then answer in one short sentence, with the `next` that `listen` gave you.
 6. **Learn.** In the post's `events`, an `edited` event from `you` has `change.before` and `change.after`: the clearest sign of how they want to sound. A word they took out goes to `mktg grow avoid`, the rule behind the change to `mktg brand append-learning`, the same change twice to `brand/voice-profile.md`.
@@ -13098,14 +13125,14 @@ gtag('set', 'user_data', {
 
 ### The GTM route and the recipe system
 
-With GTM installed, prefer importing a prebuilt container over hand-building tags. This skill ships importable recipes for 22 form and booking tools, 4 universal patterns, and 6 destinations:
+With GTM installed, prefer importing a prebuilt container over hand-building tags. This skill ships importable recipes for 7 form and booking tools, 4 universal patterns, and 6 destinations:
 
 ```
-python3 ../scripts/build_recipe.py --tool gravity-forms --send google-ads \
+python3 ../scripts/build_recipe.py --tool hubspot-forms --send google-ads \
     --conversion-id 123456789 --conversion-label AbCdEfGhIj -o import-me.json
 ```
 
-The output file bundles the tool's detection listener, a custom event trigger on the canonical dataLayer event, a Conversion Linker, and the destination's conversion tag, all wired. Import it in GTM (Admin, then Import Container, choose the existing workspace, choose **Merge** with rename), review the preview diff, test in Preview mode, then publish. Tool slugs and event names are in `../assets/gtm-recipes/event-map.json`; the step-by-step walkthrough with expected outputs and failure modes is in `google-ads.md` Part A.
+The output file bundles the tool's detection listener, a custom event trigger on the canonical dataLayer event, a Conversion Linker, and the destination's conversion tag, all wired. Import it in GTM (Admin, then Import Container, choose the existing workspace, choose **Merge** with rename), review the preview diff, test in Preview mode, then publish. All 11 slugs and their event names are in `../assets/gtm-recipes/event-map.json`; for a tool that is not there, use `thank-you-page` or `generic-ajax-form`, or write a listener with `conversion-moments.md`; the step-by-step walkthrough with expected outputs and failure modes is in `google-ads.md` Part A.
 
 Without GTM, paste the tool's detection snippet from `../assets/snippets/` into the site head via the platform's custom code setting, then wire the platform tag to the dataLayer event it pushes.
 
@@ -13348,7 +13375,7 @@ Pick 1 path. Path A when the site runs Google Tag Manager, Path B when it does n
 
 **Step 5 (Path A): Preview, test, publish**
 - **Goal.** Prove the GA4 event fires on a real submission before going live.
-- **Do this.** Click Preview in GTM, connect to the page carrying the form, submit a test entry (ask the user before submitting on production). Confirm the tool's detection event (for example `gravity_form_submitted`, the canonical names live in `../assets/gtm-recipes/event-map.json` and `../assets/snippets/README.md`) appears and the GA4 event tag fired on it. Then Submit and Publish.
+- **Do this.** Click Preview in GTM, connect to the page carrying the form, submit a test entry (ask the user before submitting on production). Confirm the tool's detection event (for example `hubspot_form_submitted`, the canonical names live in `../assets/gtm-recipes/event-map.json` and `../assets/snippets/README.md`) appears and the GA4 event tag fired on it. Then Submit and Publish.
 - **Expect to see.** The detection event exactly once per submission, and the GA4 event tag marked Fired.
 - **On error.** No detection event means the wrong tool key or a form inside a cross-domain iframe, recheck `../assets/snippets/README.md`. The event firing twice means the detection code is installed twice (site head plus GTM), remove one.
 
@@ -13503,7 +13530,7 @@ Many modern SaaS businesses are both: self-serve signups *and* a sales-assisted 
 
 Load this to establish or diagnose the conversion moment. Section 1 is the lead-gen problem (success must be inferred from a browser signal, and every tool signals differently); it carries literal, grep-able strings for working from (A) form mechanics, (B) static page source, (C) a headless browser, and (D) a codebase. Section 2 covers the moments this repo ships tested detectors for. Section 3 is the long tail. Section 4 is ecommerce, where the problem mostly does not exist.
 
-**Fix assets.** When a finding here names a missing or wrong detection hook, the fix usually already exists in this skill. Tested listeners for 22 form and booking tools and 4 universal patterns (26 in all) live in `../assets/snippets/` (paste-in JS) and `../assets/gtm-recipes/detect/` (importable GTM containers), both pushing the canonical dataLayer event names listed in `../assets/gtm-recipes/event-map.json` (for example `gravity_form_submitted`, `typeform_form_submitted`, `calendly_event_scheduled`). Diagnose against those exact names, fix by installing those exact assets.
+**Fix assets.** When a finding here names a missing or wrong detection hook, the fix may already exist in this skill. Tested listeners for 7 form and booking tools and 4 universal patterns (11 in all) live in `../assets/snippets/` (paste-in JS) and `../assets/gtm-recipes/detect/` (importable GTM containers), both pushing the canonical dataLayer event names listed in `../assets/gtm-recipes/event-map.json` (for example `typeform_form_submitted`, `hubspot_form_submitted`, `calendly_event_scheduled`). Diagnose against those exact names, fix by installing those exact assets. For a tool without one, section 1 names its success signal and section 3 says how to install a listener for it.
 
 ## 1. Lead gen
 
@@ -13528,7 +13555,7 @@ Stacking complications: multi-step forms (only final step converts; step events 
 
 **Cal.com** - iframe. Cal.com's embed code (inline, popup, floating button) renders from `https://app.cal.com`, and a booking page pasted in as a plain iframe loads from `https://cal.com`. A new booking posts `{originator: 'CAL', type: 'bookingSuccessfulV2', data: {uid, eventTypeId, status, ...}}` to the parent from the frame's own origin. `cal-com.js` fires once per booking on `bookingSuccessfulV2`, accepted only from a Cal.com iframe on the page, and trusts each frame only for the origin its address starts with, so both setups work. Reschedules never count, and the deprecated `bookingSuccessful` (which carries the attendee's name and email) is never used. Bookings the host must confirm fire straight away with `booking_status` `PENDING`; add a trigger condition on `ACCEPTED` to count only confirmed ones. It doesn't cover self-hosted Cal.com. It was live-checked 15 Oct 2026 with real bookings through all four setups (inline, popup, floating button and plain iframe).
 
-**Acuity Scheduling** - iframe, and Acuity tells the page nothing (its embed script only posts resize messages). Its Custom Conversion Tracking field (Integrations, then Custom Conversion Tracking) runs HTML after each booking in a sandbox frame on `conversion-tracking-sandbox.acuityinnovation.com`, two frames below the page, with `%id%`, `%type%`, `%appointmentType%` and `%price%` filled in. This is the shipped example of Shape 3 below, where half the code goes inside the vendor's tool. `acuity-scheduling-field.html` goes in that field and posts those four values to the site's own address (put that address in `SITES`, or nothing counts), and `acuity-scheduling.js` on the site accepts only HTTPS `acuityinnovation.com` frames inside the page, once per appointment ID. Acuity keeps about 2 KB in the field, and the snippet is about 1 KB. Reschedules never count. Package and gift certificate purchases fire too, so filter on `acuity_type` equals `appointment`. Public snippets that read `%email%` and post to `"*"` send the visitor's email to the top window whatever site it is showing. This one never reads the name, email or phone. It was live-checked 15 Oct 2026 with two real bookings made by hand, because of reCAPTCHA, and a refused email counted nothing.
+**Acuity Scheduling** - iframe, and Acuity tells the page nothing (its embed script only posts resize messages). Its Custom Conversion Tracking field (Integrations, then Custom Conversion Tracking) runs HTML after each booking in a sandbox frame on `conversion-tracking-sandbox.acuityinnovation.com`, two frames below the page, with `%id%`, `%type%`, `%appointmentType%` and `%price%` filled in. No detector ships for it here. It is Shape 3 below, where half the code goes inside the vendor's tool: a small script in that field posts those four values to the site's own address, and a listener on the site accepts only HTTPS `acuityinnovation.com` frames inside the page, once per appointment ID. Acuity keeps about 2 KB in the field. Package and gift certificate purchases run the field too, so count only what `%type%` names as an appointment. Public snippets that read `%email%` and post to `"*"` send the visitor's email to the top window whatever site it is showing. Never pass the name, email or phone on.
 
 **HubSpot Forms** - TWO variants, check BOTH:
 - Legacy v2: `js.hsforms.net/forms/embed/v2.js` + `hbspt.forms.create({portalId, formId})`; renders INLINE mostly. Window message events: `event.data.type === 'hsFormCallback'`, `event.data.eventName` ∈ onFormReady | onFormSubmit | **onFormSubmitted** (use this, post-success) | onFormFailedValidation; `event.data.id` = form GUID.
@@ -13536,7 +13563,7 @@ Stacking complications: multi-step forms (only final step converts; step events 
 - Note: `js.hs-scripts.com/<portalId>.js` is the general HubSpot tracking script - presence ≠ ad conversion tracking.
 - `hubspot-forms.js` covers both and pushes `hubspot_form_submitted` with `form_id` only, never the lead's details. On a current-editor form with the current embed code it counts `hs-form-event:on-submission:success` only when `HubSpotFormsV4.getFormFromEvent` confirms the form and instance, once per conversion ID. On a legacy-editor form with the v2.js embed it counts only an `onFormSubmitted` message posted from the page's own window, never `onFormSubmit`, which also fires for submissions that then fail. Legacy forms in a cross-origin iframe aren't counted, because their message can't be tied to a form. A current-editor form placed with the older `hbspt.forms.create()` code sent the same success event in an earlier probe but wasn't in the 15 Oct checks, and multi-step forms, several forms on one page, redirect after submit and pop-up forms weren't tested. Submissions HubSpot's bot filter files under Spam still count, because HubSpot fires its success event for them too. It was live-checked 15 Oct 2026 on a current-editor form and a legacy-editor form, and again on 16 Oct after a retry fix, and HubSpot's Submissions matched the events one for one.
 
-**Jotform** - iframe (`form.jotform.com/<id>` or script `form.jotform.com/jsform/<id>`). After a successful submission, Jotform's iframe and script embeds send the parent page a `{action: 'submission-completed', formID}` message (live-checked on both, Oct 2026; Jotform support describes it but doesn't formally document it), which `jotform.js` listens for. The full source-code embed sends none. The Thank You → redirect setting breaks out of the iframe, navigates TOP window to your URL, and can append field values + unique {id} param - redirect is the most robust method. Tags pasted inside the Jotform builder fire on jotform.com's domain (wrong context).
+**Jotform** - iframe (`form.jotform.com/<id>` or script `form.jotform.com/jsform/<id>`). After a successful submission, Jotform's iframe and script embeds send the parent page a `{action: 'submission-completed', formID}` message (live-checked on both, Oct 2026; Jotform support describes it but doesn't formally document it). No detector ships for it here, so write a small listener for that message and accept it only from the Jotform iframe on the page. The full source-code embed sends none. The Thank You → redirect setting breaks out of the iframe, navigates TOP window to your URL, and can append field values + unique {id} param - redirect is the most robust method. Tags pasted inside the Jotform builder fire on jotform.com's domain (wrong context).
 
 **Contact Form 7 (WP)** - always AJAX. Bubbling DOM events on document (plain addEventListener works): **`wpcf7mailsent`** (success - use this), wpcf7submit, wpcf7invalid, wpcf7spam, wpcf7mailfailed. `event.detail` includes contactFormId, inputs (name/value array - usable for enhanced conversions).
 
@@ -13550,7 +13577,7 @@ Stacking complications: multi-step forms (only final step converts; step events 
 
 **Framer** - React forms, inline success swap, no navigation, no built-in GTM event. Track via custom listener/element observation or redirect. Framer can auto-capture UTM/GCLID into form fields (built-in feature).
 
-**Squarespace** - AJAX + inline message default. A 7.1 Form block renders in the page (no iframe) and saves through `/api/form/SaveFormSubmission`, and Squarespace's server decides (204 saved, 400 field error, 401 failed reCAPTCHA), so a submit alone is never a conversion. `squarespace-forms.js` fires only once Squarespace confirms the entry was saved, once per form per page view, and also works for forms set to redirect. It doesn't cover lightbox forms, 7.0 forms, or commerce or member forms. It was live-checked 15 Oct 2026 on inline, redirect and shared-page forms in Chromium, WebKit and Firefox. The other options are a redirect URL, or the "Post-Submit HTML" field that injects and executes code only after successful submit (a de facto conversion hook; Squarespace gates JavaScript and code injection to Core plans and above, and its form docs state no separate gate for this field).
+**Squarespace** - AJAX + inline message default. A 7.1 Form block renders in the page (no iframe) and saves through `/api/form/SaveFormSubmission`, and Squarespace's server decides (204 saved, 400 field error, 401 failed reCAPTCHA), so a submit alone is never a conversion. No detector ships for it here. The options are a redirect URL with `thank-you-page`, or the "Post-Submit HTML" field that injects and executes code only after successful submit (a de facto conversion hook; Squarespace gates JavaScript and code injection to Core plans and above, and its form docs state no separate gate for this field).
 
 **Wix** - AJAX + inline success; tracking via Wix's own dashboard integrations (auto-fires form-submit conversion) or Velo `wixWindow.trackEvent`; raw GTM DOM listeners unreliable in Wix's framework. "Wix + manually pasted pixel" = high risk of no submit event.
 
@@ -13679,42 +13706,23 @@ python3 ../scripts/build_recipe.py --tool <slug> --send <google-ads|ga4|meta|lin
 
 | Slug | Tool | Moment | dataLayer event |
 |---|---|---|---|
-| `acuity-scheduling` | Acuity Scheduling | meeting booked | `acuity_appointment_scheduled` |
 | `cal-com` | Cal.com | meeting booked | `calcom_booking_successful` |
 | `calendly` | Calendly | meeting booked | `calendly_event_scheduled` |
-| `contact-form-7` | Contact Form 7 | form submission | `contact_form_7_submitted` |
-| `divi-forms` | Divi Forms | form submission | `divi_form_submitted` |
-| `elementor-forms` | Elementor Forms | form submission | `elementor_form_submitted` |
-| `fluent-forms` | Fluent Forms | form submission | `fluent_forms_submitted` |
-| `formidable-forms` | Formidable Forms | form submission | `formidable_forms_submitted` |
-| `forminator` | Forminator | form submission | `forminator_form_submitted` |
 | `framer-forms` | Framer Forms | form submission | `framer_form_submitted` |
-| `gravity-forms` | Gravity Forms | form submission | `gravity_form_submitted` |
 | `hubspot-forms` | HubSpot Forms | form submission | `hubspot_form_submitted` |
-| `jotform` | Jotform | form submission | `jotform_form_submitted` |
-| `ninja-forms` | Ninja Forms | form submission | `ninja_forms_submitted` |
-| `squarespace-forms` | Squarespace Forms | form submission | `squarespace_form_submitted` |
 | `tally` | Tally | form submission | `tally_form_submitted` |
 | `typeform` | Typeform | form submission | `typeform_form_submitted` |
 | `webflow-forms` | Webflow Forms | form submission | `webflow_form_submitted` |
-| `wix-forms` | Wix Forms | form submission | `wix_form_submitted` |
-| `wix-scheduling` | Wix Bookings | booking made | `wix_appointment_scheduled` |
-| `wpforms` | WPForms | form submission | `wpforms_form_submitted` |
-| `ws-form` | WS Form | form submission | `ws_form_submitted` |
 
 **Detection confidence.** Most of these fire on the tool's own success event or on a
-confirmed success state, which is exact. `acuity-scheduling` fires only when the snippet
-Acuity runs after a booking reports it, so it needs that snippet in Acuity too, and it
-counts package and gift certificate purchases unless the trigger filters `acuity_type` to
-`appointment`. `cal-com` also counts bookings still waiting for
+confirmed success state, which is exact. `cal-com` also counts bookings still waiting for
 the host to confirm, marked `booking_status` `PENDING`. `hubspot-forms` also counts
 submissions HubSpot's bot filter files under Spam. `framer-forms` fires when Framer's own form
-endpoint answers its request with success. `squarespace-forms` fires only once Squarespace
-confirms the save, through its own success markers or its save request, never on the
-submit alone. `wix-forms` fires when Wix's own thank-you
-message appears inside the form, which Wix shows only after the entry is saved. It covers
-Wix's current forms with an inline thank-you message, not older Wix contact forms or forms
-set to go to another page after submitting.
+endpoint answers its request with success. `webflow-forms` reads Webflow's success state on the
+page, so it breaks if Webflow changes its markup.
+
+These 7 are all there are. For any other tool, such as Contact Form 7, Gravity Forms, WPForms,
+Jotform or Wix, take the signal from section A.2 and the install shape from section 3.
 
 ## Universal patterns
 
@@ -13736,7 +13744,9 @@ Some of these tools also have native server-side integrations from their own pla
 managed tools listed there may cover them as built-in triggers; both live in `server-side.md`. What
 "no snippet" means is only that this skill's free browser-side detector does not exist yet.
 
-**Shape 1, page listener** (28): ActiveCampaign, Kit, AWeber, Mailchimp, Klaviyo,
+**Shape 1, page listener** (42): Contact Form 7, Divi Forms, Elementor Forms, Fluent Forms,
+Formidable Forms, Forminator, Gravity Forms, Jotform, Ninja Forms, Squarespace Forms, Wix Forms,
+Wix Bookings, WPForms, WS Form, ActiveCampaign, Kit, AWeber, Mailchimp, Klaviyo,
 Marketo, Pipedrive, Duda, Avada, Beaver Builder, GoHighLevel, Unbounce,
 Instapage, Leadpages, Paperform, Fillout, Formstack, Zoho Forms, HelloBar, OptinMonster,
 ConvertBox, Thrive Leads, HubSpot Meetings, Chili Piper, Intercom, Crisp,
@@ -13745,7 +13755,7 @@ Tawk.to, Drift.
 **Shape 2, WordPress but not a form submit** (6): LearnDash, LearnPress, Tutor LMS, Paid
 Memberships Pro, Ultimate Member, Easy Digital Downloads.
 
-**Shape 3, two-part install** (2): Pardot, Salesforce Web-to-Lead.
+**Shape 3, two-part install** (3): Acuity Scheduling, Pardot, Salesforce Web-to-Lead.
 
 **Shape 4, conversion on someone else's domain** (5): Kajabi, Teachable, Thinkific,
 ThriveCart, ClickFunnels checkout.
@@ -13766,10 +13776,9 @@ signup, a course completion. There is usually no submit event to hook. Use
 **Shape 3. Half the code has to go inside the vendor's own tool.** Classic Pardot forms
 are iframes served from a Salesforce domain, so nothing on the parent page can see inside
 them. The fix is code pasted into the vendor's own thank-you or completion field that
-messages out to the parent page, plus a listener that catches it. `acuity-scheduling` is
-the shipped example (`acuity-scheduling-field.html` goes in Acuity's Custom Conversion
-Tracking field, `acuity-scheduling.js` catches its message). Walk the user through
-the vendor screen; there is no snippet-only answer.
+messages out to the parent page, plus a listener that catches it. Acuity works the same way
+through its Custom Conversion Tracking field (section A.2). This skill ships no such pair,
+so write both halves. Walk the user through the vendor screen; there is no snippet-only answer.
 
 **Shape 3b. The moment only the backend knows.** A SaaS signup, an account created, a
 lead an API received. No browser event exists at all, so no snippet applies and
@@ -19729,7 +19738,7 @@ Use `must` for one or two at most: whoever fails it is left out. Read the senten
 
 ## Find
 
-`mktg leads find "20 roasters in Ontario that sell online" --dry-run --json` shows how the sentence was read and what it costs. Correct a word with `--input`, then run it without `--dry-run`. Nothing is saved before `mktg leads keep`.
+`mktg leads find "20 roasters in Ontario that sell online" --dry-run --json` shows how the sentence was read and what it costs. Correct a word with `--input`, then run it without `--dry-run`. It stops with `NEEDS_YES`: show the person what it names and the price, and after their yes run the command it suggests, with `--yes-by` and `--said`. Nothing is saved before `mktg leads keep`.
 
 - Other ways to begin, with `way`: `similar` (companies like their best customer), `news` (a topic), `people` (a role).
 - Search for the page that lists them, not for the thought behind it. "Indie developer tools" finds lists, "tools by founders without marketing" does not. The checks sort out the rest.
@@ -19766,7 +19775,7 @@ Could not open any page? Say so. Leave the table empty and do not fill it from m
 
 Each column is a question: `mktg leads column "Do they ship to the US?" --json`. Ask only what a check or a message needs.
 
-1. `mktg leads fill --dry-run --json` says the price. Tell the person, then run it. It stops at the limit they set for each source, and only they raise it.
+1. `mktg leads fill --dry-run --json` says the price. Tell the person, and after their yes run it with `--yes-by "<their name>" --said "<their words>"`. It stops at the limit they set for each source, and only they raise it.
 2. Firecrawl reads the company's own site. treg answers what is not on it: size, open roles, tools, news. Both are asked at once.
 3. A cell marked `open` waits for you: `mktg leads show <id> --json` has the text of the pages. Answer with `mktg leads answer`, the page and the sentence that shows it. A `quote` that is not on the page is refused. Nobody knows? Answer `null`.
 4. A cell marked `differs` has two answers. Open both pages and say which is right. Never pick one silently.
@@ -20700,7 +20709,7 @@ Loops are grouped by function. Naming follows the "The X loop" convention.
 - **Purpose**: Keep the brand present and described accurately in AI assistants' answers to the questions buyers actually ask.
 - **Skills used**: `ai-seo`, `positioning-angles`, `startup-launcher`
 - **Loop body**:
-  1. `mktg aeo ask --due --confirm --json`. It asks only when the weekly check is on (`mktg studio do aeo.weekly`, with their yes) and a week has passed, and it stops at the monthly limit. Then do what `next` says.
+  1. `mktg aeo ask --due --confirm --json`. It asks only when the weekly check is on (`mktg studio do aeo.weekly`, with their yes) and a week has passed, and it stops at the monthly limit (with Claude it can end above it). Then do what `next` says.
   2. `mktg aeo compare --json`. It names a change only when it is larger than chance.
   3. `mktg aeo fixes --json`. When `next` says so, put the first one that is not in the plan into it with `mktg grow propose`. The person's yes there starts it.
 - **Self-check**: Does `compare` call it a change? If not, it is noise. Say so.
@@ -22432,7 +22441,7 @@ They only want an account connected? `mktg accounts connect bluesky --json`, wit
 What goes with a command stands in `input` or `example`. Send it like this, so that an apostrophe does no harm, with their exact words in `said`:
 
     mktg start answer is-this-you --input - --json <<'END'
-    {"choice":"yes","said":"yes. it's mostly freelancers"}
+    {"choice":"yes","said":"<their words>"}
     END
 
 ## How you wait
@@ -28166,7 +28175,7 @@ Invented addresses at real providers (`test@gmail.com`) bounce, and each bounce 
 | `complained@resend.dev` | Counts as marked as spam |
 | `suppressed@resend.dev` | Is skipped |
 
-A label keeps runs apart: `delivered+signup@resend.dev`. They count toward the quota. For how it looks, `mktg email snapshot --images-off`, then a real send to the person's own mailbox.
+A label keeps runs apart: `delivered+signup@resend.dev`. They count toward the quota. For how it looks, `mktg email snapshot <file> --images-off`, then a real send to the person's own mailbox.
 
 ## Anti-Patterns
 
@@ -28535,7 +28544,7 @@ The plan shows it, and the person's yes there starts it: change nothing before. 
 
 ### 5. Fix and check again
 
-After the yes, `mktg grow move <its id>` begins it. Fix in the code when you have it, one kind of fault at a time. Then run `mktg seo health` again and read `before`. Only what it no longer finds is fixed.
+After the yes, `mktg grow move <its id>` begins it. Fix in the code when you have it, one kind of fault at a time. Then run the same `mktg seo health` command again, with the same flags (`--strict` too), and read `before`. Only what it no longer finds is fixed. A plain check says nothing about the faults that only `--strict` looks for.
 
 ## When something is missing
 
@@ -30290,7 +30299,7 @@ If you change only one account’s text in a multi-platform draft, pass `--platf
 
 ## Examples
 
-See `references/examples.md` for the full example library (drafts, media, setup, scheduling). Quick essentials:
+See `references/typefully-examples.md` for the full example library (drafts, media, setup, scheduling). Quick essentials:
 
 ```bash
 # Create a tweet
@@ -34377,12 +34386,14 @@ SOFTWARE.
 #!/usr/bin/env node
 
 const rawArgs = process.argv.slice(2)
+// No command, or --help: how to use it, and nothing else.
+const asksHelp = rawArgs.length === 0 || rawArgs.includes('--help') || rawArgs.includes('-h')
 const API_KEY = process.env.BEEHIIV_API_KEY
 const BASE_URL = 'https://api.beehiiv.com/v2'
 
-if ((!API_KEY) && rawArgs.length > 0) {
-  console.error(JSON.stringify({ error: 'BEEHIIV_API_KEY environment variable required' }))
-  process.exit(1)
+if ((!API_KEY) && !asksHelp) {
+  console.error(JSON.stringify({ error: 'BEEHIIV_API_KEY is not set' }))
+  process.exit(3)
 }
 
 
@@ -34439,7 +34450,7 @@ function parseArgs(args) {
 }
 
 const args = parseArgs(rawArgs)
-const [cmd, sub, ...rest] = args._
+const [cmd, sub, ...rest] = asksHelp ? [] : args._
 
 function booleanArg(name) {
   const value = args[name]
@@ -34632,7 +34643,9 @@ async function main() {
       }
   }
 
-  if (result?.error && rawArgs.length > 0) process.exitCode = 1
+  if (asksHelp) result = { usage: result.usage }
+  else if (/^Unknown .*(command|action)\b/.test(result?.error)) process.exitCode = 2
+  else if (result?.error) process.exitCode = 1
   console.log(JSON.stringify(result, null, 2))
 }
 
@@ -34645,13 +34658,15 @@ main().catch(err => {
 #!/usr/bin/env node
 
 const rawArgs = process.argv.slice(2)
+// No command, or --help: how to use it, and nothing else.
+const asksHelp = rawArgs.length === 0 || rawArgs.includes('--help') || rawArgs.includes('-h')
 const LOGIN = process.env.DATAFORSEO_LOGIN
 const PASSWORD = process.env.DATAFORSEO_PASSWORD
 const BASE_URL = 'https://api.dataforseo.com/v3'
 
-if ((!LOGIN || !PASSWORD) && rawArgs.length > 0) {
-  console.error(JSON.stringify({ error: 'DATAFORSEO_LOGIN and DATAFORSEO_PASSWORD environment variables required' }))
-  process.exit(1)
+if ((!LOGIN || !PASSWORD) && !asksHelp) {
+  console.error(JSON.stringify({ error: 'DATAFORSEO_LOGIN and DATAFORSEO_PASSWORD have to be set' }))
+  process.exit(3)
 }
 
 const AUTH = 'Basic ' + Buffer.from(`${LOGIN}:${PASSWORD}`).toString('base64')
@@ -34715,7 +34730,7 @@ function parseArgs(args) {
 }
 
 const args = parseArgs(rawArgs)
-const [cmd, sub, ...rest] = args._
+const [cmd, sub, ...rest] = asksHelp ? [] : args._
 
 // Per-task keyword caps from the DataForSEO endpoint references
 function keywordList(max) {
@@ -34932,7 +34947,9 @@ async function main() {
       }
   }
 
-  if (result?.error && rawArgs.length > 0) process.exitCode = 1
+  if (asksHelp) result = { usage: result.usage }
+  else if (/^Unknown .*(command|action)\b/.test(result?.error)) process.exitCode = 2
+  else if (result?.error) process.exitCode = 1
   console.log(JSON.stringify(result, null, 2))
 }
 
@@ -34945,12 +34962,14 @@ main().catch(err => {
 #!/usr/bin/env node
 
 const rawArgs = process.argv.slice(2)
+// No command, or --help: how to use it, and nothing else.
+const asksHelp = rawArgs.length === 0 || rawArgs.includes('--help') || rawArgs.includes('-h')
 const API_KEY = process.env.DUB_API_KEY
 const BASE_URL = 'https://api.dub.co'
 
-if ((!API_KEY) && rawArgs.length > 0) {
-  console.error(JSON.stringify({ error: 'DUB_API_KEY environment variable required' }))
-  process.exit(1)
+if ((!API_KEY) && !asksHelp) {
+  console.error(JSON.stringify({ error: 'DUB_API_KEY is not set' }))
+  process.exit(3)
 }
 
 
@@ -35006,7 +35025,7 @@ function parseArgs(args) {
 }
 
 const args = parseArgs(rawArgs)
-const [cmd, sub, ...rest] = args._
+const [cmd, sub, ...rest] = asksHelp ? [] : args._
 
 async function main() {
   let result
@@ -35114,7 +35133,9 @@ async function main() {
       }
   }
 
-  if (result?.error && rawArgs.length > 0) process.exitCode = 1
+  if (asksHelp) result = { usage: result.usage }
+  else if (/^Unknown .*(command|action)\b/.test(result?.error)) process.exitCode = 2
+  else if (result?.error) process.exitCode = 1
   console.log(JSON.stringify(result, null, 2))
 }
 
@@ -35127,6 +35148,8 @@ main().catch(err => {
 #!/usr/bin/env node
 
 const rawArgs = process.argv.slice(2)
+// No command, or --help: how to use it, and nothing else.
+const asksHelp = rawArgs.length === 0 || rawArgs.includes('--help') || rawArgs.includes('-h')
 const ACCESS_TOKEN = process.env.GA4_ACCESS_TOKEN
 const DATA_API = 'https://analyticsdata.googleapis.com/v1beta'
 const ADMIN_API = 'https://analyticsadmin.googleapis.com/v1beta'
@@ -35203,12 +35226,12 @@ function parseArgs(args) {
 }
 
 const args = parseArgs(rawArgs)
-const [cmd, sub, ...rest] = args._
+const [cmd, sub, ...rest] = asksHelp ? [] : args._
 
 // Measurement Protocol uses its API secret, independently of OAuth.
-if (!ACCESS_TOKEN && rawArgs.length > 0 && !(cmd === 'events' && sub === 'send')) {
-  console.error(JSON.stringify({ error: 'GA4_ACCESS_TOKEN environment variable required' }))
-  process.exit(1)
+if (!ACCESS_TOKEN && !asksHelp && !(cmd === 'events' && sub === 'send')) {
+  console.error(JSON.stringify({ error: 'GA4_ACCESS_TOKEN is not set' }))
+  process.exit(3)
 }
 
 function reportInteger(name, minimum) {
@@ -35348,7 +35371,9 @@ async function main() {
       }
   }
 
-  if (result?.error && rawArgs.length > 0) process.exitCode = 1
+  if (asksHelp) result = { usage: result.usage }
+  else if (/^Unknown .*(command|action)\b/.test(result?.error)) process.exitCode = 2
+  else if (result?.error) process.exitCode = 1
   console.log(JSON.stringify(result, null, 2))
 }
 
@@ -35361,15 +35386,17 @@ main().catch(err => {
 #!/usr/bin/env node
 
 const rawArgs = process.argv.slice(2)
+// No command, or --help: how to use it, and nothing else.
+const asksHelp = rawArgs.length === 0 || rawArgs.includes('--help') || rawArgs.includes('-h')
 const TOKEN = process.env.GOOGLE_ADS_TOKEN
 const DEV_TOKEN = process.env.GOOGLE_ADS_DEVELOPER_TOKEN
 const CUSTOMER_ID = process.env.GOOGLE_ADS_CUSTOMER_ID?.replace(/-/g, '')
 const LOGIN_CUSTOMER_ID = process.env.GOOGLE_ADS_LOGIN_CUSTOMER_ID?.replace(/-/g, '')
 const BASE_URL = 'https://googleads.googleapis.com/v24'
 
-if ((!TOKEN || !CUSTOMER_ID) && rawArgs.length > 0) {
-  console.error(JSON.stringify({ error: 'GOOGLE_ADS_TOKEN and GOOGLE_ADS_CUSTOMER_ID environment variables required' }))
-  process.exit(1)
+if ((!TOKEN || !CUSTOMER_ID) && !asksHelp) {
+  console.error(JSON.stringify({ error: 'GOOGLE_ADS_TOKEN and GOOGLE_ADS_CUSTOMER_ID have to be set' }))
+  process.exit(3)
 }
 
 
@@ -35441,7 +35468,7 @@ function parseArgs(args) {
 }
 
 const args = parseArgs(rawArgs)
-const [cmd, sub, ...rest] = args._
+const [cmd, sub, ...rest] = asksHelp ? [] : args._
 
 // Computed ranges use this machine's calendar date; Google evaluates them in the account's time zone.
 function dateFilter(days) {
@@ -35462,7 +35489,7 @@ async function main() {
 
   switch (cmd) {
     case 'query':
-      if (sub !== 'run') throw new Error('Unknown query subcommand. Use: run')
+      if (sub !== 'run') { result = { error: 'Unknown query subcommand. Use: run' }; break }
       if (typeof args.query !== 'string' || !args.query.trim()) throw new Error('--query requires a non-empty GAQL query')
       result = await gaql(args.query)
       break
@@ -35578,7 +35605,9 @@ async function main() {
       }
   }
 
-  if (result?.error && rawArgs.length > 0) process.exitCode = 1
+  if (asksHelp) result = { usage: result.usage }
+  else if (/^Unknown .*(command|action)\b/.test(result?.error)) process.exitCode = 2
+  else if (result?.error) process.exitCode = 1
   console.log(JSON.stringify(result, null, 2))
 }
 
@@ -35591,12 +35620,14 @@ main().catch(err => {
 #!/usr/bin/env node
 
 const rawArgs = process.argv.slice(2)
+// No command, or --help: how to use it, and nothing else.
+const asksHelp = rawArgs.length === 0 || rawArgs.includes('--help') || rawArgs.includes('-h')
 const ACCESS_TOKEN = process.env.GSC_ACCESS_TOKEN
 const BASE_URL = 'https://searchconsole.googleapis.com'
 
-if ((!ACCESS_TOKEN) && rawArgs.length > 0) {
-  console.error(JSON.stringify({ error: 'GSC_ACCESS_TOKEN environment variable required' }))
-  process.exit(1)
+if ((!ACCESS_TOKEN) && !asksHelp) {
+  console.error(JSON.stringify({ error: 'GSC_ACCESS_TOKEN is not set' }))
+  process.exit(3)
 }
 
 
@@ -35654,7 +35685,7 @@ function parseArgs(args) {
 }
 
 const args = parseArgs(rawArgs)
-const [cmd, sub, ...rest] = args._
+const [cmd, sub, ...rest] = asksHelp ? [] : args._
 
 function getDefaultDates() {
   const end = new Date()
@@ -35770,7 +35801,9 @@ async function main() {
       }
   }
 
-  if (result?.error && rawArgs.length > 0) process.exitCode = 1
+  if (asksHelp) result = { usage: result.usage }
+  else if (/^Unknown .*(command|action)\b/.test(result?.error)) process.exitCode = 2
+  else if (result?.error) process.exitCode = 1
   console.log(JSON.stringify(result, null, 2))
 }
 
@@ -35783,13 +35816,15 @@ main().catch(err => {
 #!/usr/bin/env node
 
 const rawArgs = process.argv.slice(2)
+// No command, or --help: how to use it, and nothing else.
+const asksHelp = rawArgs.length === 0 || rawArgs.includes('--help') || rawArgs.includes('-h')
 const API_SECRET = process.env.KIT_API_SECRET
 const API_KEY = process.env.KIT_API_KEY
 const BASE_URL = 'https://api.convertkit.com/v3'
 
-if ((!API_SECRET && !API_KEY) && rawArgs.length > 0) {
-  console.error(JSON.stringify({ error: 'KIT_API_SECRET or KIT_API_KEY environment variable required' }))
-  process.exit(1)
+if ((!API_SECRET && !API_KEY) && !asksHelp) {
+  console.error(JSON.stringify({ error: 'KIT_API_SECRET or KIT_API_KEY has to be set' }))
+  process.exit(3)
 }
 
 
@@ -35876,7 +35911,7 @@ function parseArgs(args) {
 }
 
 const args = parseArgs(rawArgs)
-const [cmd, sub, ...rest] = args._
+const [cmd, sub, ...rest] = asksHelp ? [] : args._
 
 function requireFieldObject(fields) {
   if (fields === null || typeof fields !== 'object' || Array.isArray(fields)) {
@@ -36033,7 +36068,9 @@ async function main() {
       }
   }
 
-  if (result?.error && rawArgs.length > 0) process.exitCode = 1
+  if (asksHelp) result = { usage: result.usage }
+  else if (/^Unknown .*(command|action)\b/.test(result?.error)) process.exitCode = 2
+  else if (result?.error) process.exitCode = 1
   console.log(JSON.stringify(result, null, 2))
 }
 
@@ -36079,13 +36116,15 @@ main().catch(err => {
 #!/usr/bin/env node
 
 const rawArgs = process.argv.slice(2)
+// No command, or --help: how to use it, and nothing else.
+const asksHelp = rawArgs.length === 0 || rawArgs.includes('--help') || rawArgs.includes('-h')
 const TOKEN = process.env.META_ACCESS_TOKEN
 const DEFAULT_ACCOUNT_ID = process.env.META_AD_ACCOUNT_ID
 const BASE_URL = 'https://graph.facebook.com/v18.0'
 
-if ((!TOKEN) && rawArgs.length > 0) {
-  console.error(JSON.stringify({ error: 'META_ACCESS_TOKEN environment variable required' }))
-  process.exit(1)
+if ((!TOKEN) && !asksHelp) {
+  console.error(JSON.stringify({ error: 'META_ACCESS_TOKEN is not set' }))
+  process.exit(3)
 }
 
 
@@ -36143,7 +36182,7 @@ function parseArgs(args) {
 }
 
 const args = parseArgs(rawArgs)
-const [cmd, sub, ...rest] = args._
+const [cmd, sub, ...rest] = asksHelp ? [] : args._
 
 function getAccountId() {
   const id = args['account-id'] || DEFAULT_ACCOUNT_ID
@@ -36265,7 +36304,9 @@ async function main() {
       }
   }
 
-  if (result?.error && rawArgs.length > 0) process.exitCode = 1
+  if (asksHelp) result = { usage: result.usage }
+  else if (/^Unknown .*(command|action)\b/.test(result?.error)) process.exitCode = 2
+  else if (result?.error) process.exitCode = 1
   console.log(JSON.stringify(result, null, 2))
 }
 
@@ -36278,14 +36319,16 @@ main().catch(err => {
 #!/usr/bin/env node
 
 const rawArgs = process.argv.slice(2)
+// No command, or --help: how to use it, and nothing else.
+const asksHelp = rawArgs.length === 0 || rawArgs.includes('--help') || rawArgs.includes('-h')
 const API_KEY = process.env.PADDLE_API_KEY
 const BASE_URL = process.env.PADDLE_SANDBOX === 'true'
   ? 'https://sandbox-api.paddle.com'
   : 'https://api.paddle.com'
 
-if ((!API_KEY) && rawArgs.length > 0) {
-  console.error(JSON.stringify({ error: 'PADDLE_API_KEY environment variable required' }))
-  process.exit(1)
+if ((!API_KEY) && !asksHelp) {
+  console.error(JSON.stringify({ error: 'PADDLE_API_KEY is not set' }))
+  process.exit(3)
 }
 
 
@@ -36342,7 +36385,7 @@ function parseArgs(args) {
 }
 
 const args = parseArgs(rawArgs)
-const [cmd, sub, ...rest] = args._
+const [cmd, sub, ...rest] = asksHelp ? [] : args._
 
 function buildQuery() {
   const params = new URLSearchParams()
@@ -36685,7 +36728,9 @@ async function main() {
       }
   }
 
-  if (result?.error && rawArgs.length > 0) process.exitCode = 1
+  if (asksHelp) result = { usage: result.usage }
+  else if (/^Unknown .*(command|action)\b/.test(result?.error)) process.exitCode = 2
+  else if (result?.error) process.exitCode = 1
   console.log(JSON.stringify(result, null, 2))
 }
 
@@ -36698,12 +36743,14 @@ main().catch(err => {
 #!/usr/bin/env node
 
 const rawArgs = process.argv.slice(2)
+// No command, or --help: how to use it, and nothing else.
+const asksHelp = rawArgs.length === 0 || rawArgs.includes('--help') || rawArgs.includes('-h')
 const API_KEY = process.env.PLAUSIBLE_API_KEY
 const BASE_URL = process.env.PLAUSIBLE_BASE_URL || 'https://plausible.io'
 
-if ((!API_KEY) && rawArgs.length > 0) {
-  console.error(JSON.stringify({ error: 'PLAUSIBLE_API_KEY environment variable required' }))
-  process.exit(1)
+if ((!API_KEY) && !asksHelp) {
+  console.error(JSON.stringify({ error: 'PLAUSIBLE_API_KEY is not set' }))
+  process.exit(3)
 }
 
 
@@ -36760,7 +36807,7 @@ function parseArgs(args) {
 }
 
 const args = parseArgs(rawArgs)
-const [cmd, sub, ...rest] = args._
+const [cmd, sub, ...rest] = asksHelp ? [] : args._
 
 function statsDateRange(value) {
   if (value === undefined) return '30d'
@@ -36976,7 +37023,9 @@ async function main() {
       }
   }
 
-  if (result?.error && rawArgs.length > 0) process.exitCode = 1
+  if (asksHelp) result = { usage: result.usage }
+  else if (/^Unknown .*(command|action)\b/.test(result?.error)) process.exitCode = 2
+  else if (result?.error) process.exitCode = 1
   console.log(JSON.stringify(result, null, 2))
 }
 
@@ -36989,12 +37038,14 @@ main().catch(err => {
 #!/usr/bin/env node
 
 const rawArgs = process.argv.slice(2)
+// No command, or --help: how to use it, and nothing else.
+const asksHelp = rawArgs.length === 0 || rawArgs.includes('--help') || rawArgs.includes('-h')
 const API_KEY = process.env.RESEND_API_KEY
 const BASE_URL = 'https://api.resend.com'
 
-if ((!API_KEY) && rawArgs.length > 0) {
-  console.error(JSON.stringify({ error: 'RESEND_API_KEY environment variable required' }))
-  process.exit(1)
+if ((!API_KEY) && !asksHelp) {
+  console.error(JSON.stringify({ error: 'RESEND_API_KEY is not set' }))
+  process.exit(3)
 }
 
 function requestSignal() {
@@ -37049,7 +37100,7 @@ function parseArgs(args) {
 }
 
 const args = parseArgs(rawArgs)
-const [cmd, sub, ...rest] = args._
+const [cmd, sub, ...rest] = asksHelp ? [] : args._
 
 function booleanArg(name) {
   const value = args[name]
@@ -37407,7 +37458,9 @@ async function main() {
       }
   }
 
-  if (result?.error && rawArgs.length > 0) process.exitCode = 1
+  if (asksHelp) result = { usage: result.usage }
+  else if (/^Unknown .*(command|action)\b/.test(result?.error)) process.exitCode = 2
+  else if (result?.error) process.exitCode = 1
   console.log(JSON.stringify(result, null, 2))
 }
 
@@ -37420,12 +37473,14 @@ main().catch(err => {
 #!/usr/bin/env node
 
 const rawArgs = process.argv.slice(2)
+// No command, or --help: how to use it, and nothing else.
+const asksHelp = rawArgs.length === 0 || rawArgs.includes('--help') || rawArgs.includes('-h')
 const API_KEY = process.env.TOLT_API_KEY
 const BASE_URL = 'https://api.tolt.com/v1'
 
-if ((!API_KEY) && rawArgs.length > 0) {
-  console.error(JSON.stringify({ error: 'TOLT_API_KEY environment variable required' }))
-  process.exit(1)
+if ((!API_KEY) && !asksHelp) {
+  console.error(JSON.stringify({ error: 'TOLT_API_KEY is not set' }))
+  process.exit(3)
 }
 
 
@@ -37481,7 +37536,7 @@ function parseArgs(args) {
 }
 
 const args = parseArgs(rawArgs)
-const [cmd, sub, ...rest] = args._
+const [cmd, sub, ...rest] = asksHelp ? [] : args._
 
 function listParams() {
   const params = new URLSearchParams({ program_id: args['program-id'] })
@@ -37580,7 +37635,9 @@ async function main() {
       }
   }
 
-  if (result?.error && rawArgs.length > 0) process.exitCode = 1
+  if (asksHelp) result = { usage: result.usage }
+  else if (/^Unknown .*(command|action)\b/.test(result?.error)) process.exitCode = 2
+  else if (result?.error) process.exitCode = 1
   console.log(JSON.stringify(result, null, 2))
 }
 

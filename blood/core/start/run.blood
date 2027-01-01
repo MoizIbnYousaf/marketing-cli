@@ -23,7 +23,7 @@ priv fn walk_through(address: str) -> Walked needs { core.site.walk.Reads, Pace 
     Walked { walk, pages: read }
 }
 /// What the other pages say on top of the front page: opening hours, prices, their story.
-priv fn Walked.others(w: Walked, front: str) -> str needs { ground.cmem.CMemory, ground.text.Icu } {
+priv fn Walked.others(w: Walked, front: str) -> Vec<str> needs { ground.cmem.CMemory, ground.text.Icu } {
     let seen: std.BTreeMap<str, bool> = std.BTreeMap.new()
     for l in front.split("\n") { seen.insert(l.clone(), true) }
     let out: Vec<str> = []
@@ -32,13 +32,18 @@ priv fn Walked.others(w: Walked, front: str) -> str needs { ground.cmem.CMemory,
         let text = core.html.words_after(p.body, MOST_LETTERS, mut seen)
         if text != "" { out.push("[${core.site.address.place(u)}${u.path}]\n$text") }
     }
-    if w.walk.stopped is .Some(why) { out.push("[Not every page was read. $why]") }
-    std.text.join(out, "\n\n")
+    out
 }
+/// A name alone, such as the title of an empty README or of a page that is built in the browser, tells nobody what they sell.
+priv fn says_something(f: core.about.Reading) -> bool needs { ground.cmem.CMemory, ground.text.Icu } {
+    f.facts.description is .Some(_) || (f.facts.headline is .Some(h) && core.html.words_in(h.value) >= 4) || core.html.words_in(f.words) >= 4
+}
+const ONLY_A_TITLE: str = "the page has hardly any words in its HTML (it may be built by JavaScript)"
 
 /// `folder`: the one that was read. `walked`: `.None` when no address of theirs is known, and in a dry run.
 struct Read { facts: core.about.Facts, words: str, missed: Vec<str>, folder: Option<str>, walked: Option<Walked> }
-struct ReadAll { got: Option<Read> = .None, site_problem: Option<str> = .None, closed: Vec<str> = [] }
+/// `got`: `.None` when nothing in it says what they sell. `is_mute`: a folder was read all the same.
+struct ReadAll { got: Option<Read> = .None, is_mute: bool = false, site_problem: Option<str> = .None, closed: Vec<str> = [] }
 
 /// What they told us counts like a page of theirs.
 priv fn facts_of(s: Source) -> core.about.Facts {
@@ -72,7 +77,13 @@ priv fn read_all(s: Source, dry: bool) -> ReadAll needs { Reading } {
     }
     let front: Option<core.about.Reading> = if site is .Some(.Ok(r)) { .Some(r.clone()) } else { .None }
     if site is .Some(.Err(no)) { out.site_problem = .Some(no.why.clone()) }
-    if front is .None && folder is .None && s.said is .None { return out }
+    let first = if front is .Some(r) { r.words.clone() } else { "" }
+    let others: Vec<str> = if walked is .Some(w) { w.others(first) } else { [] }
+    if !(front is .Some(r) && says_something(r)) && others.is_empty() && s.said is .None && !(folder is .Some(f) && says_something(f)) {
+        if front is .Some(_) { out.site_problem = .Some(ONLY_A_TITLE.clone()) }
+        out.is_mute = folder is .Some(_)
+        return out
+    }
 
     let facts: Option<core.about.Facts> = .None
     if front is .Some(r) { let f = r.facts.clone(); f.best_line = core.about.best_line(r.words, f.headline, "your site", true); facts = .Some(f) }
@@ -87,10 +98,9 @@ priv fn read_all(s: Source, dry: bool) -> ReadAll needs { Reading } {
     let all = facts ?? core.about.Facts {}
     if s.url is .None && all.address is .None && folder is .Some(f) { all.address = f.site.clone() }
 
-    let words: Vec<str> = []
-    let first = if front is .Some(r) { r.words.clone() } else { "" }
-    words.push(first.clone())
-    if walked is .Some(w) { words.push(w.others(first)) }
+    let words: Vec<str> = [first]
+    words.append_cloned(others)
+    if walked is .Some(w) && w.walk.stopped is .Some(why) { words.push("[Not every page was read. $why]") }
     if s.said is .Some(said) { words.push("[What they told me]\n$said") }
     if folder is .Some(f) { words.push(f.words.clone()) }
     let missed: Vec<str> = []
@@ -127,19 +137,24 @@ pub fn go_on(asked: Asked, mode: GoMode) -> Done needs { Reading } fails { core.
             said: if again && asked.source.said is .Some(_) { asked.source.said.clone() } else { also_said(known.said, asked.source.said) }
         }
         let added: Vec<str> = if known.said is .Some(_) && !again && source.said != known.said { ["Added to what they told you before: \"${core.say.one_line(asked.source.said ?? "", 160)}\". Is it an answer, or a change to a line? Pass it on there as well"] } else { [] }
+        if asked.is_cut { added.push("Only the first $MOST_SAID characters of what they told you were taken. Say the rest in fewer words: $TELL") }
         let is_new = source.url != known.url || source.said != known.said || (asked.source.folder is .Some(_) && asked.source.folder != known.folder)
         let words_gone = read is .Some(_) && !core.disk.exists("$root/$WORDS_FILE")
         let once_more = had_trouble && before is .Some(b) && b.was_away()
         if read is .Some(_) && !again && !is_new && !words_gone && !once_more { return if dry { look_only([], Talk {}) } else { finish(before, Talk { greet: true }, [])? } }
 
+        // Reading takes a while. Whoever is stopped in the middle of it goes on with the same address and the same words.
+        if !dry && read is .None && (source.url is .Some(_) || source.said is .Some(_)) { save(root, State { source: source.clone(), unread: .None, ..before.clone() ?? new_state() })? }
         let all = read_all(source, dry)
-        let first: Option<str> = if is_lost { .Some(LOST.clone()) } else if asked.local { .Some(if all.got is .Some(_) { ONLY_HERE.clone() } else { "That address only works on your computer." }) } else { .None }
+        let first: Option<str> = if is_lost { .Some(LOST.clone()) } else if asked.local { .Some(if all.got is .Some(_) { ONLY_HERE.clone() } else { ONLY_THERE.clone() }) } else { .None }
+        let problem: Option<str> = if all.site_problem is .Some(why) { .Some("${source.url ?? ""} could not be read: $why") } else { .None }
         if dry {
-            let notes: Vec<str> = [if all.got is .Some(_) { "It could be read. Nothing was written" } else { "Nothing could be read here" }]
+            let notes: Vec<str> = [if all.got is .Some(_) { "It could be read. Nothing was written" } else { "Nothing here says what they sell. Nothing was written" }]
+            if problem is .Some(p) { notes.push(p.clone()) }
+            notes.append_cloned(added)
             notes.append_cloned(all.closed)
             return look_only(notes, Talk { first })
         }
-        let problem: Option<str> = if all.site_problem is .Some(why) { .Some("${source.url ?? ""} could not be read: $why") } else { .None }
         // What was read before outlives a site that is down for a moment. Where its words are gone, the next talk tries again.
         if read is .Some(_) && !is_new && (all.got is .None || (problem is .Some(_) && !had_trouble)) {
             let notes: Vec<str> = if problem is .Some(p) { ["$p. What was read before still counts"] } else { [] }
@@ -147,9 +162,12 @@ pub fn go_on(asked: Asked, mode: GoMode) -> Done needs { Reading } fails { core.
             return finish(before, Talk { greet: true }, notes)?
         }
         let .Some(got) = all.got else {
-            // An address that cannot be read is kept: the next talk tries it again.
-            let kept: Option<State> = if before is .Some(_) || is_lost || source.url is .Some(_) { .Some(State { source, read: .None, ..before ?? new_state() }) } else { .None }
-            return finish(kept, Talk { first: if asked.local { first } else { .None } }, all.closed)?
+            // An address that cannot be read is kept: the next talk tries it again. So is a folder that says nothing, and
+            // nobody is sent to read it once more.
+            let kept: Option<State> = if before is .Some(_) || is_lost || source.url is .Some(_) || all.is_mute { .Some(State { source, read: .None, unread: .Some(all.site_problem ?? ""), ..before ?? new_state() }) } else { .None }
+            let notes: Vec<str> = if problem is .Some(p) { [p.clone()] } else { [] }
+            notes.append_cloned(all.closed)
+            return finish(kept, Talk { first: if asked.local { first } else { .None } }, notes)?
         }
         Pace.say("Saving brand kit and first notebook page...")
         core.project.write_all(root, [(WORDS_FILE.clone(), "${got.words}\n")])?
@@ -161,11 +179,14 @@ pub fn go_on(asked: Asked, mode: GoMode) -> Done needs { Reading } fails { core.
         let site = core.notebook.SiteSeen { walk: if got.walked is .Some(w) { .Some(w.walk.clone()) } else { .None }, name: if name == "" { "your business" } else { name }, can_change: core.notebook.is_made_in(at) }
         core.notebook.save_first_page(root, core.Place.home(), site) ?? ()
         state.source = Source { folder: got.folder.clone(), ..source }
+        state.unread = .None
         state.read = .Some(Seen { at: core.now(), facts: got.facts.clone(), missed: got.missed.clone(), site_problem: all.site_problem.clone() })
         let notes = added
         if problem is .Some(p) { notes.push(p.clone()) }
         notes.append_cloned(all.closed)
         let done = finish(.Some(state), Talk { first, greet: true }, notes)?
+        // What stands in brand/ is theirs by now, and nobody writes over it unasked.
+        if again && done.known.described { done.notes.push("It was read again, and the card stays as it was. To change a line of it: $CHANGE. Another business needs its own folder") }
         // Its page comes up once, the first time something was read.
         if read is .None && !done.studio.open && Beside.show() is .Some(about) { done.notes.push(about.clone()) }
         done
@@ -250,6 +271,7 @@ pub fn read_page(url: str) -> core.from.Page needs { Reading } fails { core.Refu
     let root = core.Place.root()
     let _ = go_on(read_source(root, [url.clone()])?, .{})?
     let state = load(root).state() ?? fail stop("the page could not be read")
+    if state.unread is .Some(why) && why != "" { fail stop(why) }
     let seen = state.read.clone() ?? fail stop("the page could not be read")
     if seen.site_problem is .Some(why) { fail stop(why) }
     let is_ours = if core.disk.text("$root/brand/$KIT")? is .Some(kit) { state.wrote.lookup(KIT) == .Some(hash_of(kit)) } else { false }

@@ -145,6 +145,7 @@ pub fn send_agreed(done: Done) -> Option<Done> needs { Walks } fails { core.Refu
             s.live = .Some(Live { place: after.platform.clone(), link: after.url.clone(), on: after.changed_at.clone(), said })
         }
         // They pressed Post themselves, and heard that it is out when they said so.
-        finish(.Some(s), Talk { first: .Some(if at.road != .Direct { NOTHING_TO_CONNECT.clone() } else { out_at(at.name, after.url, is_new, until) }), mid: true }, [])?
+        let out = if at.road != .Direct { NOTHING_TO_CONNECT.clone() } else { out_at(at.name, after.url, is_new, until) }
+        finish(.Some(s), Talk { first: .Some(if waiting.state != .Sent || after.is_of(core.Place.root()) { out } else { "${sent_elsewhere(after, at.name)}\n\n$out" }), mid: true }, [])?
     })?)
 }

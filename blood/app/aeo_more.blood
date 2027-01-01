@@ -45,7 +45,7 @@ fn Aeo.in_stage(now: Aeo, stage: str) -> str {
 /// Top internal search queries emitted by LLMs (`fan_out_queries`), with frequency counts and engine tags.
 priv fn fanout_part(s: Studio, mut v: ui.View<Msg>, now: Aeo, room: f32) {
     let look = s.look
-    part(mut v, look, "fanout", "Searches AI ran", [quiet(look, "Internal web queries emitted by AI engines while answering your questions.")], .Nothing, room) { mut v =>
+    part(mut v, look, "fanout", "Searches AI ran", [quiet(look, "What the AI searched the web for before it answered you.")], .Nothing, room) { mut v =>
         many_rows(s, mut v, "aeo-fanout", now.fanout.len(), FIRST, TWO_LINES) { mut v, i =>
             a_fanout_row(mut v, look, now.fanout[i], i, room)
         }
@@ -259,6 +259,21 @@ priv fn Fix.rests(f: Fix, look: Look) -> Vec<Bit> {
 
 const READER_STATES: [(str, str); 4] = [("closed", "Closed"), ("refused", "Refused"), ("unsure", "Not sure"), ("open", "Open")]
 
+/// How many readers get in, in one or two sentences. One that nobody could tell of is neither in nor out.
+pub fn who_gets_in(all: Vec<Reader>) -> str {
+    let asks = [r.clone() for r in all if r.does == "answers"]
+    let unsure = asks.count({ r => r.state == "unsure" })
+    if asks.len() > 0 && unsure == asks.len() {
+        let why = if asks.any({ r => r.say.starts_with("robots.txt could not be read") }) { "robots.txt could not be read" } else { "your site gave no clear answer" }
+        return "Could not tell: $why. See whether your site opens, then look again."
+    }
+    let open = asks.count({ r => r.state == "open" })
+    let shut = all.count({ r => r.does == "training" && (r.state == "closed" || r.state == "refused") })
+    let nobody_knows = if unsure > 0 { " For $unsure nobody could tell." } else { "" }
+    let own_choice = if shut > 0 { " ${many(shut, "reader")} that only ${if shut == 1 { "collects" } else { "collect" }} text to learn from cannot, which is your choice." } else { "" }
+    "$open of ${asks.len()} readers that fetch pages for an answer can.$nobody_knows$own_choice"
+}
+
 /// What it means for the person. The CMO reads the technical reason with `mktg aeo`.
 pub fn Reader.means(r: Reader) -> str {
     if r.state == "closed" && !r.paths.is_empty() { return "Your site does not let ${r.of} read ${list(r.paths)}" }
@@ -282,15 +297,11 @@ pub fn pages_part(s: Studio, mut v: ui.View<Msg>, now: Aeo, agreed: Agreed, room
     let Option.Some(score) = now.score else { return }
     let has_site = !agreed.brand.domain.is_empty()
     let readers: Vec<Reader> = []
-    let shut: u64 = 0
     if check.look is .Some(seen) {
         for (state, _) in READER_STATES { for r in seen.readers { if has_site && r.does == "answers" && r.state == state { readers.push(r.clone()) } } }
-        shut = seen.readers.count({ r => r.does == "training" && r.state != "open" })
     }
     let has = check.look is .Some(_)
-    let open = readers.count({ r => r.state == "open" })
-    let own_choice = if shut > 0 { " ${many(shut, "reader")} that only ${if shut == 1 { "collects" } else { "collect" }} text to learn from cannot, which is your choice." } else { "" }
-    let note = if !has_site { "It can only repeat what others write about you. Your CMO can make a first page." } else if has { "$open of ${readers.len()} readers that fetch pages for an answer can.$own_choice" } else { "Studio asks ${host("https://${agreed.brand.domain}")} for a page in the name of each. It is free." }
+    let note = if !has_site { "It can only repeat what others write about you. Your CMO can make a first page." } else if check.look is .Some(seen) { who_gets_in(seen.readers) } else { "Studio asks ${host("https://${agreed.brand.domain}")} for a page in the name of each. It is free." }
     top_with(mut v, look, about, if has_site { "Can AI open your site?" } else { "AI has no page of yours to read" }, [quiet(look, note)], if now.busy is .Some(_) { .Nothing } else { .Do { act: s.look_now(if has { "Look again" } else { "Look now" }, false) } }, room)
     aeo_goes_on(s, mut v, now, room)
     if check.look is .Some(seen) && seen.site_moved is .Some(to) {
@@ -456,7 +467,7 @@ priv fn citation_ownership_part(s: Studio, mut v: ui.View<Msg>, now: Aeo, own: A
     let wides = [16.0 + v.measure_text(one.1, ui.Font.sized(12.5, TEXT)) for one in legend_items]
     let card_shape = v.style(ui.Style { bg: .Some(look.paper), border: .Some(look.line), border_w: 1.0, radius: 14.0 })
 
-    part(mut v, look, "ownership", "Citation source ownership", [quiet(look, "Who owns the ${many(total, "cited source")} behind AI answers.")], .Nothing, room) { mut v =>
+    part(mut v, look, "ownership", "Citation source ownership", [quiet(look, "Who owns the ${many(total, "citation")} in AI answers.")], .Nothing, room) { mut v =>
         v.col( "card", ui.Box { style: card_shape, w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets.all(pad) }) { mut v =>
             v.describe(0u8, "Citation ownership: Own ${own.pct(own.own)}%, Competitor ${own.pct(own.competitor)}%, Other ${own.pct(own.other)}%, $gap_text")
             // Proportional segmented vector bar.
@@ -491,7 +502,7 @@ pub fn aeo_setup(s: Studio, mut v: ui.View<Msg>, now: Aeo, agreed: Agreed, room:
     let look = s.look
     top_with(mut v, look, [], "Setup", [], .Nothing, room)
     aeo_goes_on(s, mut v, now, room)
-    part(mut v, look, "weekly", "Ask again each week", [quiet(look, "While Studio is open, under your monthly limit. It is the same questions, so you see what changed.")], .Turn { name: "Ask again each week", is_on: now.program.weekly, msg: .Aeo { what: .Weekly { is_on: !now.program.weekly } } }, room) { _ => }
+    part(mut v, look, "weekly", "Ask again each week", [quiet(look, "While Studio is open, and it stops at your monthly limit. It is the same questions, so you see what changed.")], .Turn { name: "Ask again each week", is_on: now.program.weekly, msg: .Aeo { what: .Weekly { is_on: !now.program.weekly } } }, room) { _ => }
     part(mut v, look, "rivals", "Compared with", [], .Nothing, room) { mut v =>
         if agreed.competitors.len() > 0 {
             many_rows(s, mut v, "aeo-rivals", agreed.competitors.len(), FIRST, TWO_LINES) { mut v, i =>

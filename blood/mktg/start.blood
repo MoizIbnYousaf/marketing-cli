@@ -82,7 +82,7 @@ priv fn step(c: mktg.call.Call, raw: Option<std.json.Value>, me: Option<core.sta
         let words = c.words.clone()
         if raw is .Some(r) {
             let told = core.shape.said(r, "said")
-            if core.start.is_blank(told) { fail core.invalid("said is missing: what they told you, or their address", ["{\"said\":\"rye bread for people in Bergen\"}"]) }
+            if core.start.is_blank(told) { fail core.invalid("said is missing: what they told you, or their address", ["{\"said\":\"<their words>\"}"]) }
             words.push(told)
         }
         return core.start.go_on(core.start.read_source(c.shared.cwd, words)?, .{ again: c.has("--again"), dry })?
@@ -123,7 +123,7 @@ priv fn shown(next: core.next.Step) -> str {
 }
 
 /// The commands of what comes next carry the name on, so that whoever began is still the one that goes on, also in Studio.
-priv fn signed(next: core.next.Step, me: Option<core.start.Me>) -> core.next.Step {
+pub fn signed(next: core.next.Step, me: Option<core.start.Me>) -> core.next.Step {
     let m = me ?? return next.clone()
     let out = next.clone()
     if next.command is .Some(command) { out.command = .Some(sign(command, m)) }
@@ -153,5 +153,7 @@ priv fn with_next(r: core.Refusal, root: str, home: str, me: Option<core.start.M
     if next.id == "brand" { next.say = .None; next.do = ["Put every line of the refusal right, and send all of it again"] }
     let both = core.project.pretty(std.json.encode(Both { error: Wrong { code: r.code.clone(), message: r.message.clone(), suggestions: r.fixes.clone() }, next: next.clone() }))
     if both.len() > MOST_BYTES { next.example = .Null }
-    core.Refusal { next: .Some(next), ..r.clone() }
+    // Without a fix of its own it would get an example, and an example knows neither the open question nor their answer.
+    let fixes: Vec<str> = if !r.fixes.is_empty() { r.fixes.clone() } else if next.question is .Some(_) { ["Show them what stands in next, ask, and pass on their exact words", core.start.START] } else { [next.command.clone() ?? core.start.START] }
+    core.Refusal { fixes, next: .Some(next), ..r.clone() }
 }

@@ -72,6 +72,15 @@ test "a dry run writes nothing, and a later add replaces the record of the same 
     }
 }
 
+test "a place with a letter missing is refused with the names there are, and a new channel of Postiz is taken by its id" {
+    for p in core.places.PLACES { assert cleared_place(p.id)? == p.id }
+    for id in core.postiz_plan.ONLY_THERE { assert cleared_place(id)? == id && core.postiz_plan.knows(id) }
+    assert cleared_place(" Shorts ")? == "youtube-shorts" && cleared_place("warpcast")? == "wrapcast" && cleared_place("Postiz:skool")? == "skool"
+    for wrong in ["instgram", "", "insta gram", "postiz:", "postiz:a b"] { assert core.no((try cleared_place(wrong))) != "" }
+    let .Err(r) = try cleared_place("instgram") else { assert false; return }
+    assert r.exit == 2 && r.message.contains("instgram") && r.fixes[0].contains("instagram, ") && r.fixes[0].contains("youtube, youtube-shorts")
+}
+
 test "a picture that the platform fetches from the web is cleared by its address" {
     provide { std.os.Libc, std.sys.Host, core.Mac, std.tasks.Tasks = std.tasks.PoolTasks, core.publishing.Shore } {
         let tmp = std.r#test.TempDir.with_prefix("rights-web")?

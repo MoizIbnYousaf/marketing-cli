@@ -1,11 +1,32 @@
 namespace core.upgrade
 
 test "what npm said is told, and a folder that is closed to it has its own way out" {
-    let closed = failed(.{ code: .Some(243), out: "", err: "npm ERR! code EACCES", timed_out: false })
+    let npm = core.installed.Way { command: "npm i -g marketing-cli@latest", words: ["npm", "i", "-g", "marketing-cli@latest"] }
+    let closed = failed(npm, .{ code: .Some(243), out: "", err: "npm ERR! code EACCES", timed_out: false })
     assert closed.code == "NPM_PERMISSION_DENIED" && closed.fixes.len() > 2
-    let ends: [(Option<u8>, bool, str)] = [(.Some(1), false, "npm install exited with code 1."), (.None, true, "npm install took longer than 10 minutes."), (.None, false, "npm could not be started. Is it on this computer?")]
+    let ends: [(Option<u8>, bool, str)] = [(.Some(1), false, "npm exited with code 1."), (.None, true, "npm took longer than 10 minutes."), (.None, false, "npm could not be started. Is it on this computer?")]
     for (code, late, words) in ends {
-        let r = failed(.{ code, out: "", err: "network", timed_out: late })
-        assert r.code == "NPM_UPGRADE_FAILED" && r.exit == 1 && r.message == words && r.fixes.contains("  ${core.host_report.UPGRADE}")
+        let r = failed(npm, .{ code, out: "", err: "network", timed_out: late })
+        assert r.code == "NPM_UPGRADE_FAILED" && r.exit == 1 && r.message == words && r.fixes.contains("  ${npm.command}")
     }
+}
+
+test "an installer that did not arrive is no installer that ended well" {
+    let sh = core.installed.Way { command: "curl x | sh", words: ["sh", "-c", "curl x | sh"] }
+    let ran = ground.programs.Ran { code: .Some(0), out: "", err: "curl: (6) Could not resolve host: www.marketing-cli.com", timed_out: false }
+    assert no_installer(sh, ran) && failed(sh, ran).message.contains("could not be downloaded")
+    // One that did arrive says so itself, also when the net was gone for a moment.
+    ran.out = "mktg: fetching release manifest for darwin-arm64..."
+    assert !no_installer(sh, ran)
+    ran.code = .Some(1)
+    assert !no_installer(sh, ran) && failed(sh, ran).message == "The installer exited with code 1."
+}
+
+test "a command that ended well and left the old one is no upgrade, and a version that is held back has its own way out" {
+    let npm = core.installed.Way { command: "npm i -g marketing-cli@0.19.0", words: ["npm", "i", "-g", "marketing-cli@0.19.0"] }
+    let r = not_there(npm, "0.17.1", "0.19.0")
+    assert r.code == "NOT_UPGRADED" && r.exit == 1 && r.message.contains("is 0.17.1 and not 0.19.0")
+    // What npm 11, Bun 1.3 and Yarn 4 say.
+    let told = ["npm error notarget No matching version found for marketing-cli@0.19.0 with a date before 12/29/2026.", "error: No version matching (blocked by minimum-release-age: 259200 seconds)", "marketing-cli@npm:^0.19.0: All versions satisfying \"^0.19.0\" are quarantined"]
+    for err in told { assert failed(npm, .{ code: .Some(1), out: "", err: err.clone(), timed_out: false }).fixes == ["To take it now: npm i -g marketing-cli@0.19.0 --min-release-age=0"] }
 }

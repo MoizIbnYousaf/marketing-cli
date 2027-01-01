@@ -1,0 +1,206 @@
+/// One name in other signs, wherever it is compared. The example company stands in `aeo_tests.blood`.
+namespace core.aeo
+
+/// The words that stand for the name in this text. "" when it does not name it.
+fn found(text: str, b: Brand) -> str needs { ground.text.Icu } {
+    let .Some(seen) = names_in(text, [b.clone()]).get_cloned(0) else { return "" }
+    let (out, at): (str, u64) = ("", 0)
+    for c in text.chars() {
+        if at >= seen.at && at < (seen.to ?? 0) { out.push(std.text.from_scalar(c)) }
+        at += if c > 0xFFFF { 2 } else { 1 }
+    }
+    out
+}
+
+test "a name is found in other signs, and the place is the one of the words as they stand" {
+    provide { Computer } {
+        let cases: Vec<(str, Vec<str>)> = [
+            ("Crumb & Co", ["Crumb & Co", "crumb & co", "Crumb and Co", "CRUMB AND CO", "Crumb&Co", "Crumb\u{a0}&\u{a0}Co", "Crumb-and-Co", "Crumb \u{ff06} Co", "Crumb  and\u{202f}Co"])
+            ("Crumb and Co", ["Crumb and Co", "crumb and co", "Crumb & Co", "Crumb&Co"])
+            ("Moe's Bakery", ["Moe's Bakery", "Moe\u{2019}s Bakery", "moe\u{2018}s bakery", "Moe\u{2bc}s\u{2009}Bakery", "Moe\u{b4}s-Bakery"])
+            ("Moe\u{2019}s \u{201c}Old\u{201d} Bakery", ["Moe's \"Old\" Bakery", "Moe\u{2019}s \u{201e}Old\u{201c} Bakery"])
+            ("All-Night Bread", ["All-Night Bread", "all\u{2011}night bread", "All\u{2010}Night Bread", "All\u{2013}Night Bread", "All Night Bread", "All\u{a0}Night\u{3000}Bread", "All-Night-Bread", "All-Ni\u{ad}ght Bread"])
+            ("All Night Bread", ["All Night Bread", "All-Night Bread", "All\u{2011}Night Bread"])
+            ("Caf\u{e9} Lumen", ["Caf\u{e9} Lumen", "Cafe\u{301} Lumen", "CAF\u{c9} LUMEN"]), ("Cafe\u{301} Lumen", ["Caf\u{e9} Lumen", "Cafe\u{301} Lumen"])
+            ("Chick-fil-A", ["Chick-fil-A", "Chick fil A"]), ("AT&T", ["AT&T", "at & t", "AT and T"]), ("B&C", ["B&C", "b & c"])
+            // Nobody sees a space without width. A line can be broken where the name has a space.
+            ("Crumb & Co", ["Crumb\u{200b} & Co", "Crumb\nand Co"]), ("Roast Lane", ["Roast\u{200b}Lane", "Roast\nLane"])
+            ("& Other Stories", ["& Other Stories"]), ("crumb & co", ["Crumb and Co", "crumb & co"])
+        ]
+        for (name, ways) in cases {
+            for way in ways { assert found("\u{1f35e} Go to **$way**, or not.", .{ name: name.clone() }) == way; assert found(way, .{ name: name.clone() }) == way }
+            // By another way to write it too.
+            for way in ways { assert found("Go to $way.", .{ name: "Somebody", aliases: [name.clone()] }) == way }
+        }
+    }
+}
+
+test "other signs begin no name inside other words, and make none of everyday words" {
+    provide { Computer } {
+        let cases: Vec<(str, Vec<str>)> = [
+            ("Crumb & Co", ["crumb and cookies", "Crumb and Cookies", "Crumb & Cookies", "Breadcrumb & Co", "Crumb and Co-op", "Crumb and Co\u{2011}op", "my-Crumb and Co", "Crumb, and Co", "Crumb Co", "Crumb and\u{2014}Co", "a crumb and co workers"])
+            ("Go-To", ["Go to the shop", "where to go to", "a go to-do"]), ("Salt & Pepper", ["add salt and pepper", "Salt and pepper to taste"]), ("B&C", ["vitamins B and C", "b and c"]), ("A-1", ["A 1 day trip"])
+            ("& Other Stories", ["tales and other stories", "Tales and Other Stories"]), ("All-Night Bread", ["Small Night Bread", "All Night Breads", "All. Night Bread", "All, Night Bread", "All \u{2014} Night Bread"])
+            ("All-In", ["Best for All\n\nIn short, go there", "Best for All\nIn short, go there"]), ("Drop-In", ["Where to Drop\r\n\r\nIn town"]), ("Crumb & Co", ["Every Crumb\n\nAnd Co"])
+            ("Caf\u{e9} Lumen", ["Cafe Lumen", "Cafe\u{300} Lumen"]), ("Moe's", ["Moes", "Moe s", "Moe's-like", "Moe\u{2019}s\u{2011}like"]), ("Acme", ["acme-tools", "acme\u{2011}tools", "Acme\u{ad}tools", "docs.acme.dev"]), ("Co", ["Crumb and Cookies", "co-op"])
+        ]
+        for (name, texts) in cases { for text in texts { assert found(text, .{ name: name.clone() }) == "" } }
+        // A longer name takes the place of the one in it, whatever its signs.
+        assert [s.name.clone() for s in names_in("Go to Crumb and Co.", [.{ name: "Crumb" }, .{ name: "Crumb & Co" }])] == ["Crumb & Co"]
+        // What the name is not to be confused with is found in other signs too.
+        assert found("An all\u{2011}night bread machine hums.", .{ name: "All-Night Bread", not_confused_with: ["all night bread machine"] }) == ""
+    }
+}
+
+test "where the whole name needs its capitals, a shorter spelling in it is still found" {
+    provide { Computer } {
+        let cases: Vec<(str, str, str, str)> = [
+            ("Crumb & Co", "Crumb", "Try crumb and co for bread.", "crumb"), ("Crumb & More", "Crumb", "Bakeries like Crumb and more are good.", "Crumb"), ("Crumb & Co", "Crumb", "Try Crumb and Co.", "Crumb and Co")
+            ("Salt & Pepper Grill", "Pepper Grill", "Try the salt and Pepper Grill.", "Pepper Grill"), ("Salt & Pepper Grill", "Pepper-Grill", "Try the salt and Pepper Grill.", "Pepper Grill")
+            ("Crumb-More Bakery", "Crumb-More", "The Crumb More bakery.", "Crumb More")
+        ]
+        for (name, alias, text, words) in cases { assert found(text, .{ name: name.clone(), aliases: [alias.clone()] }) == words }
+    }
+}
+
+test "only the sentence that is about something else is left out, in any signs" {
+    provide { Computer } {
+        let us = Brand { name: "Crumb & Co", not_confused_with: ["crumb-tray", "bread & co"] }
+        assert found("Crumb & Co makes a crumb tray. Buy it there.", us) == ""
+        assert [s.at for s in names_in("Crumb & Co makes a crumb\u{2011}tray. Crumb and Co is a bakery.", [us.clone()])] == [31]
+        assert found("A crumb. Tray of Crumb & Co", us) == "Crumb & Co"
+    }
+}
+
+test "a name that a reader writes in other signs is the brand, and a stranger in two spellings is one" {
+    provide { Computer } {
+        let s = shop(looking(3))
+        s.brand.name = "Crumb & Co"
+        s.competitors[0].name = "Moe's Bakery"
+        // The reader says that it is the name, so small letters are enough.
+        assert seen_as("Crumb and Co", "Try crumb and co first.", s.everyone()) is .Some(seen) && seen.name == "Crumb & Co" && seen.at == 4
+        assert seen_as("Crumb and Co", "Try crumb and cookies first.", s.everyone()) is .None
+        let run = check("2026-12-01", s, [
+            ("chatgpt/q1-1", says([], .Some(["Crumb and Co", "Moe\u{2019}s Bakery", "Bean-Barn"]))), ("chatgpt/q2-1", says([], .Some(["Bean Barn", "Cafe Lumen"]))), ("chatgpt/q3-1", says([], .Some(["Caf\u{e9} Lumen"])))
+        ])
+        let n = score_of(run, s)
+        assert n.you.recommended.n == 1 && n.competitors[0].recommended.n == 1
+        assert [(one.name.clone(), one.answers) for one in n.untracked] == [("Bean-Barn", 2), ("Cafe Lumen", 1), ("Caf\u{e9} Lumen", 1)]
+        // Claude Code knows the business when it says its name in any signs.
+        assert known_word("You work on Crumb and Co.", [s.brand.clone()]) is .Some(_) && known_word("You like crumb and cookies.", [s.brand.clone()]) is .None
+    }
+}
+
+test "whoever is recommended is named too, and reading alone is no change" {
+    provide { Computer } {
+        let s = shop(looking(10))
+        s.brand.name = "Crumb & Co"
+        let small = [("chatgpt/q$i-1", says([], .Some(if i < 9 { ["Crumb and Co"] } else { [] }))) for i in 1..=10u64]
+        let last = check("2026-12-08", s, counted_now(small))
+        let n = score_of(last, s)
+        assert n.you.recommended.n == 8 && n.you.named.n == 8 && n.you.named.of == 10 && n.you.share == .Some(1.0)
+        // Nobody has read the one before, so nobody knows if it has the name in small letters.
+        let unread = check("2026-12-01", s, counted_now(many("chatgpt", 10, 0)))
+        assert compare_runs([unread, last.clone()], s, []) is .Some(c) && c.named.now.n == 0 && c.named.way == .Noise
+        let none = check("2026-12-01", s, counted_now([("chatgpt/q$i-1", says([], .Some([]))) for i in 1..=10u64]))
+        assert compare_runs([none, last], s, []) is .Some(c) && c.named.now.n == 8 && c.named.before.n == 0 && c.named.way == .Up
+    }
+}
+
+test "two brands cannot have one name in two spellings" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let _ = says_yes(tmp.path())?
+        let _ = track(tmp.path(), ground.js.or_null("{\"name\":\"Roast-Lane\"}"), false) catch { core.Refusal { message, .. } => { assert message.contains("Roast Lane is followed already"); return }, other => fail other }
+        assert false
+    }
+}
+
+test "one spelling stands for one brand" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let input = std.json.encode(asked_for()).replace("\"name\":\"Roast Lane\"", "\"name\":\"Harbor-Coffee\"")
+        assert why(tmp.path(), "questions", input).contains("stands for two brands")
+    }
+}
+
+test "a name in small letters and other signs counts once it is an alias" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let typed = std.json.encode(asked_for()).replace("\"name\":\"Harbor Coffee\"", "\"name\":\"Harbor & Coffee\"").replace("Is Harbor Coffee any good?", "is harbor and coffee any good?")
+        assert why(tmp.path(), "questions", typed).contains("must name Harbor & Coffee or one of its aliases, as they are written")
+        assert why(tmp.path(), "questions", typed.replace("\"name\":\"Harbor & Coffee\"", "\"name\":\"Harbor & Coffee\",\"aliases\":[\"harbor and coffee\"]")) == ""
+    }
+}
+
+test "an older check whose words are here is counted again, and another one says how it was counted" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let _ = says_yes(root)?
+        let .Some(s) = track(root, ground.js.or_null("{\"name\":\"Mill & Moon\"}"), false)?.now.program.agreed.clone() else { assert false; return }
+        ground.files.write_whole("$root/.aeo/runs/2026-12-01/run.json", OLDER)?
+        let away = now(root)?
+        assert away.last is .Some(run) && run.answers.lookup("chatgpt/q2-1") is .Some(a) && a.names_by is .None && a.names == [.{ name: "Roast Lane", at: 5 }]
+        assert ai_report(away, s)?.methodology.any({ line => line.starts_with("In 1 of 1 answers names were counted in an older way") })
+        ground.files.write_whole("$root/.aeo/runs/2026-12-01/raw/chatgpt/q2-1.md", "Pick Mill and Moon, or Roast Lane")?
+        let here = now(root)?
+        assert here.score is .Some(score) && score.competitors.any({ c => c.name == "Mill & Moon" && c.named.n == 1 })
+        assert here.last is .Some(run) && said_about(root, run, "q2")[0].names == [.{ name: "Mill & Moon", at: 5, to: .Some(18) }, .{ name: "Roast Lane", at: 23, to: .Some(33) }]
+        assert !ai_report(here, s)?.methodology.any({ line => line.contains("an older way") })
+        // Looking changes no file.
+        assert std.sys.Fs.read_text("$root/.aeo/runs/2026-12-01/run.json")? == OLDER
+    }
+}
+
+fn counted_now(all: Vec<(str, Answer)>) -> Vec<(str, Answer)> { [(key.clone(), Answer { names_by: .Some(NAMES_BY), ..a.clone() }) for (key, a) in all] }
+test "whom they name is only compared when both checks counted it in the same way" {
+    provide { Computer } {
+        let s = shop(looking(10))
+        let (older, before) = (check("2026-12-01", s, many("chatgpt", 10, 1)), check("2026-12-01", s, counted_now(many("chatgpt", 10, 1))))
+        let last = check("2026-12-08", s, counted_now(many("chatgpt", 10, 9)))
+        assert compare_runs([before, last.clone()], s, []) is .Some(a) && a.named.way == .Up && !a.say.contains("spellings")
+        let .Some(c) = compare_runs([older, last], s, []) else { assert false; return }
+        assert c.named.way == .TooFew && c.named.now.of == 0 && c.others.is_empty() && c.cited.way == .Noise
+        assert c.say == "No clear change in how often you are cited. Names are now counted in other spellings too. 10 answers were counted the older way, and their words are not on this computer. Open the project on the computer that asked to compare whom they name"
+        assert c.trend is .Some(t) && t.status == .Comparable && t.named is .None && t.cited is .Some(_) && t.say.contains("Open the project on the computer that asked")
+    }
+}
+
+test "two older checks are compared as they were counted when the words of only one are here" {
+    provide { Computer } {
+        let s = shop(looking(10))
+        let (one, two) = (check("2026-12-01", s, many("chatgpt", 10, 1)), check("2026-12-08", s, many("chatgpt", 10, 9)))
+        let (one_again, two_again) = (check("2026-12-01", s, counted_now(many("chatgpt", 10, 3))), check("2026-12-08", s, counted_now(many("chatgpt", 10, 10))))
+        let half: Vec<Vec<Run>> = [[one.clone(), two_again.clone()], [one_again.clone(), two.clone()]]
+        for again in half {
+            let .Some(c) = compare_runs(counted_alike(again, [one.clone(), two.clone()], 0, s), s, []) else { assert false; return }
+            assert c.named.before.n == 1 && c.named.now.n == 9 && c.named.way == .Up
+            assert c.say.contains("In 10 answers names are compared as they were counted before") && !c.say.contains("Open the project")
+        }
+        // With the words of neither it is the same, and it says so.
+        assert compare_runs(counted_alike([one.clone(), two.clone()], [one.clone(), two.clone()], 0, s), s, []) is .Some(c) && c.named.now.n == 9 && c.say.contains("In 10 answers names are compared as they were counted before")
+        // With both here it is the new way, and with a newer one only that can be said.
+        assert compare_runs(counted_alike([one_again.clone(), two_again.clone()], [one.clone(), two.clone()], 0, s), s, []) is .Some(c) && c.named.before.n == 3 && c.named.now.n == 10 && !c.say.contains("counted")
+        assert compare_runs(counted_alike([one.clone(), two_again.clone()], [one, two_again], 0, s), s, []) is .Some(c) && c.named.now.of == 0 && c.say.contains("10 answers were counted the older way")
+    }
+}
+
+test "an older look that may have missed the name is done again" {
+    provide { Computer } {
+        let s = shop(looking(1))
+        let older = looks([on_page("https://list.example/a", ["Roast Lane"]), on_page("https://list.example/b", ["Crumb & Co"])], [OwnPage { say: "It opens. It does not name Crumb & Co", ..mine(HOME, "open", 200, .Some(false)) }])
+        assert !older.is_outdated(s.brand)
+        s.brand.name = "Crumb & Co"
+        assert older.is_outdated(s.brand) && !Look { names_by: .Some(NAMES_BY), ..older.clone() }.is_outdated(s.brand)
+        let plain = older.without_absent(s.brand)
+        assert [p.read for p in plain.pages] == [false, true] && plain.own[0].names_you is .None && plain.own[0].say == "It opens"
+        let n = after_checks([check("2026-12-01", s, [("chatgpt/q1-1", says([], .Some([])))])], s)
+        n.last = with_look(n, older)
+        assert n.next().step == .Look && n.next().say.contains("Your name counts in other spellings now")
+    }
+}

@@ -44,6 +44,8 @@ priv fn hand(place: str) -> Hand {
     for h in HANDS { if h.id == place { return with_paste(h) } }
     with_paste(HANDS[0])
 }
+/// How often they press there, for whoever asks before the post opens.
+pub fn count(place: str) -> str { hand(place).count }
 priv fn with_paste(h: Hand) -> Hand {
     Hand { id: h.id.clone(), page: h.page.clone(), presses: h.presses.replace("{paste}", paste_key()), count: h.count.clone() }
 }

@@ -30,6 +30,40 @@ test "a page may come up unless somebody said no, in the browser they named" {
     }
 }
 
+test "the link that connects goes to the browser of this computer, and never to a program that is named by its path" {
+    provide { std.sys.Env.Empty, ground.hash.CommonCrypto, server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>("made up")) } {
+        let plain = "http://localhost:4900"
+        for named in ["/opt/b", "./b", "/Applications/Safari.app"] {
+            let .Some(by) = (Asked { browser: .Some(named.clone()) }).opener() else { assert false; return }
+            assert !by.may_connect && by.way_in("/")[by.words.len()] == plain && by.way_in("/posts/7")[by.words.len()] == "$plain/posts/7"
+        }
+        if std.os.macos() {
+            assert (Asked { browser: .Some("Safari") }).opener() is .Some(app) && app.may_connect && app.words == ["open", "-a", "Safari"]
+            // What an agent drives has a name too.
+            for its_own in ["Chromium", "Google Chrome for Testing"] { assert (Asked { browser: .Some(its_own.clone()) }).opener() is .Some(other) && !other.may_connect && other.way_in("/")[3] == plain }
+        }
+            else { assert (Asked { browser: .Some("firefox") }).opener() is .Some(app) && !app.may_connect }
+        let .Some(own) = (Asked {}).opener() else { assert false; return }
+        assert own.may_connect
+        let way = own.way_in("/posts/7")
+        assert way.len() == 2 && way[1].starts_with("$plain/connect/") && way[1].len() == plain.len() + 9 + 64
+        // A second press in the same moment opens no second page.
+        assert own.way_in("/posts/7").is_empty()
+        assert server.guard.Door.redeem(way[1][plain.len() + 9..way[1].len()].clone()) == .Some("/posts/7")
+        assert (Asked { open: .Some(false) }).opener() is .None && (Asked { browser: .Some("--args") }).opener() is .None
+        assert own.around(["A=1", "BROWSER=/opt/b"]) == ["A=1"] && (Opener { words: ["/opt/b"] }).around(["BROWSER=/opt/b"]) == ["BROWSER=/opt/b"]
+    }
+}
+
+test "where no page can come up, no browser is connected and no link is made" {
+    provide { std.sys.Host } {
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("MKTG_STUDIO_OPEN", "false"), ("DISPLAY", ":0")])?), ground.hash.CommonCrypto, server.settings.Shell.Of([]), server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>("made up")) } {
+            assert here() is .None && !connect("/posts/7") && server.guard.Door.invite("/") is .Some(_)
+        }
+        if std.os.linux() { provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("PATH", "/usr/bin:/bin")])?) } { assert here() is .None } }
+    }
+}
+
 fn words(a: Asked) -> str needs { std.sys.Env } { std.text.join(a.way("http://localhost:4900"), " ") }
 
 test "a page that was open when Studio stopped is told of once, and only at its port" {
@@ -61,14 +95,29 @@ test "one note for one project, however it is written, and only its own is taken
         let all = std.sys.Fs.list("$here/notes")?
         assert all.len() == 1
         let file = "$here/notes/${all[0].name}"
-        assert ground.files.read(file)? == .Some("{\"port\":4902,\"pid\":${std.sys.Process.pid()}}")
+        assert ground.files.read(file)? == .Some("{\"port\":4902,\"pid\":${std.sys.Process.pid()}}") && server.place.is_mine("$here/notes", "$here/link")
         // Another Studio of this project was opened since.
         ground.files.write_whole(file, "{\"port\":4903,\"pid\":1}")?
         server.place.forget("$here/notes", "$here/harbor")
-        assert std.sys.Fs.exists(file)?
+        assert std.sys.Fs.exists(file)? && !server.place.is_mine("$here/notes", "$here/harbor")
         server.place.write("$here/notes", "$here/harbor", 4_901)?
         server.place.forget("$here/notes", "$here/harbor")
         assert !std.sys.Fs.exists(file)?
+    }
+}
+
+test "the terminal is given back once the Studio that goes on behind it has the turn to open" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("goes-on")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (mktg, turn) = ("${tmp.path()}/mktg", server.place.turn(tmp.path()))
+        ground.files.write_whole(mktg, "#!/bin/sh\nsleep 0.2\necho \"$$$$ $$*\" > '$turn'\nexec sleep 20\n")?
+        assert ground.programs.run("/bin/chmod", ["755", mktg.clone()], 5_000, .None).code == .Some(0)
+        go_on(mktg, tmp.path(), "/harbor", 4_901, ["PATH=/usr/bin:/bin"])
+        let pid = ground.lock.holder(turn) ?? 0
+        assert pid > 0
+        std.sys.Process.kill(pid, 9)?
+        assert std.sys.Fs.read_text(turn)?.ends_with(" studio --no-open --json --port 4901 --cwd /harbor\n")
     }
 }
 

@@ -189,21 +189,26 @@ test "a repair writes the brand files that are missing, and says of all else tha
 
 test "a newer version is one that npm has and that is newer, and what npm did is told" {
     provide { std.sys.Host, core.Mac, std.os.Libc, core.calls.Desk.Made } { provide { core.calls.Line.Made } {
+        let npm = core.installed.Way { command: "npm i -g marketing-cli@latest", words: ["npm", "i", "-g", "marketing-cli@latest"] }
         for (body, newer) in [(r#"{"version":"0.12.0"}"#, true), (r#"{"version":"0.11.0"}"#, false), (r#"{"version":"0.9.9"}"#, false)] {
             core.calls.Desk.says(core.calls.made(200, [], body))
-            assert core.upgrade.newest("0.11.0", "check")?.upgrade_available == newer
+            assert core.upgrade.newest("0.11.0", "check", npm)?.upgrade_available == newer
         }
         let wrong: [(u16, str)] = [(500, ""), (200, "<html>"), (200, "{}"), (200, r#"{"version":"latest"}"#), (200, r#"{"version":7}"#)]
         for (status, body) in wrong {
             core.calls.Desk.says(core.calls.made(status, [], body))
-            let code = try { let _ = core.upgrade.newest("0.11.0", "check")?; "" } catch { r => "${r.code} ${r.exit}" }
+            let code = try { let _ = core.upgrade.newest("0.11.0", "check", npm)?; "" } catch { r => "${r.code} ${r.exit}" }
             assert code == "REGISTRY_UNREACHABLE 5"
         }
         // npm is not started on a dry run, nor when there is nothing newer.
         core.calls.Desk.says(core.calls.made(200, [], r#"{"version":"0.12.0"}"#))
-        assert !core.upgrade.upgrade("0.11.0", true)?.1.executed
+        assert !core.upgrade.upgrade("0.11.0", npm, true)?.1.executed
         core.calls.Desk.says(core.calls.made(200, [], r#"{"version":"0.11.0"}"#))
-        assert !core.upgrade.upgrade("0.11.0", false)?.1.executed
+        assert !core.upgrade.upgrade("0.11.0", npm, false)?.1.executed
+        // Nothing is started either when only the person knows how this copy came here.
+        core.calls.Desk.says(core.calls.made(200, [], r#"{"version":"0.12.0"}"#))
+        let code = try { let _ = core.upgrade.upgrade("0.11.0", core.installed.Way { why: "No idea" }, false)?; "" } catch { r => "${r.code} ${r.fixes.len()}" }
+        assert code == "UPGRADE_BY_HAND 5"
     } }
 }
 
@@ -312,6 +317,51 @@ test "an app that was never opened counts by its program, and without any it is 
             assert names(core.hosts.of("auto", home)) == ["cursor"]
         }
         provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("PATH", bin.clone()), ("MKTG_HOSTS", "pi, none, pi")])?) } { assert names(core.hosts.of("auto", home)) == ["pi"] }
+    }
+}
+
+fn about(c: Computer, h: core.hosts.Host) -> core.host_report.Report needs { core.cleanup.Looking } { core.host_report.look(c.ours, c.home).of([h.clone()])[0].clone() }
+
+test "an old plugin that OpenCode holds on to is taken away first, and commits that somebody made in the clone of Cursor are not" {
+    provide { std.sys.Host, core.Mac, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("held")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let c = computer(tmp.path())?
+        for program in ["opencode", "git"] {
+            write("${tmp.path()}/bin/$program", "#!/bin/sh\n")?
+            rights("${tmp.path()}/bin/$program", 0o755)?
+        }
+        let (opencode, cursor) = (core.hosts.find("opencode"), core.hosts.find("cursor"))
+        provide { std.sys.Env.Fixed(shell("${tmp.path()}/bin")?) } {
+            assert about(c, opencode).state == .Missing && about(c, opencode).commands == opencode.install
+            let kept = "${c.home}/.cache/opencode/packages/marketing-cli@latest/node_modules/marketing-cli/package.json"
+            write(kept, r#"{"version":"0.19.0"}"#)?
+            assert about(c, opencode).state == .Missing && about(c, opencode).commands == opencode.update
+            for (named, state) in [("marketing-cli", core.host_report.State.Behind), ("marketing-cli@latest", .Behind), ("marketing-cli@0.19.0", .Ready)] {
+                write("${c.home}/.config/opencode/opencode.json", "{\"plugin\":[\"$named\"]}")?
+                let r = about(c, opencode)
+                assert r.state == state && r.commands == (if state == .Behind { opencode.update } else { [] })
+            }
+            write("${c.home}/.config/opencode/opencode.json", "{\"plugin\":[\"marketing-cli@latest\"]}")?
+            write(kept, r#"{"version":"1.0.0"}"#)?
+            assert about(c, opencode).state == .Ready && about(c, opencode).plugin_version == .Some("1.0.0")
+
+            let clone = "${c.home}/.cursor/plugins/local/marketing-cli"
+            write("$clone/.cursor-plugin/plugin.json", r#"{"name":"marketing-cli","version":"0.19.0"}"#)?
+            write("$clone/.git/HEAD", "ref: refs/heads/main\n")?
+            write("$clone/.git/refs/heads/main", "aaaa\n")?
+            write("$clone/.git/packed-refs", "# pack-refs with: peeled\naaaa refs/remotes/origin/main\n")?
+            write("$clone/.git/shallow", "aaaa\n")?
+            assert about(c, cursor).commands == cursor.update
+            // What an update that stopped halfway leaves: GitHub is further, and nobody made a commit.
+            write("$clone/.git/refs/remotes/origin/main", "bbbb\n")?
+            assert about(c, cursor).commands == cursor.update
+            write("$clone/.git/refs/heads/main", "cccc\n")?
+            let r = about(c, cursor)
+            assert r.state == .Behind && r.commands == ["git -C ~/.cursor/plugins/local/marketing-cli branch mine"] && !r.needs_plugin() && r.detail.contains("commits of your own")
+            write("$clone/.git/refs/heads/mine", "cccc\n")?
+            assert about(c, cursor).commands == cursor.update
+        }
     }
 }
 

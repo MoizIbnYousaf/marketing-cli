@@ -35,7 +35,7 @@ pub fn Done.told(d: Done, r: Role, next: core.next.Step, full: bool) -> str need
     std.json.encode(Full {
         project: s.project.clone(), done: s.done.clone(), live: s.live.clone(), missing: s.missing.clone(), link: s.link.clone(), next: next.clone(), step: s.step.id
         brand: k.card.clone(), goal: k.goal.clone(), first_post: post, week: if now.week is .Some(w) { w.posts.clone() } else { [] }, answers: now.answers.clone(), source: now.source.clone()
-        worth_fixing: k.worth_fixing.clone(), problem: if now.read is .Some(read) { read.site_problem.clone() } else { .None }
+        worth_fixing: k.worth_fixing.clone(), problem: if now.read is .Some(read) { read.site_problem.clone() } else if now.unread is .Some(why) && why != "" { .Some(why.clone()) } else { .None }
         studio: .{ open: d.studio.open, problem: d.studio.problem.clone(), cmo: r.cmo.clone() }, notes
     })
 }

@@ -5,6 +5,7 @@ test "an email is read as a browser reads it" {
         ("<p>Save <b>20</b>% now</p><p>Bye</p>", "Save 20% now Bye"), ("a<br>b&nbsp;&amp;&#32;c", "a b &&#32;c"), ("1 < 2 <3 a</ b>c", "1 < 2 <3 ac")
         ("<style>p{}</style>x<script>if (a</b) '</script>'</script>y", "x ' y"), ("<title>Not in it</title>x", "x"), ("<!-- <b>no</b> --!>x<!-->y<!--[if mso]><p>no</p><![endif]-->z", "xyz")
         ("<a title=\"1 > 2\" href=x>link</a>", "link"), ("<a title='never ends>x</a>", ""), ("<p", ""), ("<", "<"), ("", ""), ("<img alt='A cup'>x", "A cup x"), ("<SCRIPT >a</ScRiPt\n>b", "b")
+        ("<!-- \u{e9}t\u{e9} -->a", "a"), ("<!--N\u{e9} -->b", "b"), ("<style>x</styl\u{e9}></style>c", "c")
     ] { std.test.assert_eq(html, plain(html), words) }
 }
 
@@ -46,9 +47,9 @@ test "a promise is found among other numbers exactly when it is there" (seed: u6
 }
 
 /// What people have used to get something past a reader of HTML.
-const PARTS: [str; 34] = [
+const PARTS: [str; 35] = [
     "<script>", "</script>", "<scr", "ipt>", "<iframe src=x>", "</iframe>", "<form action=x>", "</form>", "<object data=x>", "</object>", "<embed src=x>", "<img src=x onerror=a()>", "<a href='java", "script:a()'>", "</a>", "<svg onload=a()>", "<!--"
-    "-->", "<style>", "</style>", "@import 'x';", "url(//x)", "\"", "'", ">", "<", "/", " on", "=", "<meta http-equiv=refresh content=0>", "<link rel=stylesheet href=x>", "<title>", "</title>", "<textarea>"
+    "-->", "<style>", "</style>", "@import 'x';", "url(//x)", "\"", "'", ">", "<", "/", " on", "=", "<meta http-equiv=refresh content=0>", "<link rel=stylesheet href=x>", "<title>", "</title>", "<textarea>", "\u{e9}"
 ]
 
 test "nothing that runs, leads away or loads a page is left, whatever is put together" (seed: u64) {

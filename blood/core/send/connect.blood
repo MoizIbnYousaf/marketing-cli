@@ -73,6 +73,7 @@ priv fn called(a: core.accounts.Account) -> core.sending.Name { .{ id: a.id.clon
 pub fn problem_at(at: core.places.Place, road: core.places.Road, d: core.sending.Draft) -> Option<str> needs { core.platforms.Platforms, std.sys.Env } {
     let has_sender = core.senders.about(at.id) is .Some(_)
     if road == .Direct && has_sender { return core.platforms.Platforms.problem(at.id, d, .None) }
+    if ground.text.trim(d.text) == "" && ground.text.trim(d.title ?? "") == "" && d.media.is_empty() { return .Some("This post has no text and no picture.") }
     if at.needs_picture() && d.media.is_empty() { return .Some("${at.name} needs a picture or a video with every post.") }
     if ground.text.trim(d.text) == "" { return .None }
     // Every place counts letters its own way, and its sender knows how.

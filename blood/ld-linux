@@ -1,0 +1,22 @@
+#!/bin/sh
+# The linker of the Linux program. Blood asks clang-linux where lld is and then starts it by itself, so what the last
+# step needs for glibc 2.35 is done here: no packed relocations, which only glibc 2.36 and newer can read, and
+# linux-older.c.
+set -eu
+cc=${STUDIO_CLANG:-clang}
+version=$("$cc" -dumpversion)
+lld=$("$cc" "-print-prog-name=ld.lld-${version%%.*}")
+[ -x "$lld" ] || lld=$("$cc" -print-prog-name=ld.lld)
+last=0
+for arg in "$@"; do [ "$arg" != pack-relative-relocs ] || last=1; done
+[ "$last" = 1 ] || exec "$lld" "$@"
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+made=$(mktemp "${TMPDIR:-/tmp}/mktg-older.XXXXXX")
+trap 'rm -f "$made"' EXIT
+"$cc" -std=c11 -O2 -fPIC -fno-builtin -ffreestanding -Wall -Werror -c -o "$made" "$here/linux-older.c"
+for arg in "$@"; do
+    shift
+    [ "$arg" != pack-relative-relocs ] || arg=nopack-relative-relocs
+    set -- "$@" "$arg"
+done
+"$lld" "$@" "$made"

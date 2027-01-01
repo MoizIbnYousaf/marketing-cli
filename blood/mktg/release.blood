@@ -1,4 +1,4 @@
-/// `mktg release`: the next version of this package, and with the person's yes on npm. The steps are [[core.release]]'s.
+/// `mktg release`: the next version of marketing-cli itself, and with the person's yes on npm. The steps are [[core.release]]'s.
 namespace mktg.release
 
 @derive(std.Json)
@@ -51,8 +51,9 @@ priv fn told(p: core.release.Plan, made: Option<core.release.Made>) -> mktg.outp
     let is_dry = made is .None
     let m = made.clone() ?? core.release.Made {}
     let ok = m.failed is .None
+    let skipped = is_dry || core.release.skips_tests()
     let out = Told {
-        version_old: p.old.clone(), version_new: p.new.clone(), bump_type: p.bump, tests_passed: true, tests_skipped: is_dry || core.release.skips_tests(), changelog_entries: p.changes.clone()
+        version_old: p.old.clone(), version_new: p.new.clone(), bump_type: p.bump, tests_passed: !skipped, tests_skipped: skipped, changelog_entries: p.changes.clone()
         committed: !is_dry, tagged: m.tagged, npm_published: m.on_npm == .Yes, dry_run: is_dry, ok, failed_stage: m.failed, recovery: m.recovery.clone(), next_steps: m.next.clone()
     }
     .{ json: ground.js.compact(ground.js.of(out)), exit: if ok { 0 } else { 4 } }

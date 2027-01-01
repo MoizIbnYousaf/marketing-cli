@@ -51,9 +51,23 @@ function resolveBinary() {
   return { binaryPath: null, localExists: fs.existsSync(localBin), localBin, platformPkg };
 }
 
-function printGuidance() {
-  console.error(`mktg: see docs/PACKAGING.md or download a release archive from ${RELEASES_URL}`);
-  console.error("mktg: or build from source with `./blood/check.sh` (on Linux: `./scripts/install-linux.sh`).");
+/** What to do about it. Without `platformPkg` nothing is built for this kind of computer. */
+function printGuidance(platformPkg) {
+  if (platformPkg) {
+    console.error("mktg: install again with the optional packages: npm i -g marketing-cli --include=optional (in a project without -g)");
+    console.error("mktg: or install mktg without npm: curl -fsSL https://www.marketing-cli.com/install.sh | sh");
+  } else {
+    console.error(`mktg: every release is at ${RELEASES_URL}`);
+  }
+  if (fs.existsSync(path.join(PKG_ROOT, "blood", "check.sh"))) {
+    console.error("mktg: or build it from this checkout with `./blood/check.sh` (on Linux: `./scripts/install-linux.sh`).");
+  }
+}
+
+/** On Linux a system that is too old, or lacks a library, stops the program before it can say anything. */
+function saysWhy(binaryPath) {
+  if (process.platform !== "linux") return false;
+  return spawnSync("sh", [path.join(__dirname, "why.sh"), binaryPath], { stdio: ["ignore", "inherit", "inherit"] }).status === 1;
 }
 
 const resolved = resolveBinary();
@@ -63,14 +77,14 @@ if (!resolved.binaryPath) {
     console.error(`mktg: found ${resolved.localBin}, but it is not executable (run \`chmod +x "${resolved.localBin}"\`).`);
   } else if (resolved.platformPkg) {
     console.error(
-      `mktg: no native binary found for ${TARGET_KEY} (checked ${resolved.platformPkg} and ${resolved.localBin}).`,
+      `mktg: the program itself is not here. It comes in the optional package ${resolved.platformPkg}, and that is not in this install.`,
     );
   } else {
     console.error(
       `mktg: unsupported platform ${TARGET_KEY} (prebuilt binaries target darwin-arm64, linux-x64, and linux-arm64).`,
     );
   }
-  printGuidance();
+  printGuidance(resolved.platformPkg);
   process.exit(1);
 }
 
@@ -86,6 +100,9 @@ const result = spawnSync(resolved.binaryPath, process.argv.slice(2), {
   env,
 });
 
+// Nothing is looked up after a start that went well.
+if ((result.error || result.status === 1 || result.status === 127) && saysWhy(resolved.binaryPath)) process.exit(1);
+
 if (result.error) {
   if (result.error.code === "ENOEXEC") {
     console.error(
@@ -94,7 +111,7 @@ if (result.error) {
   } else {
     console.error(`mktg: failed to execute ${resolved.binaryPath}: ${result.error.message}`);
   }
-  printGuidance();
+  printGuidance(resolved.platformPkg);
   process.exit(1);
 }
 

@@ -111,8 +111,8 @@ pub fn run(at: server.Places, shell: Vec<str>, asked: server.opening.Asked) need
                         if (try v6_ready.recv()) is .Ok(.Some(err)) { wrong = err }
                         let v6_ok = wrong == ""
                         let url = "http://localhost:$port"
-                        let way = asked.way(url)
-                        let page = fork { if v6_ok { server.opening.show(way, shell, page_waits) } }
+                        let opener = asked.opener()
+                        let page = fork { if v6_ok && opener is .Some(by) { server.opening.show(by, shell, page_waits) } }
                         if v6_ok {
                             server.near.Near.say(.Open { port: port.to_u16() })
                             if !asked.quiet {
@@ -139,6 +139,7 @@ pub fn run(at: server.Places, shell: Vec<str>, asked: server.opening.Asked) need
                         core.sql.script("PRAGMA wal_checkpoint(TRUNCATE)") catch { r => std.sys.Stdio.eprintln("The last changes may still be in a file beside the database: ${r.message}") }
                         server.place.forget(folder, project)
                         if wrong != "" { std.sys.Stdio.eprintln("Studio stopped: $wrong") }
+                        if asked.goes_on && wrong == "" && server.near.Near.is_closed() { server.opening.go_on(at.command, folder, project, port, shell) }
                         // What is still on its way goes on, or is said to be unclear at the next start. Nobody waits for it here.
                         std.sys.Process.exit(asked.over(if wrong == "" { 0 } else { 1 }))
                         page.join_ok(); posts.join_ok(); outbox.join_ok(); runs.join_ok(); results.join_ok(); setup.join_ok(); setup_send.join_ok(); written.join_ok(); brand.join_ok(); made.join_ok(); awake.join_ok(); line.join_ok(); search.join_ok(); leads_1.join_ok(); leads_2.join_ok(); engines.join_ok(); quick.join_ok(); slow_1.join_ok(); slow_2.join_ok(); slow_3.join_ok(); over.join_ok()

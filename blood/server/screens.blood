@@ -14,17 +14,23 @@ pub fn browser_page(app: server.routes.App, req: http.Request) -> http.Response 
     if host.starts_with("[::1]") {
         return with_headers(http.Response.status(302)).with_header("Location", "http://localhost${host[5..host.len()]}$path${if query_raw == "" { "" } else { "?$query_raw" }}")
     }
+    if path.starts_with(server.guard.CONNECT) { return connects(req, path) }
     if moved_to(path, query) is .Some(there) { return with_headers(http.Response.status(302)).with_header("Location", there) }
     if path.starts_with("/ui/") || !server.browser.Host.is_live() { return page(app, req) }
-    let env = server.browser.Env {
-        project: core.Place.root(),
-        port: server.guard.Door.at().port,
-        native_open: server.near.Near.is_there(),
-        said_now: server.live.Audience.said(),
-    }
-    let res = server.browser.Host.render_page(env, path, query_raw, host, { c => server.near.done(app, c, true) })
+    let env = server.routes.env_of(req)
+    let is_yours = env.is_yours
+    let res = server.browser.Host.render_page(env, path, query_raw, host, { c => server.near.at_once(app, c, is_yours) })
     let policy = "$BROWSER_POLICY; frame-src http://$host/shut/"
     with_policy(move res, policy).with_header("Cache-Control", "no-store")
+}
+
+/// The link that Studio opened in the person's browser, see [[server.guard.Door.invite]].
+priv fn connects(req: http.Request, path: str) -> http.Response needs { server.guard.Door } {
+    let code = path[server.guard.CONNECT.len()..path.len()].clone()
+    let page = if server.guard.is_opened(req) { server.guard.Door.redeem(code) } else { Option<str>.None }
+    let answer = if page is .Some(to) { http.Response.status(302).with_header("Location", to).with_header("Set-Cookie", server.guard.Door.yours()) }
+        else { http.Response.text(410, OLD_LINK.clone()).with_content_type("text/html; charset=utf-8") }
+    with_headers(move answer).with_header("Cache-Control", "no-store")
 }
 
 pub fn page(app: server.routes.App, req: http.Request) -> http.Response needs { Knows, server.table.Inside, ground.cmem.CMemory } {
@@ -62,6 +68,33 @@ pub fn page(app: server.routes.App, req: http.Request) -> http.Response needs { 
     // The one frame Studio has is for what was made, and it goes nowhere else.
     with_policy(http.Response.text(200, html), "$POLICY; frame-src http://$host/shut/").with_content_type(kind).with_header("Cache-Control", "no-store")
 }
+
+const OLD_LINK: str = """
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Marketing Studio</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f6f6f4; color: #161614; }
+  main { max-width: 420px; }
+  h1 { margin: 0 0 8px; font-size: 20px; line-height: 1.25; }
+  p { margin: 0 0 14px; font-size: 15px; line-height: 1.55; }
+  a { color: #0f52ba; }
+  @media (prefers-color-scheme: dark) { body { background: #141413; color: #f2f2ee; } a { color: #9ecbff; } }
+</style>
+</head>
+<body>
+<main>
+<h1>This link works only once</h1>
+<p>It was used already, or a minute has passed. Open Studio and press "Connect this browser" there to get a new one.</p>
+<p><a href="/">Open Studio</a></p>
+</main>
+</body>
+</html>
+"""
 
 const STATUS_CARD: str = """
 <!doctype html>

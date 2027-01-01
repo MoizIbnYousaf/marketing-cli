@@ -149,10 +149,17 @@ fn Answer.followed(a: Answer, names: FollowedAs) -> Answer needs { ground.text.I
     out
 }
 /// A reader writes a brand as the answer does. Once somebody follows it, also under another spelling, it is that one and
-/// no stranger.
+/// no stranger. A stranger that answers write in different ways is one too, under the name that the first of them gives it.
+/// Whoever is recommended is named as well, also in small letters that only a reader takes for the name.
 pub fn Run.followed(r: Run, s: Setup) -> Run needs { ground.text.Icu } {
-    let (names, out) = (followed_as(s.everyone()), r.clone())
-    for key in out.answers.keys() { if out.answers.lookup(key) is .Some(a) { out.answers.insert(key.clone(), a.followed(names)) } }
+    let (names, ours, out) = (followed_as(s.everyone()), [b.name.clone() for b in s.everyone()], r.clone())
+    for row in r.rows() { if row.answer.judged is .Some(j) { for one in j.recommended { names.learn(one.name, one.name) } } }
+    for key in out.answers.keys() {
+        let .Some(answer) = out.answers.lookup(key) else { continue }
+        let a = answer.followed(names)
+        if a.judged is .Some(j) { for one in j.recommended { if ours.contains(one.name) && !a.names_brand(one.name) { a.names.push(one.clone()) } } }
+        out.answers.insert(key.clone(), a)
+    }
     out
 }
 

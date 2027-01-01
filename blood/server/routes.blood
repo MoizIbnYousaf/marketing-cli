@@ -48,6 +48,8 @@ const STUDIO_POLL: u32 = 2_007
 const STUDIO_LIVE: u32 = 2_008
 /// Built-in localhost Streamable HTTP MCP JSON-RPC 2.0 endpoint (`POST /mcp`).
 const MCP: u32 = 2_009
+/// Brings the page up in the person's browser once more, for `mktg studio` (`POST /api/studio/show`).
+const STUDIO_SHOW: u32 = 2_010
 
 /// Whatever a worker does is with [[server.lanes]] and never comes here.
 pub layer All(app: App): http.Exchange needs { Here, server.wait.Room } {
@@ -82,6 +84,7 @@ pub fn add_all(app: App, mut b: http.RouterBuilder) fails { http.RouteConflict }
     b.add(.Post, "/api/studio/event", STUDIO_EVENT, http.RoutePolicy { encoding: .Encoded, body_plan: .Worker {} })?
     b.add(.Get, "/api/studio/poll", STUDIO_POLL, http.RoutePolicy { body_plan: .Worker {} })?
     b.add(.Get, "/api/studio/live", STUDIO_LIVE, http.RoutePolicy { body_plan: .Worker {} })?
+    b.add(.Post, "/api/studio/show", STUDIO_SHOW, http.RoutePolicy { encoding: .Encoded, body_plan: .Worker {} })?
     b.add(.Post, "/mcp", MCP, http.RoutePolicy { encoding: .Encoded, body_plan: .Worker {} })?
     b.add(.Get, "/", SCREENS, http.RoutePolicy { body_plan: .Worker {} })?
     b.add(.Get, "/*page", SCREENS + 1, http.RoutePolicy { body_plan: .Worker {} })?
@@ -113,7 +116,7 @@ pub fn App.runs(app: App, meta: http.RequestMeta, req: http.Request) -> server.a
     if meta.route_id == VIDEO_SYNC_GET { return .Stream }
     if meta.route_id == STUDIO_POLL { return .Poll }
     if meta.route_id == MCP { return .Outside }
-    if meta.route_id == SHUT || meta.route_id == SCREEN || meta.route_id == STUDIO_EVENT || meta.route_id == STUDIO_LIVE { return .Folders }
+    if meta.route_id == SHUT || meta.route_id == SCREEN || meta.route_id == STUDIO_EVENT || meta.route_id == STUDIO_LIVE || meta.route_id == STUDIO_SHOW { return .Folders }
     if meta.route_id == SCREENS || meta.route_id == SCREENS + 1 {
         let path = std.text.from_utf8_lossy(req.path())
         if server.browser.Host.is_live() && !path.starts_with("/ui/") && !path.starts_with("/api/") && path != "/mcp" && !path.starts_with("/mcp/") && path != "/shut" && !path.starts_with("/shut/") { return .Folders }
@@ -200,6 +203,19 @@ pub fn near(app: App, wish: server.near.Wish) -> Turn needs { server.addresses.H
         } else {
             of_window(app.found("POST", address)?, "confirm=true", .Some(input.clone()))?
         }
+    }
+}
+
+/// A tab proves no person, so what needs their yes is refused here too, whatever the page has let through. In one that is
+/// `is_yours` they decide as in the window. A key or a password is a secret, and no tab takes one.
+pub fn tab_may(app: App, wish: server.near.Wish, is_yours: bool) needs { server.addresses.Here } fails { core.Refusal } {
+    match wish {
+        .Do { action, input, dry } => if !dry {
+            if !is_yours { server.actions.tab_may(app.table, action, input)? } else if server.browser_policy.is_secret(action) { fail server.browser_policy.terminal_only_refusal(action, "", .None) }
+        }
+        // The app changes a post through the list of actions. Of the addresses a tab needs only these.
+        .Send { address, .. } => if address != "posts/own" && address != "video/sync" { fail server.browser_policy.terminal_only_refusal("POST /api/$address", "", .None) }
+        .See { .. } | .Lay { .. } | .Preview { .. } => {}
     }
 }
 
@@ -300,18 +316,15 @@ pub fn work(app: App, meta: http.RequestMeta, req: http.Request) -> http.Respons
     if meta.route_id == SHUT { return server.shut.answer(req, meta.conn_id) }
     if meta.route_id == SCREENS || meta.route_id == SCREENS + 1 { return server.screens.browser_page(app, req) }
     if meta.route_id == STUDIO_EVENT || meta.route_id == STUDIO_POLL || meta.route_id == STUDIO_LIVE {
-        let env = server.browser.Env {
-            project: core.Place.root(),
-            port: server.guard.Door.at().port,
-            native_open: server.near.Near.is_there(),
-            said_now: server.live.Audience.said(),
-        }
+        let env = env_of(req)
+        let is_yours = env.is_yours
         if meta.route_id == STUDIO_EVENT {
             return server.browser.Host.handle_event(
                 env,
                 req.body_bytes(),
-                { c => server.near.done(app, c, true) },
+                { c => server.near.at_once(app, c, is_yours) },
                 { seq => (server.live.Audience.said(), server.live.Audience.recent_since(seq)) },
+                { page => server.opening.connect(page) },
             )
         }
         if meta.route_id == STUDIO_POLL {
@@ -326,9 +339,9 @@ pub fn work(app: App, meta: http.RequestMeta, req: http.Request) -> http.Respons
                 env,
                 sid,
                 seq,
-                { c => server.near.done(app, c, true) },
+                { c => server.near.at_once(app, c, is_yours) },
                 { s => (server.live.Audience.said(), server.live.Audience.recent_since(s)) },
-                { s, ms => server.live.Audience.wait_change(s, ms) },
+                { s, ms => server.live.Audience.wait_change(s, ms, is_yours) },
             )
         }
         let query = server.asked.query_of(req) ?? []
@@ -338,15 +351,39 @@ pub fn work(app: App, meta: http.RequestMeta, req: http.Request) -> http.Respons
             if k == "sid" { sid = v.clone() }
             else if k == "page" { page = v.clone() }
         }
-        return server.browser.Host.handle_live_frame(env, sid, page, { c => server.near.done(app, c, true) })
+        return server.browser.Host.handle_live_frame(env, sid, page, { c => server.near.at_once(app, c, is_yours) })
     }
     try {
         if meta.route_id == MCP { return server.mcp.handle(req) }
         if meta.route_id == SCREEN { return screen_now(req)? }
+        if meta.route_id == STUDIO_SHOW { return show_again(req)? }
         let t = turn(app, meta, req)?
         let did = t.goes(app.runs(meta, req), app)?
         t.ends(did)? ?? server.answer.refused(core.not_built("This part of Studio"))
     } catch { r => server.answer.refused(r) }
+}
+
+/// What a page that asks may do, and what it has to know.
+pub fn env_of(req: http.Request) -> server.browser.Env needs { core.Place, server.guard.Door, server.live.Audience, server.near.Near, std.sys.Env, std.sys.Fs } {
+    let is_yours = server.guard.is_connected(req)
+    server.browser.Env {
+        project: core.Place.root(),
+        port: server.guard.Door.at().port,
+        native_open: server.near.Near.is_there(),
+        said_now: server.live.Audience.said(),
+        is_yours,
+        can_connect: !is_yours && server.opening.here() is .Some(_),
+    }
+}
+
+@derive(std.Json)
+pub struct Show { pub browser: str = "" }
+/// Only for a program that has the token. That a page opened is all it hears: the link in it is the person's.
+priv fn show_again(req: http.Request) -> http.Response needs { server.guard.Door, server.settings.Shell, std.sys.Env, std.sys.Process } fails { core.Refusal } {
+    if server.guard.is_browser_cookie(req) { fail server.browser_policy.terminal_only_refusal("opening a page", "", .None) }
+    let asks = (try std.json.decode<Show>(std.text.from_utf8_lossy(req.body_bytes()))).ok() ?? Show {}
+    if !server.opening.again(asks.browser) { fail core.Refusal { code: "NO_BROWSER", exit: 5, message: "Studio could not open a page in a browser", fixes: ["Open http://localhost:${server.guard.Door.at().port} yourself"] } }
+    server.answer.json(200, "{\"ok\":true,\"data\":{\"opened\":true}}")
 }
 
 /// The answer of a worker, or the file it left for this connection.

@@ -1,0 +1,109 @@
+/// A browser that Studio opened itself: its link, what its pages may do, and that nothing else gets any further with it.
+namespace server
+
+/// Says what a page would be told, and hands on the one press that is in the body.
+layer Tells: server.browser.Host {
+    fn is_live() -> bool { true }
+    fn enforces_browser_policy() -> bool { true }
+    fn render_page(env: server.browser.Env, path: str, _query: str, _host: str, _ask: |server.near.Call| -> Option<http.Response>) -> http.Response { http.Response.text(200, "$path ${env.is_yours}") }
+    fn handle_event(env: server.browser.Env, body: [u8], ask: |server.near.Call| -> Option<http.Response>, _news_since: |u64| -> (u64, Vec<(u64, str)>), _connect: |str| -> bool) -> http.Response {
+        let text = std.text.from_utf8_lossy(body)
+        let cut = text.find(" ") ?? 0
+        let (name, input) = (text[0..cut].clone(), text[std.num.min(cut + 1, text.len())..text.len()].clone())
+        let wish: server.near.Wish = if name.contains("/") { .Send { address: name.clone(), input: input.clone() } } else { .Do { action: name.clone(), input: input.clone(), dry: false } }
+        let went = ask(server.near.Call { number: 1, wish })
+        http.Response.text(200, "${env.is_yours} ${if went is .Some(res) { "${res.status.to_u64()}${std.text.from_utf8_lossy(res.body.as_bytes())}" } else { "0" }}")
+    }
+    fn handle_poll(env: server.browser.Env, _sid: str, _since_seq: u64, _ask: |server.near.Call| -> Option<http.Response>, _news_since: |u64| -> (u64, Vec<(u64, str)>), _wait_change: |u64, u64| -> u64) -> http.Response { http.Response.text(200, "${env.is_yours}") }
+    fn handle_live_frame(env: server.browser.Env, _sid: str, _path: str, _ask: |server.near.Call| -> Option<http.Response>) -> http.Response { http.Response.text(200, "${env.is_yours}") }
+}
+
+priv fn meet(move req: http.TestReq) -> http.TestRes needs { ground.cmem.CMemory, server.addresses.Others, server.turns.Turns, server.table.Inside, server.wait.Room } {
+    provide { server.near.Near.Nobody, Tells, std.sys.Env.Fixed((try std.sys.EnvMap.from([("MKTG_STUDIO_OPEN", "false")])).ok() ?? std.sys.EnvMap.empty()), Inline(server.routes.App { table: server.table.read(), screens: "" }.with_runs()) } { http.call_exchange(req.host("127.0.0.1:4900")) }
+}
+/// As our page sends it.
+priv fn of_page(move req: http.TestReq, cookie: str) -> http.TestReq {
+    req.header("cookie", "mktg_studio_session=$SESSION; $cookie").header("origin", "http://127.0.0.1:4900").header("sec-fetch-site", "same-origin")
+}
+priv fn press(what: str, cookie: str) -> str needs { ground.cmem.CMemory, server.addresses.Others, server.turns.Turns, server.table.Inside, server.wait.Room } {
+    meet(of_page(http.TestReq.post("/api/studio/event").body_json(what), cookie)).body_text() ?? ""
+}
+
+test "the link connects a browser once, and only what is pressed in its pages is the person's word" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("yours")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.path().clone()
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TOKEN.clone()))
+            ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), project.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None, server.limit.Limit.Kept, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept, server.ways.Ways.Kept, NoMktg
+            server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept, server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept, server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([]), ground.web.Curl, core.calls.Https, core.calls.Kept, core.sources.Settings.Of([]), core.sources.Known.Here, server.seo.Check.One, server.leads.Jobs.Kept, server.aeo.Round.One, ground.web.MemoryFile, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            let new = waiting_post("Beans")?
+            let code = server.guard.Door.invite("/posts/$new") ?? ""
+
+            // No page starts it, and what only fetches ahead does not use it up.
+            for (name, value) in [("sec-fetch-site", "same-origin"), ("sec-purpose", "prefetch")] { assert meet(http.TestReq.get("/connect/$code").header(name, value)).status == 410 }
+            assert meet(http.TestReq.post("/connect/$code").bearer(TOKEN)).status != 302
+            let opened = meet(http.TestReq.get("/connect/$code").header("sec-fetch-site", "none").header("sec-fetch-mode", "navigate"))
+            assert opened.status == 302 && (opened.header("location") ?? "") == "/posts/$new" && opened.header("cache-control") == .Some("no-store") && opened.header("referrer-policy") == .Some("no-referrer")
+            let given = (opened.header("set-cookie") ?? "").clone()
+            let cookie = given[0..given.find(";") ?? 0].clone()
+            assert cookie.starts_with("mktg_studio_yours_4900=")
+            for used in [code, "abc", ""] {
+                let again = meet(http.TestReq.get("/connect/$used"))
+                assert again.status == 410 && again.header("set-cookie") is .None && again.body_text()?.contains("This link works only once") && again.body_text()?.contains("href=\"/\"")
+            }
+
+            // Every page of that browser is theirs from now on, and no other one.
+            assert meet(http.TestReq.get("/posts/$new").header("cookie", cookie).header("sec-fetch-site", "none")).body_text()? == "/posts/$new true"
+            assert meet(http.TestReq.get("/posts/$new").header("sec-fetch-site", "none")).body_text()? == "/posts/$new false"
+            assert meet(of_page(http.TestReq.get("/api/studio/poll?sid=a&seq=1"), cookie)).body_text()? == "true"
+            let yes = "post.approve {\"id\":$new,\"rev\":1}"
+            for not_theirs in ["", "mktg_studio_yours_4900=${"0".repeat(64)}"] { assert press(yes, not_theirs).starts_with("false 403") }
+            for secret in ["settings/env {\"OPENAI_API_KEY\":\"made up\"}", "account.connect {\"platform\":\"telegram\",\"values\":{\"token\":\"made up\"}}"] { assert press(secret, cookie).starts_with("true 403") }
+
+            let rule = "rule.auto {\"platform\":\"linkedin\",\"perDay\":2}"
+            assert press(rule, "").starts_with("false 403")
+            let ruled = press(rule, cookie)
+            assert ruled.starts_with("true ") && !ruled.contains("TERMINAL_ONLY")
+
+            // The cookie opens nothing by itself: an address of the API refuses it as before.
+            for path in ["/api/actions/post.approve", "/api/posts/$new/approve"] {
+                let direct = meet(of_page(http.TestReq.post(path).body_json("{\"id\":$new,\"rev\":1}"), cookie))
+                assert direct.status == 403 && direct.body_text()?.contains("TERMINAL_ONLY")
+            }
+            // Nor does an agent get further that carries it.
+            assert meet(http.TestReq.post("/api/studio/event").bearer(TOKEN).header("cookie", cookie).header("sec-fetch-site", "same-origin").body_json(yes)).body_text()? != "true 200"
+            assert core.posts.read(new)?.0.status == .NeedsYou
+
+            assert press(yes, cookie).starts_with("true 200")
+            assert core.posts.read(new)?.0.status != .NeedsYou
+        }
+    }
+}
+
+priv fn waiting_post(title: str) -> i64 needs { core.World } fails { core.Refusal } {
+    core.posts.create(core.posts.New { agent: "codex", title: title.clone(), status: .NeedsYou, due_at: .Some("2030-01-01T09:00:00.000Z"), versions: [core.posts.Draft { platform: "x", text: "Original words." }] }, false)?.id
+}
+
+test "only who has the token can ask for the page once more, and hears no link" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("again")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.path().clone()
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TOKEN.clone()))
+            ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), project.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None, server.limit.Limit.Kept, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept, server.ways.Ways.Kept, NoMktg
+            server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept, server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept, server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([]), ground.web.Curl, core.calls.Https, core.calls.Kept, core.sources.Settings.Of([]), core.sources.Known.Here, server.seo.Check.One, server.leads.Jobs.Kept, server.aeo.Round.One, ground.web.MemoryFile, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            assert meet(http.TestReq.post("/api/studio/show")).status == 401
+            assert meet(of_page(http.TestReq.post("/api/studio/show"), server.guard.Door.yours())).status == 403
+            assert server.guard.Door.invite("/") is .Some(_)
+        }
+    }
+}

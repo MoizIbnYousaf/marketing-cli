@@ -81,6 +81,7 @@ async function setup(ctx) {
         id: skill.id,
         name: skill.name,
         path: skill.path,
+        location: skill.path,
         content: skill.content,
       };
       if (skill.description) record.description = skill.description;

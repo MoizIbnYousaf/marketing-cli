@@ -125,6 +125,9 @@ priv fn chosen(platform: str) -> Option<Chosen> needs { ground.db.Db, core.Seal 
     .Some(Chosen { per_day, adapter: r.maybe(0, "adapter") })
 }
 
+/// The person said who sends to `platform`, also when that is nobody here.
+pub fn has_said_who(platform: str) -> bool needs { ground.db.Db, core.Seal } fails { core.Refusal } { chosen(platform)? is .Some(c) && c.adapter is .Some(_) }
+
 /// Where nobody chose, it goes through this computer, which has every post ready for the person when it
 /// cannot send there itself. And it asks.
 pub fn standing(platform: str) -> Standing needs { ground.db.Db, core.Seal } fails { core.Refusal } {

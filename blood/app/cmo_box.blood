@@ -65,6 +65,7 @@ pub const MOST_ALONG: u64 = 4
 pub const LARGEST_ALONG: u64 = 10_485_760
 
 const CALLS_IT: str = "Your CMO reads this when it is here next. To call it now, paste this into any agent app, such as Claude Code or Codex."
+const CALLS_IT_THERE: str = "To call your CMO, paste this into any agent app, such as Claude Code or Codex."
 pub const PASTE: str = "Be my CMO. Run mktg cmo take --as <the name of your app, such as claude>, then mktg cmo listen --as <the same name>, and answer what I write."
 
 pub fn Studio.is_cmo_here(s: Studio) -> bool { !s.is_down && (if s.home.cmo() is .Some(lead) { lead.state != "quiet" } else { false }) }
@@ -84,7 +85,7 @@ pub fn cmo_box(s: Studio, mut v: ui.View<Msg>, wide: f32) {
             who_is_it(s, mut v, room, is_small)
             talk_lines(s, mut v, room)
             words_along(s, mut v, TALK)
-            talk_field(s, mut v, is_small)
+            if s.is_tab { no_talk_here(s, mut v, room) } else { talk_field(s, mut v, is_small) }
             if !s.is_cmo_here() && !s.is_down { calls_it(s, mut v, room) }
         }
     }
@@ -117,7 +118,7 @@ pub fn Agent.called(a: Agent) -> str { a.app.clone() ?? capital(a.agent) }
 
 fn Studio.cmo_does(s: Studio) -> str {
     let .Some(lead) = s.home.cmo() else { return "Any agent can be it" }
-    if !s.is_cmo_here() { "Not here. Your words wait" } else if lead.state == "listening" { "Listening for your next word" } else { lead.doing.clone() }
+    if !s.is_cmo_here() { if s.is_tab { "Not here" } else { "Not here. Your words wait" } } else if lead.state == "listening" { "Listening for your next word" } else { lead.doing.clone() }
 }
 
 // --- What they said
@@ -316,13 +317,36 @@ pub fn say_row(s: Studio, mut v: ui.View<Msg>, at: str, hint: str, move leave: M
     }
 }
 
+/// Stands where the field is, in a tab of a browser that is not connected. Nothing that is written there reaches the CMO.
+pub fn no_talk_here(s: Studio, mut v: ui.View<Msg>, room: f32) {
+    let (plain, command) = (s.look.ink_2, s.look.ink)
+    let says: Vec<Bit> = [
+        Bit { text: if s.can_connect { "Or tell it in your agent app, or open Studio in its own window with " } else { "You cannot chat with your CMO from this browser tab. Tell it in your agent app, or open Studio in its own window with " }, ink: plain }
+        Bit { text: "mktg studio", ink: command, face: ui.FACE_MONO }
+        Bit { text: " or in the terminal with ", ink: plain }
+        Bit { text: "mktg studio --rex", ink: command, face: ui.FACE_MONO }
+        Bit { text: ".", ink: plain }
+    ]
+    v.col("no-talk", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: INSET, top: 8.0, right: 0.0, bottom: 8.0 } }) { mut v =>
+        if s.can_connect {
+            flow(mut v, "first", [Bit { text: "Connect this browser to talk with your CMO here.", ink: command }], room - INSET, 14.0, LINE)
+            v.spacer("a", .Fill, .Fixed(10.0))
+            button(mut v, s.look, Act { key: "connect", name: CONNECT, is_go: true, msg: .ConnectHere })
+            v.spacer("b", .Fill, .Fixed(10.0))
+        }
+        flow(mut v, "is", says, room - INSET, 13.0, LINE)
+    }
+}
+pub const CONNECT: str = "Connect this browser"
+pub const CONNECTED: str = "This browser is connected. You can say yes and talk to your CMO here."
+
 priv fn calls_it(s: Studio, mut v: ui.View<Msg>, room: f32) {
     let look = s.look
     let copy = s.copying(PASTE)
     let left = room - 16.0 - button_width(mut v, copy)
     v.row("away", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center, pad: ui.Insets { left: INSET, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         v.col("words", ui.Box { w: .Fixed(left), h: .Hug, pad: ui.Insets { left: 0.0, top: 14.0, right: 0.0, bottom: 4.0 } }) { mut v =>
-            flow(mut v, "why", [Bit { text: CALLS_IT, ink: look.ink_3 }], left, 13.0, LINE)
+            flow(mut v, "why", [Bit { text: if s.is_tab { CALLS_IT_THERE } else { CALLS_IT }, ink: look.ink_3 }], left, 13.0, LINE)
             v.spacer("a", .Fill, .Fixed(2.0))
             flow(mut v, "paste", [Bit { text: PASTE, ink: look.ink_2, face: ui.FACE_MONO }], left, 13.0, LINE)
         }

@@ -1,4 +1,4 @@
-/// `mktg list`: every skill, and whether some agent app on this computer can load it.
+/// `mktg list`: every skill, also those that the project registered, and whether some agent app on this computer can load it.
 namespace mktg.list
 
 @derive(std.Json)
@@ -41,12 +41,14 @@ const LONG: [str; 4] = ["layer", "triggers", "installedVersion", "latestVersion"
 pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.place.Package, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { core.Refusal } {
     let routing = c.has("--routing")
     let long = routing || c.has("--verbose") || c.shared.fields.view_of().any({ f => LONG.any({ l => f == l || f == "skills.$l" }) })
-    let r = core.skills.of_package(mktg.place.Package.root())?
+    let root = c.shared.cwd
+    let project = mktg.skills.of_project(root)
+    let r = core.skills.all(mktg.place.Package.root(), project)?
     let finder = core.skills.finder(mktg.place.home(), mktg.place.Package.root())
 
-    let a = Answer { skills: [], external: external(c.shared.cwd), total: r.names.len(), installed: 0, missing: 0, external_total: 0, help: [] }
+    let a = Answer { skills: [], external: external(project), total: r.names.len(), installed: 0, missing: 0, external_total: 0, help: [] }
     for i in 0..r.names.len() {
-        let found = finder.find(r.names[i])
+        let found = finder.found_in(root, r.names[i], r.entries[i])
         if found.installed { a.installed += 1 } else { a.missing += 1 }
         a.skills.push(described(r.names[i], r.entries[i], found.installed, long, routing, found.installed && long && finder.is_ours(r.names[i], found)))
     }
@@ -71,10 +73,8 @@ priv fn described(name: str, about: std.json.Value, installed: bool, long: bool,
     s
 }
 
-/// A manifest of the project that cannot be read is told, and its skills are left out.
-priv fn external(root: str) -> Vec<External> needs { std.sys.Fs, std.sys.Stdio } {
+priv fn external(project: std.json.Value) -> Vec<External> needs { std.sys.Fs } {
     let out: Vec<External> = []
-    let project = mktg.skills.of_project(root)
     if project.get_view("external_skills") is .Some(.Object { values, .. }) {
         for i in 0..values.len() {
             let path = core.shape.said(values[i], "source_path")
@@ -96,10 +96,14 @@ priv fn lines(skills: Vec<Skill>, fields: Vec<str>) -> Vec<str> fails { core.Ref
 
 priv fn shown(a: Answer, r: core.skills.Registry, s: mktg.call.Shared) -> str {
     let out: Vec<str> = [s.bold("mktg skills (${a.installed}/${a.total} installed)"), ""]
-    for (id, label) in CATEGORIES {
+    let groups = CATEGORIES.to_vec()
+    // A registered skill may name a category of its own.
+    groups.push(("", "Other"))
+    for (id, label) in groups {
         let of_it: Vec<str> = []
         for k in a.skills {
-            if (k.category.as_str() ?? "") != id { continue }
+            let its = k.category.as_str() ?? ""
+            if (if CATEGORIES.any({ c => c.0 == its }) { its } else { "" }) != id { continue }
             of_it.push("  ${if k.installed { s.green("\u{25cf}") } else { s.red("\u{25cf}") }} ${k.name}${if k.tier.as_str() == .Some("nice-to-have") { s.dim(" (optional)") } else { "" }}")
         }
         if of_it.len() > 0 { out.push(s.bold(label)); out.push(std.text.join(of_it, "\n")); out.push("") }

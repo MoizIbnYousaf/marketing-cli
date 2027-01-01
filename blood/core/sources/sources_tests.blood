@@ -30,7 +30,8 @@ layer Line.Shop: core.calls.Line needs { Till } {
         if how != "not there" && how != "no" && is_new { s.took = core.money.clean(s.took + COST) }
         if id != "" && is_new && how != "not there" && how != "no" { s.ids.push(id) }
         Till.set(s)
-        let paid: Vec<(str, str)> = [("x-treg-cost-micro", "20000")]
+        // An answer that treg gives a second time costs 0, and what the first one cost stands beside it.
+        let paid: Vec<(str, str)> = if is_new { [("x-treg-cost-micro", "20000")] } else { [("x-treg-idempotent-replay", "true"), ("x-treg-cost-micro", "0"), ("x-treg-original-cost-micro", "20000")] }
         match how {
             "not there" => fail .NotSent { why: "nobody is there" }
             "lost" => fail .NoAnswer { why: "timeout", timeout: true }
@@ -146,6 +147,47 @@ test "the book is never below what was taken" (seed: u64) {
             }
         } }
     }
+}
+
+test "the limit holds for answers that got lost and came back, and the price says what may be paid already" {
+    provide { Computer } { provide { std.sys.Clock.Test } {
+        let tmp = std.r#test.TempDir.with_prefix("sources")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        std.sys.Clock.TestControl.advance(std.time.seconds(1_769_860_800))
+        provide { core.Place.At("${tmp.path()}/shop", tmp.path()), Till.Made, core.calls.Kept, Settings.Of(["TREG_TOKEN=a-made-up-token"]), Known.Here } { provide { Line.Shop } {
+            allow("treg", 0.05)?
+            Till.set(Shop { tools: TOOL.clone() })
+            let told: Vec<str> = []
+            for site in ["one.example", "two.example", "three.example"] {
+                let q: Question = .LinkCount { site: site.clone() }
+                says(["lost"])
+                let lost = ask(q, [.Treg], 7, { v => core.searches.read_count(v) })?
+                told.push(lost.tried[0].say.clone())
+                if lost.tried[0].state is .Limit { continue }
+                assert paid_before([q.clone()])? == .Some("treg was asked this already and no answer came yet. It may have been paid. Ask the same again within a day, and it is not paid twice")
+                // It is put aside already, so it can go out again also when nothing else can.
+                assert offers(q, [.Treg])?[0].can && still_out([.LinkCount { site: "other.example" }, q.clone()])? == [false, true]
+                if site == "two.example" { assert !offers(.LinkCount { site: "other.example" }, [.Treg])?[0].can }
+                let back = ask(q, [.Treg], 7, { v => core.searches.read_count(v) })?
+                assert back.got is .Some(g) && g.cost == COST && paid_before([q])? is .None
+            }
+            assert told[0] == "treg did not answer in time. It may have been paid. Ask the same again within a day, and it is not paid twice"
+            assert told[2].contains("is left this month") && Till.see().took == 0.04 && used("treg")? == 0.04
+
+            // After a day treg has forgotten it, and the same question is paid once more.
+            allow("treg", 1.0)?
+            says(["lost"])
+            let q: Question = .LinkCount { site: "late.example" }
+            assert ask(q, [.Treg], 7, { v => core.searches.read_count(v) })?.got is .None
+            std.sys.Clock.TestControl.advance(std.time.seconds(86_400))
+            for _ in 0..2 {
+                assert paid_before([.LinkCount { site: "one.example" }, q.clone()])? == .Some("treg was asked this more than a day ago and no answer came. It may have been paid then, and may be paid a second time now")
+                // Something else is written down in between, and it is still known.
+                core.spending.note("treg", "tool/run", 0.01)?
+            }
+            assert ask(q, [.Treg], 7, { v => core.searches.read_count(v) })?.got is .Some(_) && paid_before([q])? is .None
+        } }
+    } }
 }
 
 test "two that ask the same at once pay once" {

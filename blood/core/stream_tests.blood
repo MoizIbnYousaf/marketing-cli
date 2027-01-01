@@ -56,6 +56,9 @@ test "whoever comes back gets what came in between, and what still waits for an 
         let _ = core.agents.take("other", .None, .None, false)?
         assert start("other", .None)? == Start { after: 4, owed: 2, new: 0 }
         assert core.no((try next("cmo", false))).starts_with("REPLACED")
+        // With nothing new since, it hears so all the same.
+        got("cmo", 4)?
+        assert core.no((try next("cmo", false))).starts_with("REPLACED")
         let _ = four
     } }
 }
@@ -98,6 +101,14 @@ test "a doubt stands at exact words, is answered by one press of the person, and
         let _ = core.doubts.mark("cmo", unsure(post.id, "teas on x"), false)?
         let _ = core.posts.edit(post.id, "x", "Come in", post.rev, core.YOU)?
         assert core.doubts.open()?.is_empty()
+        // One is taken back once, before they answer. An id that nobody gave out is no success.
+        let mine = core.doubts.mark("cmo", unsure(post.id, "Come in"), false)?
+        for dry in [true, false] {
+            assert core.no((try core.doubts.take_back(999, "cmo", dry))) == "NOT_FOUND There is no doubt 999"
+            assert core.no((try core.doubts.take_back(d.id, "cmo", dry))).starts_with("CONFLICT")
+            core.doubts.take_back(mine.id, "cmo", dry)?
+        }
+        assert core.no((try core.doubts.take_back(mine.id, "cmo", false))).starts_with("NOT_FOUND")
     } }
 }
 

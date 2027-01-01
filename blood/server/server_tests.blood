@@ -206,3 +206,51 @@ test "GET /api/screen reports the live native window and person-authored posts w
         }
     }
 }
+
+priv fn tab(action: str, input: str) -> server.near.Call { server.near.Call { number: 1, wish: .Do { action: action.clone(), input: input.clone(), dry: false } } }
+test "a browser tab keeps the words a person writes, and does nothing that needs their yes" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("tab")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.path().clone()
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.near.Knock.Silent, server.near.Near.Kept
+            server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TOKEN.clone()))
+            ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), project.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None, server.limit.Limit.Kept, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept, server.ways.Ways.Kept, NoMktg
+            server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept, server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept, server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([]), ground.web.Curl, core.calls.Https, core.calls.Kept, core.sources.Settings.Of([]), core.sources.Known.Here, server.seo.Check.One, server.leads.Jobs.Kept, server.aeo.Round.One, ground.web.MemoryFile, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            let app = server.routes.App { table: server.table.read(), screens: "" }.with_runs()
+            let id = core.posts.create(core.posts.New { agent: "codex", title: "Beans", status: .NeedsYou, versions: [core.posts.Draft { platform: "x", text: "Original words." }] }, false)?.id
+
+            assert server.near.at_once(app, tab("post.words", "{\"id\":$id,\"platform\":\"x\",\"text\":\"Better words.\",\"rev\":1}"), false) is .Some(r) && r.status == 200
+            assert core.posts.read(id)?.0.versions[0].text == "Better words."
+
+            assert server.near.at_once(app, tab("post.approve", "{\"id\":$id,\"rev\":2}"), false) is .Some(no) && no.status == 403
+            assert server.near.at_once(app, tab("talk.say", "{\"text\":\"Post it\"}"), false) is .Some(no_word) && no_word.status == 403
+            assert server.near.at_once(app, server.near.Call { number: 1, wish: .Send { address: "posts/$id/approve", input: "{}" } }, false) is .Some(no_way) && no_way.status == 403
+            assert core.posts.read(id)?.0.status == .NeedsYou
+
+            // A page in their own browser speaks for them, as the window does. A key stays out of it.
+            let asks_for = core.posts.create(core.posts.New { agent: "codex", title: "Tea", status: .NeedsYou, due_at: .Some("2030-01-01T09:00:00.000Z"), versions: [core.posts.Draft { platform: "x", text: "Tea." }] }, false)?.id
+            assert server.near.at_once(app, tab("post.approve", "{\"id\":$asks_for,\"rev\":1}"), true) is .Some(yes) && yes.status == 200
+            assert core.posts.read(asks_for)?.0.status != .NeedsYou
+            assert server.near.at_once(app, tab("talk.say", "{\"text\":\"Post it\"}"), true) is .Some(word) && word.status < 300
+            for address in ["settings/env", "posts/$id/approve"] {
+                assert server.near.at_once(app, server.near.Call { number: 1, wish: .Send { address: address.clone(), input: "{\"OPENAI_API_KEY\":\"made up\"}" } }, true) is .Some(key) && key.status == 403
+            }
+
+            // With a yes on it, its words are what the yes was for.
+            let _ = core.sql.run("UPDATE posts SET status = 'scheduled' WHERE id = ?", [.Int(id)])?
+            assert server.near.at_once(app, tab("post.words", "{\"id\":$id,\"platform\":\"x\",\"text\":\"Others.\",\"rev\":2}"), false) is .Some(late) && late.status == 403
+            assert server.near.at_once(app, tab("post.move", "{\"id\":$id,\"dueAt\":\"2030-01-01T10:00:00.000Z\"}"), false) is .Some(moved) && moved.status == 403
+            assert core.posts.read(id)?.0.versions[0].text == "Better words."
+
+            // No is always theirs to say.
+            let _ = core.sql.run("UPDATE posts SET status = 'needs_you' WHERE id = ?", [.Int(id)])?
+            assert server.near.at_once(app, tab("post.skip", "{\"id\":$id}"), false) is .Some(skipped) && skipped.status == 200
+            assert core.posts.read(id)?.0.status != .NeedsYou
+        }
+    }
+}

@@ -1,15 +1,17 @@
 #!/usr/bin/env node
 
 const rawArgs = process.argv.slice(2)
+// No command, or --help: how to use it, and nothing else.
+const asksHelp = rawArgs.length === 0 || rawArgs.includes('--help') || rawArgs.includes('-h')
 const TOKEN = process.env.GOOGLE_ADS_TOKEN
 const DEV_TOKEN = process.env.GOOGLE_ADS_DEVELOPER_TOKEN
 const CUSTOMER_ID = process.env.GOOGLE_ADS_CUSTOMER_ID?.replace(/-/g, '')
 const LOGIN_CUSTOMER_ID = process.env.GOOGLE_ADS_LOGIN_CUSTOMER_ID?.replace(/-/g, '')
 const BASE_URL = 'https://googleads.googleapis.com/v24'
 
-if ((!TOKEN || !CUSTOMER_ID) && rawArgs.length > 0) {
-  console.error(JSON.stringify({ error: 'GOOGLE_ADS_TOKEN and GOOGLE_ADS_CUSTOMER_ID environment variables required' }))
-  process.exit(1)
+if ((!TOKEN || !CUSTOMER_ID) && !asksHelp) {
+  console.error(JSON.stringify({ error: 'GOOGLE_ADS_TOKEN and GOOGLE_ADS_CUSTOMER_ID have to be set' }))
+  process.exit(3)
 }
 
 
@@ -81,7 +83,7 @@ function parseArgs(args) {
 }
 
 const args = parseArgs(rawArgs)
-const [cmd, sub, ...rest] = args._
+const [cmd, sub, ...rest] = asksHelp ? [] : args._
 
 // Computed ranges use this machine's calendar date; Google evaluates them in the account's time zone.
 function dateFilter(days) {
@@ -102,7 +104,7 @@ async function main() {
 
   switch (cmd) {
     case 'query':
-      if (sub !== 'run') throw new Error('Unknown query subcommand. Use: run')
+      if (sub !== 'run') { result = { error: 'Unknown query subcommand. Use: run' }; break }
       if (typeof args.query !== 'string' || !args.query.trim()) throw new Error('--query requires a non-empty GAQL query')
       result = await gaql(args.query)
       break
@@ -218,7 +220,9 @@ async function main() {
       }
   }
 
-  if (result?.error && rawArgs.length > 0) process.exitCode = 1
+  if (asksHelp) result = { usage: result.usage }
+  else if (/^Unknown .*(command|action)\b/.test(result?.error)) process.exitCode = 2
+  else if (result?.error) process.exitCode = 1
   console.log(JSON.stringify(result, null, 2))
 }
 

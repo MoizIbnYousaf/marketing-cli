@@ -6,6 +6,9 @@ pub fn file(root: str) -> str needs { std.sys.Env } {
     let set = std.sys.Env.var("MKTG_STUDIO_DB") ?? ""
     if set == "" { core.tables.file(root) } else { set }
 }
+/// The same for whoever only looks, or says what would happen. Where no database is yet this one is in memory, empty
+/// and gone after it, so looking leaves no file behind.
+pub fn to_look_at(root: str) -> str needs { std.sys.Env, std.sys.Fs } { let at = file(root); if core.disk.exists(at) { at } else { ":memory:" } }
 
 /// What these questions answer, one after the other, or `.None` when Studio never saved a post here. It only reads.
 pub fn ask(root: str, questions: [str]) -> Option<Vec<ground.db.Rows>> needs { ground.cmem.CMemory, ground.db.Sqlite, std.sys.Env, std.sys.Fs } fails { core.Refusal } {

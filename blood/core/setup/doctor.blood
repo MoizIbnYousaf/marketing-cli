@@ -44,7 +44,7 @@ pub fn look(w: Where, asked: str) -> Vec<Section> needs { Looking } fails { core
         .Some(path) => .{ name: "studio-launcher-resolves", status: .Pass, detail: "Studio launcher resolves ($path)" }
         .None => Check {
             name: "studio-launcher-resolves", status: .Optional, severity: .Some(.Info), detail: "Studio is not in this installation"
-            fix: .Some("Reinstall: npm i -g marketing-cli - or set MKTG_STUDIO_BIN=/abs/path/to/mktg-studio")
+            fix: .Some("Install marketing-cli again the way you did before, or set MKTG_STUDIO_BIN=/abs/path/to/mktg-studio")
         }
     }] })
     out
@@ -222,7 +222,8 @@ priv fn outside(root: str) -> Vec<Check> needs { std.sys.Env, std.sys.Fs } {
 /// None of them is needed by mktg itself, so a missing one is optional.
 priv fn programs(home: str) -> Vec<Check> needs { std.sys.Env, std.sys.Fs } {
     let out: Vec<Check> = []
-    for (name, how) in core.ready.PROGRAMS {
+    for (name, _) in core.ready.PROGRAMS {
+        let how = core.ready.get(name)
         out.push(if name == "remotion" { remotion(home, how) }
             else if core.ready.has_program(name) { .{ name: "cli-$name", status: .Pass, detail: "$name found" } }
             else { .{ name: "cli-$name", status: .Optional, severity: .Some(.Info), detail: "$name not found (optional)", fix: .Some(how.clone()) } })

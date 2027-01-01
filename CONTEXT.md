@@ -106,9 +106,9 @@ Every sentence names its proof: a page with its exact words, a number by its id,
 ```bash
 mktg leads --json                                        # who to write to today (at most five), and what comes next
 mktg leads find "20 roasters in Ontario that sell online" --dry-run --json   # the search it makes of a sentence, and its price
-mktg leads find "20 roasters in Ontario that sell online" --json             # shows them; `mktg leads keep` puts them in the table
+mktg leads find "20 roasters in Ontario that sell online" --json             # asks for their yes first, then shows them; `mktg leads keep` puts them in the table
 mktg leads column "Do they ship to the US?" --json       # one more question about every company
-mktg leads fill --dry-run --json                         # the price; without --dry-run it reads their sites and asks treg
+mktg leads fill --dry-run --json                         # the price; without --dry-run and after their yes it reads their sites and asks treg
 mktg leads list --find "<words>" --json                  # the table, the best first; `mktg leads show <id>` has every source
 ```
 Every answer has its source. `mark` says when it is a guess, when sources disagree, or when nobody knows. `agree`, `sender` and `sent` need the person's name: ask them, never sign for them. Nothing is sent by itself. `forget`, `delete` and `remove-column` need `--confirm`.
@@ -161,7 +161,7 @@ mktg media check marketing/video/clip/ig/video.mp4 --platform ig --json
 ### Asset rights and clearance
 ```bash
 mktg rights list --json
-mktg rights add marketing/video/launch/final.mp4 --input '{"audio":"sfx-only","people":"none","clearedPlatforms":["instagram","tiktok","youtube-shorts"],"clearedBy":"Ana"}' --dry-run --json
+mktg rights add marketing/video/launch/final.mp4 --input '{"audio":"sfx-only","people":"none","clearedPlatforms":["instagram","tiktok","youtube-shorts"],"clearedBy":"<who cleared it>"}' --dry-run --json
 mktg rights check marketing/video/launch/final.mp4 --platform youtube --caption "Launch film" --json
 ```
 The register is `marketing/assets/rights.json`, keyed by the hash of the file, or by the address of one on the web. Without it publishing warns and goes on. Once it exists, `mktg publish`, the outbox and a scheduled send refuse what is missing from it, on hold, not cleared for that place, or whose credit is not in the caption. YouTube long-form and YouTube Shorts are different places: `metadata.settings.youtube.short: true` says that it is a Short. See `docs/rights.md`.
@@ -247,7 +247,7 @@ mktg studio do <name> --as <you> --json '{...}'   # do it; --input - reads stdin
 mktg tool --list --json                     # list 12 standalone MIT CLIs in tools/clis/ (run: mktg tool <name> [args])
 ```
 
-**Browser vs terminal Studio:** `mktg studio --json` returns both entry ways (`entryWays.browser` at `http://localhost:<port>` served live in pure Blood with zero Node/Vite, and `entryWays.terminal` / `entryWays.rexBlock` / `entryWays.cli`). No skill requires a browser. Pick terminal/native Studio (`mktg studio`, `mktg studio --rex`, or Rex block `com.moiz.mktg.studio`) and `mktg studio do` for approvals, publishing, spending, deletes, account sign-ins, and secret env keys (enforced server-side as `403 TERMINAL_ONLY` in the browser). Pick the live browser URL when the person prefers viewing, reviewing, or commenting in a browser alongside terminal Studio; edits sync both ways within 1 second.
+**Browser vs terminal Studio:** `mktg studio --json` returns both entry ways (`entryWays.browser` at `http://localhost:<port>` served live in pure Blood with zero Node/Vite, and `entryWays.terminal` / `entryWays.rexBlock` / `entryWays.cli`). No skill requires a browser. Pick terminal/native Studio (`mktg studio`, `mktg studio --rex`, or Rex block `com.moiz.mktg.studio`) and `mktg studio do` for approvals, publishing, spending, deletes, account sign-ins, and secret env keys. In a browser the person can do those too once they connected it, except keys and passwords; any other browser gets `403 TERMINAL_ONLY`. Never press **Connect this browser** or a yes in a page for them: ask them. Pick the live browser URL when the person prefers viewing, reviewing, or commenting in a browser alongside terminal Studio; edits sync both ways within 1 second.
 
 ### Research Backend Matrix
 | Job | Preferred | Fallback |

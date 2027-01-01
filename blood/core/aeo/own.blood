@@ -193,7 +193,7 @@ priv fn known_word(text: str, brands: Vec<Brand>) -> Option<str> needs { ground.
     for b in brands {
         for word in b.spellings() {
             if ITS_OWN.any({ own => own == ground.text.lower(word) }) { continue }
-            if core.edges.phrase(ground.text.normal(word, .Nfc)).test(whole) { return .Some(word.clone()) }
+            if core.edges.phrase(ground.text.normal(word, .Nfc)).test(whole) || !names_in(whole, [.{ name: word.clone() }]).is_empty() { return .Some(word.clone()) }
             let flat = pressed.replace_all(ground.text.lower(word), { _ => "" })
             if flat.len() > 3 && addresses.any({ a => a.contains(flat) }) { return .Some(word.clone()) }
         }

@@ -31,6 +31,7 @@ dd+dt{margin-top:12px}
 }
 @media print{.move{box-shadow:none;border:1px solid var(--line);break-inside:avoid}}"#
 
+pub const HALF_DONE: str = "My part is done"
 /// What the state of a move is called on the page and in Studio.
 pub fn state_says(state: str) -> str {
     match state { "yes" => "Agreed", "feedback" => "Being changed", "skip" => "Left out", "running" => "Under way", "done" => "Done", "dropped" => "Stopped", _ => "Waits for you" }
@@ -51,7 +52,7 @@ priv fn PlannedView.drawn(m: PlannedView, n: u64) -> str {
     let brand = if m.from.brand is .Some(b) { "<p>${core.web_page.esc(b)}</p>" } else { "" }
     let lines: Vec<str> = [
         "<li class=\"move${if m.state == "skip" { " no" } else { "" }}\" id=\"${core.web_page.esc(m.id)}\">"
-        "<header><h2>$n. ${core.web_page.esc(m.title)}</h2><span class=\"state ${m.state}\">${state_says(m.state)}</span></header>"
+        "<header><h2>$n. ${core.web_page.esc(m.title)}</h2><span class=\"state ${m.state}\">${if is_half_done(m.state, m.source, m.takes) { HALF_DONE } else { state_says(m.state) }}</span></header>"
         said
         "<p class=\"ours\">${core.web_page.esc(m.ours)}</p>"
         "<dl><dt>${source_says(m.source)}</dt><dd>$brand<ul>${std.text.join(proof, "")}</ul></dd>"

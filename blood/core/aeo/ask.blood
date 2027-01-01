@@ -58,14 +58,23 @@ pub fn plan_ask(p: Program, s: Setup, runs: [Run], today: str, only: Option<core
     let open = open_run(runs, p.version, today)
     let begins = open is .None
     let (run, tops) = (open ?? new_run(s, p.version, runs, today), s.tops())
-    let waiting = [k.clone() for k in keys_in(run.unanswered()) if (only is .None || only == .Some(k.engine)) && (!top || (k.sample == 1 && tops.contains(k.question)))]
+    let keys = [k.clone() for k in keys_in(run.unanswered()) if (only is .None || only == .Some(k.engine)) && (!top || (k.sample == 1 && tops.contains(k.question)))]
+    // What went out and never answered comes first. It can be asked again also where nothing is left under the limit, and the
+    // first one that does not fit ends the asking.
+    let out = core.sources.still_out([question_to(k.engine, run.questions.lookup(k.question) ?? "", run.country) for k in keys])?
+    let waiting: Vec<Key> = []
+    for is_out in [true, false] { for i in 0..keys.len() { if out[i] == is_out { waiting.push(keys[i].clone()) } } }
     let counts: Map<str, u64> = Map.new()
     for k in waiting { counts.insert(id_of(k.engine), (counts.lookup(id_of(k.engine)) ?? 0) + 1) }
-    let words = ""
-    for id in run.questions.keys_view() { if words == "" { words = run.questions.lookup(id) ?? "" } }
     let (prices, blocked): (Vec<Price>, Vec<str>) = ([], [])
-    for engine in ENGINES { if counts.lookup(id_of(engine)) is .Some(n) { prices.push(price_of(engine, n, words, run.country, mut blocked)?) } }
-    let totals = totals_of(prices)?
+    for engine in ENGINES {
+        if counts.lookup(id_of(engine)) is .Some(n) && waiting.find({ k => k.engine == engine }) is .Some(first) {
+            prices.push(price_of(engine, n, run.questions.lookup(first.question) ?? "", run.country, mut blocked)?)
+        }
+    }
+    // A question that is asked several times went out once.
+    let is_twice = keys.any({ k => waiting.any({ o => o.engine == k.engine && o.question == k.question && o.sample != k.sample }) })
+    let totals = totals_of(prices, !out.contains(false) && !is_twice)?
     let able: Vec<core.sources.Engine> = [one.engine for one in prices if !one.from.is_empty()]
     let (hands, more): (Vec<ByHand>, u64) = ([], 0)
     for k in waiting {
@@ -73,7 +82,7 @@ pub fn plan_ask(p: Program, s: Setup, runs: [Run], today: str, only: Option<core
         if only is .None && !tops.contains(k.question) { more += 1; continue }
         hands.push(.{ engine: k.engine, question: k.question.clone(), text: run.questions.lookup(k.question) ?? "", how: by_hand(k.engine) })
     }
-    let say = if !totals.is_empty() { std.text.join([t.say.clone() for t in totals], ". ") } else if able.is_empty() && !blocked.is_empty() { std.text.join(blocked, "; ") } else { "Nothing here costs anything" }
+    let say = if !totals.is_empty() { "${std.text.join([t.say.clone() for t in totals], ". ")}${what_else(prices, [(k.engine, run.questions.lookup(k.question) ?? "") for k in waiting], run.country)?}" } else if able.is_empty() && !blocked.is_empty() { std.text.join(blocked, "; ") } else { "Nothing here costs anything" }
     .{ list: .{ check: run.id.clone(), begins, left: waiting.len(), prices, totals, by_hand: hands, by_hand_left: more, say }, run, todo: [k.text() for k in waiting] }
 }
 /// What `n` questions to one engine cost at most, at whoever can be asked, when each may go out `times` times. `blocked`
@@ -105,7 +114,15 @@ fn price_of(engine: core.sources.Engine, n: u64, words: str, country: str, mut b
     }
     .{ say: if says.is_empty() { by_hand(engine) } else { std.text.join(says, "; ") }, fix: out.fixes.get_cloned(0), ..out }
 }
-fn totals_of(prices: [Price]) -> Vec<Total> needs { core.sources.Asks } fails { core.Refusal } {
+const CLAUDE_VARIES: str = "What Claude costs is only known after each answer, so with Claude it can end above the sum and above the limit"
+/// What belongs to a price beside the sums: that the bill for Claude can be higher, and that some of it may be paid already.
+fn what_else(prices: [Price], all: [(core.sources.Engine, str)], country: str) -> str needs { core.sources.Asks } fails { core.Refusal } {
+    let by_treg = [p.engine for p in prices if p.from.any({ f => f.source == core.sources.Id.Treg.id() })]
+    let before = core.sources.paid_before([question_to(engine, words, country) for (engine, words) in all if by_treg.contains(engine)])?
+    "${if prices.any({ p => p.engine == .Claude && !p.from.is_empty() }) { ". $CLAUDE_VARIES" } else { "" }}${if before is .Some(say) { ". $say" } else { "" }}"
+}
+/// `all_out`: each of these went out already and only its answer is missing, so no limit stops them.
+fn totals_of(prices: [Price], all_out: bool = false) -> Vec<Total> needs { core.sources.Asks } fails { core.Refusal } {
     let out: Vec<Total> = []
     for s in ASK_FROM {
         let (first, later): (f64, f64) = (0.0, 0.0)
@@ -116,7 +133,7 @@ fn totals_of(prices: [Price]) -> Vec<Total> needs { core.sources.Asks } fails { 
         let parts: Vec<str> = []
         if first > 0.0 { parts.push("up to ${core.money.amount(first, s.unit())}") }
         if later > 0.0 { parts.push("up to ${core.money.amount(later, s.unit())} for what the first source cannot answer") }
-        let rest = if left is .Some(l) && budget.limit is .Some(limit) { "${core.money.left_of(l, limit, s.unit())}${if first > l { ", so it will stop before the end" } else { "" }}" } else { "No monthly limit is set" }
+        let rest = if left is .Some(l) && budget.limit is .Some(limit) { "${core.money.left_of(l, limit, s.unit())}${if first > l && !all_out { ", so it will stop before the end" } else { "" }}" } else { "No monthly limit is set" }
         out.push(.{ source: s.id(), unit: s.unit(), most: first + later, limit: budget.limit, left, say: "${s.name()}: ${std.text.join(parts, ", and ")}. $rest" })
     }
     out

@@ -1,4 +1,4 @@
-/// Is there a newer marketing-cli on npm, and get it.
+/// Is there a newer marketing-cli on npm, and get it the way this copy came ([[core.installed]]).
 namespace core.upgrade
 
 const REGISTRY: str = "https://registry.npmjs.org/marketing-cli/latest"
@@ -9,51 +9,79 @@ const MOST_SAID: u64 = 4000
 @std.Json(rename_all: "camelCase")
 pub struct Newest { pub mode: str, pub current: str, pub latest: str, pub upgrade_available: bool, pub upgrade_command: str }
 
-/// What npm did. `exit_code`: `.None` when it was not started.
+/// What the command did. `exit_code`: `.None` when it was not started.
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
 pub struct Upgrade { pub executed: bool = false, pub exit_code: Option<u8> = .None, pub stdout: str = "", pub stderr: str = "" }
 
 /// Asks npm.
-pub fn newest(current: str, mode: str) -> Newest needs { core.calls.Line } fails { core.Refusal } {
+pub fn newest(current: str, mode: str, way: core.installed.Way) -> Newest needs { core.calls.Line } fails { core.Refusal } {
     let said = core.calls.Line.ask(.{ url: REGISTRY, headers: ["Accept: application/json"], timeout_ms: 8000, max_bytes: 1_000_000 }) catch {
-        ground.web.Error.Refused { why } => fail unreachable("Failed to reach npm registry: $why")
-        ground.web.Error.NotSent { why } => fail unreachable("Failed to reach npm registry: $why")
-        ground.web.Error.NoAnswer { why, .. } => fail unreachable("Failed to reach npm registry: $why")
-        ground.web.Error.TooLarge => fail unreachable("Failed to reach npm registry: its answer is too long")
+        ground.web.Error.Refused { why } => fail unreachable(way, "Failed to reach npm registry: $why")
+        ground.web.Error.NotSent { why } => fail unreachable(way, "Failed to reach npm registry: $why")
+        ground.web.Error.NoAnswer { why, .. } => fail unreachable(way, "Failed to reach npm registry: $why")
+        ground.web.Error.TooLarge => fail unreachable(way, "Failed to reach npm registry: its answer is too long")
     }
-    if said.status < 200 || said.status > 299 { fail unreachable("npm registry returned ${said.status}") }
+    if said.status < 200 || said.status > 299 { fail unreachable(way, "npm registry returned ${said.status}") }
     let latest = core.shape.said(ground.js.or_null(std.text.from_utf8_lossy(said.body)), "version")
-    if core.semver.numbers(latest).len() != 3 { fail unreachable("npm registry payload missing 'version' field") }
-    .{ mode: mode.clone(), current: current.clone(), upgrade_available: core.semver.compare(latest, current) == .Greater, latest, upgrade_command: core.host_report.UPGRADE }
+    if core.semver.numbers(latest).len() != 3 { fail unreachable(way, "npm registry payload missing 'version' field") }
+    .{ mode: mode.clone(), current: current.clone(), upgrade_available: core.semver.compare(latest, current) == .Greater, upgrade_command: way.to(latest).command, latest }
 }
-priv fn unreachable(why: str) -> core.Refusal {
-    core.Refusal { code: "REGISTRY_UNREACHABLE", exit: 5, message: why.clone(), fixes: ["Check your internet connection.", "Try again, or run the upgrade yourself: `${core.host_report.UPGRADE}`"] }
+priv fn unreachable(way: core.installed.Way, why: str) -> core.Refusal {
+    core.Refusal { code: "REGISTRY_UNREACHABLE", exit: 5, message: why.clone(), fixes: ["Check your internet connection.", if way.command == "" { "Try again in a minute." } else { "Try again, or run the upgrade yourself: `${way.command}`" }] }
 }
 
-/// Runs npm when there is something newer.
-pub fn upgrade(current: str, dry: bool) -> (Newest, Upgrade) needs { core.calls.Line, std.sys.Process } fails { core.Refusal } {
-    let there = newest(current, "upgrade")?
-    if !there.upgrade_available || dry { return (there, .{}) }
-    let words = core.host_report.UPGRADE.split(" ")
-    let ran = ground.programs.run(words[0], words[1..words.len()], MINUTES * 60_000, .None)
-    if ran.code != .Some(0) { fail failed(ran) }
+/// Runs the command of this copy when there is something newer, and looks whether it came.
+pub fn upgrade(current: str, here: core.installed.Way, dry: bool) -> (Newest, Upgrade) needs { core.calls.Line, std.sys.Fs, std.sys.Process } fails { core.Refusal } {
+    let there = newest(current, "upgrade", here)?
+    if !there.upgrade_available { return (there, .{}) }
+    let way = here.to(there.latest)
+    if way.words.is_empty() {
+        fail core.Refusal {
+            code: "UPGRADE_BY_HAND", exit: 2, message: "marketing-cli ${there.latest} is out. ${way.why}, so nothing was changed."
+            fixes: way.by_hand()
+        }
+    }
+    if dry { return (there, .{}) }
+    let ran = ground.programs.run_in(way.folder, way.words[0], way.words[1..way.words.len()], MINUTES * 60_000, .None)
+    let now = way.version()
+    // pnpm ends with 1 when it left out the script of a package that it did install.
+    if core.semver.numbers(now).is_empty() || core.semver.compare(now, there.latest) == .Less { fail if ran.code == .Some(0) && !no_installer(way, ran) { not_there(way, now, there.latest) } else { failed(way, ran) } }
     (there, .{ executed: true, exit_code: ran.code, stdout: shortened(ran.out), stderr: shortened(ran.err) })
 }
-priv fn failed(ran: ground.programs.Ran) -> core.Refusal {
-    if ground.rx.of("EACCES|EPERM|permission denied", "i").test(ran.err) {
+/// Then the shell had nothing to run, and ended well without a word.
+priv fn no_installer(way: core.installed.Way, ran: ground.programs.Ran) -> bool { way.words[0] == "sh" && ran.code == .Some(0) && ran.out == "" && ran.err.contains("curl: (") }
+priv fn failed(way: core.installed.Way, ran: ground.programs.Ran) -> core.Refusal {
+    let by_npm = way.words[0] == "npm"
+    if by_npm && way.folder == "" && ground.rx.of("EACCES|EPERM|permission denied", "i").test(ran.err) {
         return core.Refusal {
             code: "NPM_PERMISSION_DENIED", exit: 1, message: "npm install failed with EACCES - your global npm prefix is not writable."
             fixes: [
-                "Your npm prefix is root-owned. Two safe options:", "  1. Re-run with sudo: `sudo mktg update --upgrade`", "  2. Switch to a user-owned prefix (recommended): nvm, fnm, or volta"
+                "Your npm prefix is root-owned. Two safe options:", "  1. Re-run with sudo: `sudo ${way.command}`", "  2. Switch to a user-owned prefix (recommended): nvm, fnm, or volta"
                 "Docs: https://docs.npmjs.com/resolving-eacces-permissions-errors-when-installing-packages-globally"
             ]
         }
     }
+    let name = if way.words[0] == "sh" { "The installer" } else { way.words[0].clone() }
+    if ground.rx.of("with a date before|minimum-?release-?age|quarantine", "i").test("${ran.err}\n${ran.out}") {
+        let now = match way.words[0] { "npm" => " --min-release-age=0", "bun" => " --minimum-release-age=0", "pnpm" => " --config.minimum-release-age=0", _ => "" }
+        return core.Refusal {
+            code: "UPGRADE_HELD_BACK", exit: 1, message: "$name is set to leave out versions that are only a few days old, so nothing was changed."
+            fixes: [if now == "" { "Try again in a few days, or change that setting" } else { "To take it now: ${way.command}$now" }]
+        }
+    }
     core.Refusal {
-        code: "NPM_UPGRADE_FAILED", exit: 1, message: if ran.timed_out { "npm install took longer than $MINUTES minutes." } else if ran.code is .Some(c) { "npm install exited with code $c." } else { "npm could not be started. Is it on this computer?" }
-        fixes: ["Re-run the upgrade manually to see full npm output:", "  ${core.host_report.UPGRADE}", "If the failure persists, check `npm config get prefix` and your npm version."]
+        code: if by_npm { "NPM_UPGRADE_FAILED" } else { "UPGRADE_FAILED" }, exit: 1
+        message: if no_installer(way, ran) { "$name could not be downloaded, so nothing was changed. Are you online?" } else if ran.timed_out { "$name took longer than $MINUTES minutes." } else if ran.code is .Some(c) { "$name exited with code $c." } else { "$name could not be started. Is it on this computer?" }
+        fixes: ["Run it yourself to see all that it says:", "  ${way.command}"]
     }
 }
-/// The end of what npm said: there it says what came of it.
+/// GitHub, where the installer looks, may have a version a little later than npm.
+priv fn not_there(way: core.installed.Way, now: str, latest: str) -> core.Refusal {
+    core.Refusal {
+        code: "NOT_UPGRADED", exit: 1, message: "`${way.command}` ended well, but ${if now == "" { "marketing-cli is not there now" } else { "this mktg is $now and not $latest" }}."
+        fixes: [if way.words[0] == "sh" { "See whether $latest is there: https://github.com/MoizIbnYousaf/marketing-cli/releases. If not, try again in an hour" } else { "Run it yourself to see all that it says: ${way.command}" }]
+    }
+}
+/// The end of what it said: there it says what came of it.
 priv fn shortened(said: str) -> str { ground.programs.last_of(said, MOST_SAID) }

@@ -1,0 +1,9 @@
+namespace core.transcribe
+
+test "a model that Whisper cannot load is named, with the line that fetches it again" {
+    let said = "whisper_init_from_file: loading model from '/h/ggml-small.bin'\nwhisper_model_load: invalid model data (bad magic)\nfailed to load model\nerror: failed to initialize whisper context"
+    let .Some(r) = unloaded(said, "/h/ggml-small.bin", "small") else { assert false; return }
+    assert r.code == "MISSING_DEPENDENCY" && r.exit == 3 && r.message.ends_with(": /h/ggml-small.bin") && !r.message.contains("bad magic")
+    assert r.fixes[0].starts_with("Download it again: ") && r.fixes[0].contains("-o /h/ggml-small.bin https://") && r.fixes[0].ends_with("/ggml-small.bin")
+    assert unloaded("error: failed to read audio file", "/h/ggml-small.bin", "small") is .None
+}

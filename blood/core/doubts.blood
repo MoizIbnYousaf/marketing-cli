@@ -55,6 +55,8 @@ pub fn take_back(id: i64, agent: str, dry: bool) needs { core.World } fails { co
     core.change<(), core.Refusal>(dry) { mut told =>
         core.agents.may_sign(agent)?
         core.agents.for_the_cmo(agent)?
+        let .Some(d) = find(id)? else { fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "There is no doubt $id", fixes: ["Its id stands in the answer of mktg cmo doubt"] } }
+        if d.answer is .Some(_) { fail core.conflict("They answered doubt $id already, so there is nothing to take back", "What they said comes with mktg cmo listen --follow") }
         let _gone = core.sql.run("DELETE FROM doubts WHERE id = ? AND answer IS NULL", [.Int(id)])?
         told.tell(.DoubtsChanged)
     }?

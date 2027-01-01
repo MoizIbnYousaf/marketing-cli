@@ -29,3 +29,45 @@ test "a page hears its own news, a ping every five seconds, and the last of it w
         assert heard(PAGE) == ("", false)
     }
 }
+
+/// The clock of this computer, and how often somebody looked at it.
+shareable service Looks { fn many() -> u64 }
+priv layer Counted: std.sys.Clock, Looks needs { std.sys.Clock } {
+    let n: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    fn now() -> u64 { let _ = n.fetch_add(1, .Relaxed); std.sys.Clock.now() }
+    fn wall() -> std.time.Timestamp { std.sys.Clock.wall() }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { std.sys.Clock.zone_offset(t)? }
+    fn sleep(d: std.time.Duration) { std.sys.Clock.sleep(d) }
+    fn many() -> u64 { n.load(.Relaxed) }
+}
+
+test "a page that waits for a change sleeps, also after the first one, and a change wakes every page" {
+    provide { std.os.Libc, std.sys.Net.Live, std.sys.Clock.Live, ground.text.Icu, std.tasks.PoolTasks } { provide { Counted } { provide { Audience.Kept } {
+        // Something was said before, as in every Studio that has been open for a moment.
+        Audience.tell("post-changed", true)
+        let before = Looks.many()
+        assert Audience.wait_change(Audience.said(), 600, false) == 1
+        // It looks up a few times in that time. One that spins asks for the time a million times.
+        assert Looks.many() - before < 20
+        // It is a page that is open, also between two of its questions.
+        assert Audience.looking() == 1
+        // Nobody knows whose that one is, so Studio still opens the person's own.
+        assert Audience.looking_themselves() == 0
+
+        let heard: (u64, u64) = (0, 0)
+        let seen = Looks.many()
+        scope {
+            let one = fork { Audience.wait_change(1, 20_000, false) }
+            let two = fork { Audience.wait_change(1, 20_000, true) }
+            // Each has looked at the clock twice, which is the last thing before it goes to sleep.
+            while Looks.many() < seen + 4 {}
+            assert Audience.looking() == 2 && Audience.looking_themselves() == 1
+            Audience.tell("post-changed", true)
+            heard = (one.join_ok(), two.join_ok())
+        }
+        assert heard == (2, 2)
+        // Studio closes: nobody waits any longer.
+        Audience.ends()
+        assert Audience.wait_change(2, 20_000, true) == 2
+    } } }
+}

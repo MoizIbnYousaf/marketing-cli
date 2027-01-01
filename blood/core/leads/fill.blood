@@ -150,7 +150,9 @@ priv fn Leads.price_of(l: Leads, p: Plan) -> Vec<Price> needs { core.sources.Ask
             for o in core.sources.offers(paid.q, [.Treg])? { add_price(mut prices, o, times) }
         }
     }
-    said_prices(prices)?
+    let all: Vec<core.sources.Question> = []
+    for r in p.rows { for c in p.columns { for paid in paid_for(r, c, l.columns) ?? [] { all.push(paid.q.clone()) } } }
+    with_before(said_prices(prices)?, all)?
 }
 
 // --- One company

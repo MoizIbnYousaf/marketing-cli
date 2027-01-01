@@ -1,0 +1,16 @@
+namespace core.host_report
+
+fn said(out: str, err: str) -> str { trouble("opencode plugin x", "OpenCode", .{ code: .Some(1), out: out.clone(), err: err.clone(), timed_out: false }) }
+
+test "what an installer said is the reason, and the explanation of a command never is" {
+    // What OpenCode 1.19 and Codex answer to a command that they do not have.
+    let unknown = "this OpenCode does not know `opencode plugin x`. Update OpenCode, then run this again"
+    assert said("", "opencode plugin <module>\n\nPositionals:\n  module  npm module name  [string] [required]\n\nOptions:\n  -f, --force  replace existing plugin version  [boolean] [default: false]") == unknown
+    assert said("", "error: unrecognized subcommand 'plugin'\n\nUsage: codex [OPTIONS] [PROMPT]\n\nFor more information, try '--help'.") == unknown
+    assert said("", "Cloning\nerror: network unreachable\n") == "error: network unreachable"
+    // The reason stands above the last line.
+    assert said("", "error: Your local changes to the following files would be overwritten by checkout:\n\tREADME.md\nPlease commit your changes or stash them before you switch branches.\nAborting") == "error: Your local changes to the following files would be overwritten by checkout:"
+    assert said("┌  Install plugin x\n│\n■  No plugin targets found\n│\n└  Done\n", "") == "No plugin targets found"
+    assert said("No usage of this: options", "") == "No usage of this: options"
+    assert said("", "") == "`opencode plugin x` stopped with code 1"
+}

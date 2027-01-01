@@ -5,6 +5,12 @@ namespace core.seo
 const FROM: [core.sources.Id; 2] = [.Treg, .DataForSeo]
 pub const NO_SOURCE: str = "To look now, connect a source for search numbers"
 
+/// The help names both ways in, so this does too. `own`: whether DataForSEO can answer it.
+priv fn way_in(fix: Option<str>, own: bool) -> Option<str> {
+    let .Some(first) = fix else { return .None }
+    .Some("$first${if own { ". Or they type the key of their own DataForSEO account on that page" } else { "" }}")
+}
+
 /// `Connect`: no source is there. `Nothing`: they were asked, and have nothing on it.
 @derive(std.Copy, std.Eq, std.Show)
 pub enum Why { Connect, Limit, Nothing, Failed }
@@ -20,7 +26,7 @@ priv fn bought<T>(move a: core.sources.Asked<T>) -> Bought<core.sources.Got<T>> 
         if t.state is .Empty { return .No(.{ why: .Nothing, say: t.say.clone(), fix: .None }) }
         if !(t.state is .NotConnected) && first is .None { first = .Some(t.clone()) }
     }
-    let .Some(t) = first else { return .No(.{ why: .Connect, say: NO_SOURCE.clone(), fix: if a.tried.len() == 0 { .None } else { a.tried[0].fix.clone() } }) }
+    let .Some(t) = first else { return .No(.{ why: .Connect, say: NO_SOURCE.clone(), fix: way_in(if a.tried.len() == 0 { .None } else { a.tried[0].fix.clone() }, a.tried.len() > 1 && a.tried.any({ t => t.source == .DataForSeo })) }) }
     .No(.{ why: if t.state is .Limit | .NoPrice { .Limit } else { .Failed }, say: t.say.clone(), fix: t.fix.clone() })
 }
 
@@ -60,11 +66,27 @@ priv fn asks(part: Part, s: Settings) -> Vec<core.sources.Question> {
     }
 }
 
+/// What really goes out for a part when somebody names what it is about: the words of [[find_ideas]], [[check_metrics]] and
+/// [[find_competitors]], or the site of [[check_links]].
+priv fn asks_about(part: Part, about: str, s: Settings) -> Vec<core.sources.Question> needs { ground.text.Icu } {
+    match part {
+        .Ideas if about != "" => {
+            if about.contains("*") { return if parse_wildcard(about) is .Some(wq) { [as_tool(wildcard_plan(wq, s.country, MOST_IDEAS))] } else { [] } }
+            let words = as_search(about)
+            [as_tool(core.searches.keyword_suggestions(words, s.country, MOST_IDEAS)), as_tool(core.searches.keyword_ideas(words, s.country, MOST_IDEAS)), ideas_for(words, s.country)]
+        }
+        .Metrics => [metrics_for(to_measure(about.split(","), s), s.country)]
+        .Competitors => { let words = to_measure(about.split(","), s); words.truncate(20); [competitors_for(words, s.country)] }
+        .Links if about != "" => [count_of(about), links_to(about)]
+        _ => asks(part, s)
+    }
+}
+
 /// `can`: whether it can be asked now. `say`: the most it costs, or what is in the way.
 @derive(std.Json)
 pub struct Price { pub can: bool, pub say: str, pub fix: Option<str> }
 
-pub fn price_of(part: Part, s: Settings) -> Price needs { Buying } fails { core.Refusal } {
+pub fn price_of(part: Part, s: Settings, about: str = "") -> Price needs { Buying } fails { core.Refusal } {
     let all: Vec<core.sources.Offer> = []
     let first: Option<core.sources.Offer> = .None
     let fix: Option<str> = .None
@@ -75,7 +97,7 @@ pub fn price_of(part: Part, s: Settings) -> Price needs { Buying } fails { core.
             all.push(o.clone())
         }
     }
-    let .Some(from) = first else { return .{ can: false, say: NO_SOURCE.clone(), fix } }
+    let .Some(from) = first else { return .{ can: false, say: NO_SOURCE.clone(), fix: way_in(fix, all.len() > 1 && all.any({ o => o.source == core.sources.Id.DataForSeo.id() })) } }
     let most = 0.0
     for o in all {
         if o.source != from.source { continue }
@@ -83,8 +105,9 @@ pub fn price_of(part: Part, s: Settings) -> Price needs { Buying } fails { core.
         most += n
     }
     let who = core.spending.Who { id: from.source.clone(), name: from.name.clone(), unit: from.unit }
-    if core.spending.over(who, most, core.spending.budget(from.source)?) is .Some(no) { return .{ can: false, say: no, fix: .Some(core.spending.SET_A_LIMIT.clone()) } }
-    .{ can: true, say: "Up to ${core.money.amount(most, from.unit)} at ${from.name}", fix: .None }
+    let before = if from.source == core.sources.Id.Treg.id() && core.sources.paid_before(asks_about(part, about, s))? is .Some(say) { ". $say" } else { "" }
+    if core.spending.over(who, most, core.spending.budget(from.source)?) is .Some(no) { return .{ can: false, say: "$no$before", fix: .Some(core.spending.SET_A_LIMIT.clone()) } }
+    .{ can: true, say: "Up to ${core.money.amount(most, from.unit)} at ${from.name}$before", fix: .None }
 }
 
 /// The settings, when everything is there to ask for this part.
@@ -96,4 +119,5 @@ priv fn settings_for(root: str, part: Part) -> Settings needs { Knows } fails { 
     if part is .Others && s.others.len() == 0 { fail core.invalid("Name the others first: mktg seo set --beside them.com", []) }
     s
 }
-pub fn price_now(root: str, part: Part) -> Price needs { Buying } fails { core.Refusal } { price_of(part, settings_for(root, part)?)? }
+/// `about`: the words or the site that somebody named for it.
+pub fn price_now(root: str, part: Part, about: str = "") -> Price needs { Buying } fails { core.Refusal } { price_of(part, settings_for(root, part)?, about)? }

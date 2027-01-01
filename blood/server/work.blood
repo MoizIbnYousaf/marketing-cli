@@ -60,9 +60,14 @@ struct Wanted { status: str = "queued", @std.Json(omit_empty) skill: Option<str>
 struct Named { name: str }
 
 /// The agent that has the skill says how it went with `POST /api/activity/log`.
-pub fn skill(a: server.asked.Asked) -> http.Response needs { Here } fails { core.Refusal } {
+pub fn skill(a: server.asked.Asked) -> http.Response needs { Here, server.command.Mktg } fails { core.Refusal } {
     let name = a.must("name")
     named(name, "skill", "Use a name from GET /api/skills")?
+    // The command knows the skills of the package and those that the project added.
+    match server.command.Mktg.run(["skill", "info", name.clone()], .None, 30_000) {
+        .No { code: "NOT_FOUND", message, .. } => fail core.Refusal { code: "NOT_FOUND", exit: 1, message, fixes: ["See all of them: mktg list --json"] }
+        _ => {}
+    }
     if a.dry { return a.older_dry(Named { name }) }
     let id = server.jobs.queued(name, "Skill queued: $name. Run /cmo in your terminal to execute it.", Wanted { skill: .Some(name.clone()) })
     if a.through_actions() { a.changed(200, std.json.encode(Job { job_id: id, name: .Some(name) }))? } else { server.answer.of(202, Started { job_id: id }) }
@@ -85,9 +90,17 @@ pub fn init(a: server.asked.Asked) -> http.Response needs { Here, server.command
     if a.through_actions() { a.changed(200, std.json.encode(Job { job_id: id }))? } else { server.answer.of(202, Started { job_id: id }) }
 }
 
+/// The recipes of the CMO, as `mktg route` names them: the titles of `skills/cmo/rules/playbooks.md`.
+const PLAYBOOKS: [str; 14] = [
+    "growth-loop", "full-product-launch", "content-engine", "founder-voice-rebrand", "conversion-audit", "retention-recovery", "visual-identity"
+    "video-content", "email-infrastructure", "seo-authority-build", "newsletter-launch", "studio-launch", "agent-team-coordination", "a-plan-from-brands-like-theirs"
+]
+
 pub fn playbook(a: server.asked.Asked) -> http.Response needs { Here } fails { core.Refusal } {
     let name = a.must("name")
     if server.body.control_chars(.Str { value: name.clone() }, "playbook name") is .Some(f) { fail server.body.strange(f) }
+    let known = std.text.lower(ground.text.trim(name)).replace(" ", "-")
+    if !PLAYBOOKS.any({ p => p == known }) { fail core.not_found("Playbook '$name'", ["It is one of ${std.text.join(PLAYBOOKS.to_vec(), ", ")}"]) }
     if a.dry { return server.answer.dry() }
     let id = server.jobs.queued("playbook:$name", "Playbook queued: $name. Run /cmo in your terminal to execute it.", Wanted { playbook: .Some(name.clone()) })
     a.changed(200, std.json.encode(Job { job_id: id, playbook: .Some(name) }))?

@@ -1189,7 +1189,7 @@ pub fn derive_umami_organic_report(start_date: str, end_date: str, limit: u64, r
     let daily: Vec<DailyOrganicPoint> = []
     for item in points {
         let raw_x = ground.text.trim(core.shape.said(item, "x"))
-        let day = if raw_x.len() >= 10 { raw_x[0..10].clone() } else { raw_x }
+        let day = ground.text.first_units(raw_x, 10)
         if !core.days.is_day(day) { continue }
         daily.push(DailyOrganicPoint { date: day, clicks_or_sessions: json_num(core.shape.child(item, "y")) ?? continue, impressions: .None, users: .None })
     }

@@ -59,6 +59,14 @@ test "a file without a picture fails every check of one, and a sound that nobody
     assert r.checks[1].detail == "no video stream" && core.loudness.found("no sound") is .None
 }
 
+test "a damaged file is told by its own name, in words" {
+    let said = "[mov,mp4 @ 0x7f8] moov atom not found\n/shop/é.mp4: Invalid data found when processing input\n"
+    assert last_line(said, "/shop/é.mp4") == .Some("Invalid data found when processing input") && last_line(" \n", "/a.mp4") is .None
+    let r = Unread { why: "Invalid data found when processing input", is_damaged: true }.of("/shop/é.mp4")
+    assert r.exit == 1 && r.message.starts_with("/shop/é.mp4 cannot be read: it is damaged, or it is not a video") && !r.fixes.any({ f => f.contains("ls -la") })
+    assert Unread { why: "ffprobe answered no JSON" }.of("/a.mp4").message.contains("/a.mp4")
+}
+
 test "each fault of an order is named at once" {
     let o = core.encode.Order { source: "/a.mp4", out: "/a.mov", preset: "tv", fps: .Some(45.0), crf: .Some(20.5), two_pass: true, max_mib: 0.0, preview: .Some(0.0), mute: true, loudnorm: true }
     assert o.faults().len() == 8

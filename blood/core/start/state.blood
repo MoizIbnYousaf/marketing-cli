@@ -80,6 +80,8 @@ pub struct State {
     pub started_at: str
     pub source: Source
     pub read: Option<Seen> = .None
+    /// It was tried, and nothing said what they sell. Why their address could not be read, or "" without one.
+    pub unread: Option<str> = .None
     /// What this program wrote itself, by hash: only that may be written again.
     pub wrote: ground.by_name.ByName<str> = ground.by_name.ByName.new()
     pub goal: Option<Goal> = .None
@@ -97,6 +99,8 @@ pub struct State {
 }
 
 pub fn new_state() -> State needs { std.sys.Clock } { State { version: 1, started_at: core.now(), source: Source {} } }
+/// What it rests on: an address that could not be read says nothing about them.
+fn State.heard(s: State) -> Source { if s.read is .Some(r) && r.site_problem is .Some(_) { Source { url: .None, ..s.source.clone() } } else { s.source.clone() } }
 pub fn State.said(s: State, id: StepId) -> Vec<Answer> { let word = id.word(); [a.clone() for a in s.answers if a.id == word] }
 
 /// `Lost`: the file is there and cannot be read. What its text still tells is the address.
@@ -105,9 +109,21 @@ pub fn Loaded.state(l: Loaded) -> Option<State> { if l is .There { state } { .So
 
 pub fn load(root: str) -> Loaded needs { std.sys.Fs } {
     let .Some(text) = ground.files.read("$root/$FILE") catch { std.sys.IoError { .. } => return .Lost { url: .None } } else { return .Nothing }
-    if ground.js.decoded<State>(text) is .Some(s) && s.version == 1 { return .There { state: s.clone() } }
+    if ground.js.decoded<State>(text) is .Some(s) && s.version == 1 {
+        return .There { state: if s.found_nothing(root) is .Some(why) { State { read: .None, unread: .Some(why), ..s.clone() } } else { s.clone() } }
+    }
     let address = ground.rx.of(r#""url":\s*"(https?:\/\/[^"\s]+)""#, "").first(text, 0)
     .Lost { url: if address is .Some(f) { .Some(f.text(text, 1)) } else { .None } }
+}
+
+/// 0.19.0 kept a look that had found nothing as if it had read something, and asked nobody what they sell. What kept
+/// their site from being read, or "".
+priv fn State.found_nothing(s: State, root: str) -> Option<str> needs { std.sys.Fs } {
+    let r = s.read.clone() ?? return .None
+    // Whoever went on all the same keeps what stands there, and so does a page that names their accounts.
+    if s.first_post is .Some(_) || !s.answers.is_empty() || !r.facts.profiles.is_empty() || r.facts.description is .Some(_) || r.facts.headline is .Some(_) { return .None }
+    let words = core.disk.text_or_none("$root/$WORDS_FILE") ?? return .None
+    if ground.text.trim(words) == "" { .Some(r.site_problem ?? "") } else { .None }
 }
 
 /// What this version does not know stays as it is.
@@ -129,14 +145,18 @@ const PATIENCE_MS: u64 = 40_000
 pub fn one_at_a_time<T>(root: str, dry: bool, work: || -> T from { work } fails E) -> T needs { ground.files.Turns } fails { core.Refusal, E } {
     if dry { return work()? }
     let path = ground.inside.path(root, "$CACHE/run") catch { ground.inside.Outside { why } => fail stuck(why) }
-    ground.files.make_folder("$root/$CACHE", 0o755) catch { std.sys.IoError { kind, .. } => fail stuck("$CACHE cannot be written (${core.disk.why(kind)})") }
+    ground.files.make_folder("$root/$CACHE", 0o755) catch { std.sys.IoError { kind, .. } => fail closed(root, kind) }
     defer tidy(root)
     ground.files.Turn { lock: path, minutes: 5, ms: PATIENCE_MS }.run(work) catch {
         std.sys.IoError { kind: .TimedOut, .. } => fail stuck("Another agent is setting this project up right now. Run mktg start again in a moment")
-        std.sys.IoError { kind, .. } => fail stuck("$CACHE cannot be written (${core.disk.why(kind)})")
+        std.sys.IoError { kind, .. } => fail closed(root, kind)
         _ => ?
     }
 }
 /// When nothing was kept, nothing is left in the folder. What holds a file stays, so a refusal is no trouble.
 priv fn tidy(root: str) needs { std.sys.Fs } { for folder in ["$root/$CACHE", "$root/.mktg"] { std.sys.Fs.remove(folder) catch { std.sys.IoError { .. } => return } } }
+/// Nothing can be written there, and to wait does not help.
+priv fn closed(root: str, kind: std.sys.IoKind) -> core.Refusal needs { std.sys.Fs } {
+    core.Refusal { code: "IO_ERROR", exit: 1, message: "${core.disk.in_the_way("$root/$CACHE", kind)}.", fixes: ["Then go on with: mktg start --json", "Or run it in another folder, one that you may write in"] }
+}
 priv fn stuck(why: str) -> core.Refusal { core.Refusal { code: "BUSY", exit: 1, message: why.clone(), fixes: ["mktg start --json"] } }

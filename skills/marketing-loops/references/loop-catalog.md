@@ -69,7 +69,7 @@ Loops are grouped by function. Naming follows the "The X loop" convention.
 - **Purpose**: Keep the brand present and described accurately in AI assistants' answers to the questions buyers actually ask.
 - **Skills used**: `ai-seo`, `positioning-angles`, `startup-launcher`
 - **Loop body**:
-  1. `mktg aeo ask --due --confirm --json`. It asks only when the weekly check is on (`mktg studio do aeo.weekly`, with their yes) and a week has passed, and it stops at the monthly limit. Then do what `next` says.
+  1. `mktg aeo ask --due --confirm --json`. It asks only when the weekly check is on (`mktg studio do aeo.weekly`, with their yes) and a week has passed, and it stops at the monthly limit (with Claude it can end above it). Then do what `next` says.
   2. `mktg aeo compare --json`. It names a change only when it is larger than chance.
   3. `mktg aeo fixes --json`. When `next` says so, put the first one that is not in the plan into it with `mktg grow propose`. The person's yes there starts it.
 - **Self-check**: Does `compare` call it a change? If not, it is noise. Say so.

@@ -68,20 +68,23 @@
       "install": [
         "git clone --depth 1 https://github.com/MoizIbnYousaf/marketing-cli ~/.cursor/plugins/local/marketing-cli"
       ],
-      "update": ["git -C ~/.cursor/plugins/local/marketing-cli pull --depth 1"],
+      "update": [
+        "git -C ~/.cursor/plugins/local/marketing-cli fetch --depth 1 origin main",
+        "git -C ~/.cursor/plugins/local/marketing-cli checkout -B main FETCH_HEAD"
+      ],
       "remove": ["rm -rf ~/.cursor/plugins/local/marketing-cli"]
     },
     {
       "id": "opencode",
       "name": "OpenCode",
       "route": "plugin",
-      "tried": "Prepared, not tried in OpenCode",
+      "tried": "OpenCode 1.19 itself added it and listed the skills and commands in a run by hand. No session was tried",
       "detect": [".config/opencode"],
       "copies": ".config/opencode/skills",
       "agents": ".config/opencode/agents",
-      "install": ["opencode plugin add marketing-cli@latest"],
-      "update": ["opencode plugin update marketing-cli"],
-      "remove": ["opencode plugin remove marketing-cli@latest"]
+      "install": ["opencode plugin marketing-cli@latest --global"],
+      "update": ["rm -rf ~/.cache/opencode/packages/marketing-cli@latest", "opencode plugin marketing-cli@latest --global"],
+      "remove": ["Take \"marketing-cli@latest\" out of the plugin list in ~/.config/opencode/opencode.jsonc"]
     },
     {
       "id": "pi",
