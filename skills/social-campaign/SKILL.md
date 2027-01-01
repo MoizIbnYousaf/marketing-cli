@@ -32,7 +32,7 @@ Plan or revise a sequence for a real audience. Return usable posts and the state
    - **X / Twitter:** One clear thought per post; use a thread only when each part depends on the prior part and post 1 stands alone (no "a thread", no `1/9`, no hashtags; link in the last part or reply).
    - **Reddit:** Disclose affiliation, answer completely in-post, share links only if asked, and never use engagement bait ("Agree?", "Tag a friend", "Save this").
    - **Hooks:** Write the first line last from a concrete true detail; vary openings across the batch and avoid generic openers ("Most people get this wrong", "Unpopular opinion").
-5. **Save and lint:** Save platform files under `marketing/social/<source-slug>/<platform>-posts.md` with YAML frontmatter (`platform`, `type`, `source`, `from`, `picture`, `letters`, `status: draft`). Run `mktg lint copy <file> --json` (keep source location citations during review, strip HTML comment notes before publishing). Present strongest-first with pacing (1 to 2 posts/week per source) and wait for approval before scheduling.
+5. **Save and lint:** Save platform files under `marketing/social/<source-slug>/<platform>-posts.md` with YAML frontmatter (`platform`, `type`, `source`, `from`, `picture`, `letters`, `status: draft`). Run `mktg lint copy <file> --json` (keep source location citations during review, strip HTML comment notes before publishing). When `brand/claims.md` is there, that lint also refuses banned phrases, retired claims, and missing required wording. For a cover or a film, run `mktg lint media <file> --json` so on-screen text is checked too. Present strongest-first with pacing (1 to 2 posts/week per source) and wait for approval before scheduling.
 
 ## 1. Reconcile the calendar
 

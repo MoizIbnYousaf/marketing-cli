@@ -57,6 +57,26 @@ test "only what the reader sees is checked, on the line where it stands" {
     }
 }
 
+test "brand/claims.md bans, retires and requires wording, with the replacement" {
+    provide { core.Stock.None, ground.text.Icu } {
+        let book = core.brand_claims.parse("## Banned\n| Phrase | Why | Say instead |\n|---|---|---|\n| Make your Mac yours | Too close to BetterTouchTool | Make RiceApple yours |\n\n## Retired\n| Claim | Why | Say instead |\n|---|---|---|\n| free beta | Pricing changed | free for a month, then $5/month |\n\n## Required\n| Phrase | Why | Say instead | When |\n|---|---|---|---|\n| Results not typical | Needed with a result | Results not typical | saved |\n")
+        let base = forbid([], [])
+        let forbidden = base.with_brand(book)
+        assert said("a.md", "Make your Mac yours today", forbidden, Options {}) == [
+            "1 banned-phrase error Banned phrase \"Make your Mac yours\": Too close to BetterTouchTool. Say instead: Make RiceApple yours".replace("\"", "")
+        ]
+        assert said("a.md", "Join the free beta", forbidden, Options {})[0].contains("retired-claim")
+        assert said("a.md", "Join the free beta", forbidden, Options {})[0].contains("free for a month, then $5/month")
+        assert said("a.md", "RiceApple is ready", forbidden, Options {}).len() == 0
+        let missing = said("a.md", "Users saved 2 hours", forbidden, Options {})
+        // "saved" is the trigger, so the required line has to be there.
+        assert missing.len() == 1 && missing[0].contains("missing-required")
+        assert said("a.md", "Users saved 2 hours. Results not typical.", forbidden, Options {}).len() == 0
+        let hits = forbidden.against("Make your Mac\nyours")
+        assert hits.len() == 1 && hits[0].replacement == "Make RiceApple yours"
+    }
+}
+
 test "the claims of the table in brand/landscape.md, without its head and its examples" {
     let page = "# Landscape\n\n## Claims Blacklist\n| Wrong claim | Why | Say |\n|---|---|---|\n| Best coffee in town | nobody measured | Roasted here |\n| <!-- example --> | x | y |\n|  | x | y |\n\n## Next\n| a | b |\n"
     assert [row[0].clone() for row in blacklist(page)] == ["Best coffee in town", "x"]

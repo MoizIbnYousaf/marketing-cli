@@ -26,7 +26,7 @@
 | `assets.md` | append-only | never stale | None (dedupe log of shipped assets). |
 | `learnings.md` | append-only | never stale | None (informs future routing via `learning-loop.md`). |
 
-Companion config: `brand/cmo-preferences.md` (written by `/cmo` when they said so, 90d, non-templated). Companion facts: `brand/product-truth.md` (pricing, plans, platforms and requirements, shipped features, and the source URLs) and `brand/claims.md` (retired claims, under `## Retired`: `Claim | Why | Say instead`). After a price, plan or offer changes, update both and run `mktg brand truth check --json`.
+Companion config: `brand/cmo-preferences.md` (written by `/cmo` when they said so, 90d, non-templated). Companion facts: `brand/product-truth.md` (pricing, plans, platforms and requirements, shipped features, and the source URLs) and `brand/claims.md` (retired claims, under `## Retired`: `Claim | Why | Say instead`). After a price, plan or offer changes, update both and run `mktg brand truth check --json`. `brand/claims.md` also holds banned phrases and required wording. `mktg lint copy` and `mktg lint media` read it.
 
 ## Readiness Ladders (Never Block at L0)
 

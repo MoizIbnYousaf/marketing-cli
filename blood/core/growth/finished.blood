@@ -87,7 +87,8 @@ pub fn Growth.check_finished(g: Growth, root: str, files: [str], proof: str) -> 
     }
     let claims: Vec<str> = [row[0].clone() for row in core.lint.blacklist(core.project.read_text(root, "brand/landscape.md")? ?? "")]
     let words: Vec<str> = if g.business is .Some(b) { b.never_say.clone() } else { [] }
-    let j = judge(proof, move core.lint.forbid(claims, words))
+    let base = core.lint.forbid(claims, words)
+    let j = judge(proof, move base.with_brand(core.brand_claims.read(root)?))
     let (wrong, said): (Vec<str>, Vec<str>) = ([], [])
     for file in files {
         if !core.readable.can_read(file) { continue }

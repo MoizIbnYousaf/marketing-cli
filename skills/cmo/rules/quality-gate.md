@@ -12,7 +12,7 @@ Fix the production gap, not just synonyms:
 
 ## How to Audit (Gate 2)
 
-1. Run `mktg lint copy <file...>` (em dashes, unresolved markers, Claims Blacklist, customer counts and results with no source, unattributed metrics, empty words, duplicates, meta-commentary).
+1. Run `mktg lint copy <file...>` (em dashes, unresolved markers, Claims Blacklist, `brand/claims.md` banned phrases, retired claims and required wording, customer counts and results with no source, unattributed metrics, empty words, duplicates, meta-commentary). For a cover, card, or film, also run `mktg lint media <file...>` so burned-in text is checked.
 2. Read [references/ai-slop-patterns.md](../references/ai-slop-patterns.md) and scan the full draft in sequence.
 3. Check structural patterns (triple anaphora, "It's not X, it's Y", dramatic reveals), filler openers, vocabulary tells, and batch-level uniformity.
 4. Compare against `brand/voice-profile.md` and rewrite failing lines in place.
