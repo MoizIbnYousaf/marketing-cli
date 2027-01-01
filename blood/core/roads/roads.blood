@@ -20,6 +20,8 @@ pub struct Run { pub root: str, pub campaign: str, pub items: Vec<Item>, pub con
 /// `went_before`: the service took it on an earlier run, so nothing leaves now and nobody is asked for a yes. `detail` is
 /// for people and never decides anything: the words of an item can stand in it.
 ///
+/// `may_be_there`: it failed, and the service may have it all the same, so nobody may say that it did not go out.
+///
 /// `post_type`: "now" or "schedule", for one that goes out by itself. `remote_id`: the service's own name for what it
 /// took, to read it back or to take it back. The last three only from this computer's own outbox ([[core.direct]]):
 /// `yours` are the places where the person presses Post themselves, `mark` changes with anything that would leave, and
@@ -29,6 +31,7 @@ pub struct Run { pub root: str, pub campaign: str, pub items: Vec<Item>, pub con
 pub struct Told {
     pub item: u64, pub status: Status, pub detail: str
     @std.Json(omit_empty: true) pub went_before: Option<bool> = .None
+    @std.Json(omit_empty: true) pub may_be_there: Option<bool> = .None
     @std.Json(omit_empty: true) pub post_type: Option<str> = .None
     @std.Json(omit_empty: true) pub remote_id: Option<str> = .None
     @std.Json(omit_empty: true) pub yours: Option<Vec<str>> = .None
@@ -100,6 +103,8 @@ priv fn Run.each_of(
 }
 
 pub fn failed(item: u64, detail: str) -> Told { Told { item, status: .Failed, detail: detail.clone() } }
+/// The service may have it: a person looks there first.
+pub fn unsure(item: u64, detail: str) -> Told { .{ may_be_there: .Some(true), ..failed(item, detail) } }
 pub fn skipped(item: u64, detail: str) -> Told { Told { item, status: .Skipped, detail: detail.clone() } }
 /// The service has it from an earlier run.
 pub fn went_before(item: u64, detail: str) -> Told { .{ went_before: .Some(true), ..skipped(item, detail) } }

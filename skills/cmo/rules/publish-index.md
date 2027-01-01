@@ -7,6 +7,8 @@ Distribution routing index. Live output from `mktg schema publish --json` and `m
 mktg publish --list-adapters --json
 mktg accounts --json        # what this computer can post to by itself
 mktg outbox --json          # what waits, what went out, needsYou[], timer
+mktg schedule list --json   # one ledger across every platform: planned, scheduled, sent, published, failed, held
+mktg schedule recheck --json # lint and rights on everything not yet published
 mktg publish --adapter mktg-native --list-integrations --json
 mktg publish --adapter postiz --list-integrations --json
 mktg publish --adapter postiz --diagnose --json
@@ -35,10 +37,12 @@ Every item in `adapters[].results[]` carries a `status` from this enum. Never pa
 | `draft-external` | Draft created on external service. NOT scheduled/sent. | `postiz` without `publish_at`; `postiz` or `typefully` when the service kept a draft |
 | `sent` | Confirmed sent/scheduled on external network. | `resend`; `direct` when it is out or waits in the outbox (`posts[].state` says which); `typefully` and `postiz` when the service has it scheduled, publishing, or published |
 | `written-file` | Exported to `.mktg/published/` on disk. | `file` |
-| `failed` | Rejected or unconfirmed. Check provider before re-sending if detail says "Unconfirmed". | all |
+| `failed` | Rejected or unconfirmed. Check provider before re-sending if `mayBeThere` is `true` or detail says "Unconfirmed". | all |
 | `skipped` | Dry-run preview or idempotency sent-marker hit. | all |
 
 Counts: `published` counts `sent` items ONLY. Staged work counts separately: `drafts`, `queuedLocal`, `writtenFiles`, plus `failed`. Any `failed` item exits `4` with full JSON on stdout (dry runs included).
+
+The project ledger is `mktg schedule`. Never call a row scheduled without `externalId`, and never call it published without `permalink`. `sent` is out on a place that gave no link. `held` may be out already: read its `reason`. A planned Typefully draft, a blocked upload, or a post the person still has to send stays `planned` or `held`.
 
 ## Posting from this computer (`direct`)
 

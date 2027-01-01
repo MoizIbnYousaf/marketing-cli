@@ -36,7 +36,9 @@ Plan or revise a sequence for a real audience. Return usable posts and the state
 
 ## 1. Reconcile the calendar
 
-**Trigger:** "plan the posts for this week", "plan these posts"
+**Trigger:** "plan the posts for this week", "plan these posts", "what is scheduled"
+
+Keep one ledger for every platform: `mktg schedule list --json`. Add a planned row with `mktg schedule add --dry-run --json` first. Mark a row `scheduled` only with the external id the platform or service gave. Mark it `published` only with the permalink, and `sent` when the place gives none. A blocked upload stays `planned` or `held`. After a banned tagline or new pricing copy, run `mktg schedule recheck --json` and fix every unpublished row it lists.
 
 For a revision, read the live campaign before drafting. Match each provider ID to its exact profile, status, local time, thread parts and attachment IDs. Check the whole date range, including already published posts. Preserve the original snapshot separately. A local calendar might describe a proposal, a different account or a previous set of times.
 

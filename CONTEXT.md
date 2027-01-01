@@ -198,7 +198,11 @@ mktg accounts connect <place> --json                                 # get one p
 mktg outbox --json                                                   # what waits, what went out, needsYou[]
 mktg outbox open <id> --json                                         # one they send themselves: its page opens, with the words in it or copied
 mktg outbox cancel <id> --confirm --json                             # keep a waiting post from going out
+mktg schedule list --json                                            # one ledger across every platform
+mktg schedule add --platform youtube --account <name> --caption <file> --planned-at <time-with-zone> --dry-run --json
+mktg schedule recheck --json                                         # lint and rights on everything not yet published
 ```
+A ledger row is `scheduled` only with an external id, and `published` only with a permalink. `sent` is out without a link. A row that may be out already is `held`, not `failed`. A planned YouTube upload that was blocked stays `planned` or `held`. After brand rules change, run `mktg schedule recheck --json` before anything still waiting goes out. See [docs/schedule.md](docs/schedule.md).
 Status enum (definitions in `skills/cmo/rules/publish-index.md`): `queued-local` (native queue, NOT sent) | `yours` (direct hand-off, the person posts it) | `draft-external` (external draft, NOT scheduled) | `sent` (confirmed sent/scheduled) | `written-file` | `failed` (check provider if Unconfirmed) | `skipped`. `published` counts `sent` only. Any `failed` item exits `4`.
 
 ### Their Yes
