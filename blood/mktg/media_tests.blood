@@ -1,0 +1,7 @@
+namespace mktg.media
+
+test "the files of a film go to its own folder, or to one with its name" {
+    assert home_of("/shop", "/shop/marketing/video/launch/final.mp4") == "marketing/video/launch"
+    assert home_of("/shop", "/shop/clip.mp4") == "marketing/video/clip" && home_of("/shop", "/shop/marketing/video/clip.mp4") == "marketing/video/clip"
+    assert home_of("/shop", "/shop/marketing/video/launch/x/video.mp4") == "marketing/video/video"
+}

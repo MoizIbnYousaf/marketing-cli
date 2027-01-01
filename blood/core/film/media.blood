@@ -117,6 +117,12 @@ priv fn turned(v: std.json.Value) -> f64 {
     amount(core.shape.child(v, "tags"), "rotate") ?? 0.0
 }
 
+/// As it is seen: a phone writes a tall film as a wide one with a turn beside it, and FFmpeg turns it while it reads.
+pub fn Picture.upright(p: Picture) -> Picture {
+    if std.f64.abs(p.rotation ?? 0.0) % 180.0 != 90.0 { return p.clone() }
+    Picture { width: p.height, height: p.width, rotation: .Some(0.0), ..p.clone() }
+}
+
 // --- Fit to be posted
 
 @derive(std.Copy, std.Eq, std.Json, std.Show)

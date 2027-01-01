@@ -153,6 +153,8 @@ mktg media readability <file> --mobile-width 390 --json
 mktg media check <file> --platform both --check-audio --json
 mktg media encode clip.mov demo.mp4 --audio-file effects.wav --dry-run --json
 mktg media check demo.mp4 --require-audio --json
+mktg media repurpose clip.mp4 --platforms ig,tiktok,shorts,linkedin,x --dry-run --json
+mktg media check marketing/video/clip/ig/video.mp4 --platform ig --json
 ```
 
 ### The Brand's Voice (ElevenLabs, the person's own characters)

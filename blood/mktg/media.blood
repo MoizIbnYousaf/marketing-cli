@@ -1,16 +1,17 @@
 /// `mktg media`: looks at a film or a sound, checks it for the places it goes to, and makes one that fits. The rules
-/// are [[core.media]], [[core.encode]], [[core.loudness]] and [[core.sheets]].
+/// are [[core.media]], [[core.encode]], [[core.loudness]], [[core.sheets]], [[core.delivery]] and [[core.repurpose]].
 namespace mktg.media
 
-const STEPS: [str; 6] = ["probe", "check", "encode", "loudnorm", "sample", "readability"]
+const STEPS: [str; 7] = ["probe", "check", "encode", "loudnorm", "sample", "readability", "repurpose"]
 
 pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
     let step = c.words.get_cloned(0) ?? ""
-    if !STEPS.any({ s => s == step }) { fail core.invalid("Usage: mktg media <probe|check|encode|loudnorm|sample|readability> <file> [args] [--json]", ["mktg media probe clip.mp4 --json"]) }
+    if !STEPS.any({ s => s == step }) { fail core.invalid("Usage: mktg media <probe|check|encode|loudnorm|sample|readability|repurpose> <file> [args] [--json]", ["mktg media probe clip.mp4 --json"]) }
     let .Some(named) = c.words.get_cloned(1) else { fail core.invalid("Missing file path for 'mktg media $step'", ["Usage: mktg media $step <file> --json"]) }
     let path = c.at(named)
     if !core.disk.is_file(path) { fail core.not_found("media file: $named", ["mktg media $step <file> --json"]) }
     core.media.tools()?
+    if step == "repurpose" { return repurpose(c, path)? }
     let json = match step {
         "probe" => std.json.encode(looked_at(path)?)
         "check" => check(c, path)?
@@ -35,13 +36,51 @@ priv fn number(c: mktg.call.Call, flag: str, trouble: str) -> Option<f64> fails 
 }
 
 priv fn check(c: mktg.call.Call, path: str) -> str needs { core.media.Tools } fails { core.Refusal } {
-    let platform = c.text("--platform") ?? "both"
-    if !core.media.PLATFORMS.any({ p => p == platform }) { fail core.invalid("Unknown media platform.", ["Use one of: x, linkedin, both, vertical, master"]) }
-    let mib = number(c, "--max-mib", "Use a positive --max-mib.")? ?? 50.0
+    let given = c.text("--platform") ?? "both"
+    let place = core.delivery.named(given)
+    // x and linkedin keep the older check. ig, tiktok and shorts add the delivery table.
+    let tall = place is .Some(p) && p.shape == "tall"
+    let platform = if tall && place is .Some(p) { p.id.clone() } else { given.clone() }
+    if !tall && !core.media.PLATFORMS.any({ n => n == given }) { fail core.invalid("Unknown media platform.", ["Use one of: x, linkedin, both, vertical, master, ig, tiktok, shorts"]) }
+    let usual = if tall && place is .Some(p) { core.media.mib(p.max_bytes) } else { 50.0 }
+    let mib = number(c, "--max-mib", "Use a positive --max-mib.")? ?? usual
     if mib <= 0.0 { fail core.invalid("Use a positive --max-mib.", []) }
     let probe = looked_at(path)?
     let sound = if probe.has_audio && (c.has("--check-audio") || c.has("--require-audio")) { core.loudness.heard(path) } else { core.loudness.Heard.NotAsked }
-    std.json.encode(core.media.checked(probe, platform, mib * 1_048_576.0, sound, c.has("--require-audio")))
+    let report = core.media.checked(probe, platform, mib * 1_048_576.0, sound, c.has("--require-audio"))
+    if tall && place is .Some(p) {
+        for extra in core.delivery.extra(p, probe, .None) { report.checks.push(extra.clone()) }
+        report.platform = p.id.clone()
+        report = core.delivery.again(report)
+    }
+    std.json.encode(report)
+}
+
+/// The film's own folder when it stands in `marketing/video/<name>/`, and one with the name of the film otherwise.
+fn home_of(cwd: str, source: str) -> str {
+    let above = std.path.normalize(std.path.join(cwd, "marketing/video"))
+    if source.starts_with("$above/") {
+        let parts = source[above.len() + 1..source.len()].clone().split("/")
+        if parts.len() == 2 { return "marketing/video/${parts[0]}" }
+    }
+    "marketing/video/${core.transcribe.stem(source)}"
+}
+
+priv fn repurpose(c: mktg.call.Call, source: str) -> mktg.output.Done needs { core.media.Tools } fails { core.Refusal } {
+    if c.has("--headline") { core.say.refuse_control(c.text("--headline") ?? "", "headline")? }
+    if c.has("--caption") { core.say.refuse_control(c.text("--caption") ?? "", "caption")? }
+    if c.has("--playlist") { core.say.refuse_control(c.text("--playlist") ?? "", "playlist")? }
+    let out = c.at(c.text("--out") ?? home_of(c.shared.cwd, source))
+    let o = core.repurpose.Order {
+        source: source.clone(), out: out.clone(), platforms: c.names("--platforms"), fit: c.text("--fit") ?? (if c.has("--fit") { "" } else { "blur" })
+        headline: c.text("--headline") ?? "", caption: c.text("--caption") ?? "", playlist: c.text("--playlist") ?? ""
+        cover_at: number(c, "--cover-at", "Use a --cover-at of 0 or more seconds.")?, tonemap: c.has("--tonemap")
+    }
+    if c.shared.dry {
+        return .{ json: ground.js.compact(ground.js.ours(std.json.encode(core.repurpose.planned(o)?))) }
+    }
+    let done = core.repurpose.made(o)?
+    .{ json: ground.js.compact(ground.js.ours(std.json.encode(done))), exit: if done.ok { 0 } else { 4 } }
 }
 
 @derive(std.Json)
