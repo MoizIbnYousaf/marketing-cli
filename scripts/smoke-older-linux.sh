@@ -29,7 +29,7 @@ BIN_DIR="$(CDPATH='' cd -- "$(dirname "$BIN")" && pwd)"
 BIN_NAME="$(basename "$BIN")"
 
 for image in "$@"; do
-    docker_cmd run --rm --init -v "${BIN_DIR}:/opt/mktg:ro" -e "NAME=${BIN_NAME}" "$image" sh -c '
+    docker_cmd run --rm --init -v "${BIN_DIR}:/opt/mktg:ro" -e "PROGRAM=${BIN_NAME}" "$image" sh -c '
         set -eu
         export DEBIAN_FRONTEND=noninteractive
         . /etc/os-release
@@ -41,13 +41,13 @@ for image in "$@"; do
             libpixman-1-0 libfontconfig1 libfreetype6 "libpng16-16$new" libwebp7 \
             "libcurl4$new" libsqlite3-0 libbrotli1 libstdc++6 ca-certificates curl >/dev/null 2>&1
         # Every name that the program needs, and not only those of the first step.
-        lost=$(ldd -r "/opt/mktg/$NAME" 2>&1 | grep -E "not found|undefined symbol" || true)
+        lost=$(ldd -r "/opt/mktg/$PROGRAM" 2>&1 | grep -E "not found|undefined symbol" || true)
         if [ -n "$lost" ]; then
             printf "%s %s lacks:\n%s\n" "$ID" "$VERSION_ID" "$lost" >&2
             exit 1
         fi
         mkdir -p /tmp/shop && cd /tmp/shop
-        cp "/opt/mktg/$NAME" /tmp/mktg
+        cp "/opt/mktg/$PROGRAM" /tmp/mktg
         said=$(/tmp/mktg --version)
         /tmp/mktg start "I sell coffee that I roast every Tuesday" --json >/tmp/start.json
         /tmp/mktg studio --no-open --json >/tmp/studio.json
