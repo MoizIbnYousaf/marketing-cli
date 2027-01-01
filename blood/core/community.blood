@@ -199,7 +199,7 @@ priv fn unixporn() -> Community {
         title: "Screenshots and workflow posts need the WM or DE in square brackets, such as [Hyprland]."
         flair: "The bot flairs a post from the title tag."
         banned: ["near-default or premade setups", "one-window screenshots", "tech support"]
-        ai_text: "not-stated", disclosure: false, link_only_banned: true
+        ai_text: "not-stated", disclosure: false, link_only_banned: false
         min_windows: .Some(2), min_apps: .Some(2)
         rules: [
             rule("no-defaults", "Near-default or premade setups with minimal changes are not allowed.", UNIX_RULES)
@@ -262,7 +262,7 @@ priv fn commandline() -> Community {
         title: "Name the tool. If more than a small portion of code is AI-generated, say so in the post or title."
         flair: "Not stated on the wiki page that was read."
         banned: ["AI-written post text or titles", "projects under 30 days old", "GUI-only tools", "generative-AI projects, with named exceptions"]
-        ai_text: "banned", disclosure: true, link_only_banned: true
+        ai_text: "banned", disclosure: true, link_only_banned: false
         min_project_days: .Some(30)
         rules: [
             rule("no-ai-text", "Post text or titles generated with AI are strictly prohibited.", CLI_WIKI)
@@ -309,7 +309,7 @@ priv fn hn() -> Community {
         title: "A Show HN title begins with \"Show HN\". No uppercase for emphasis, no exclamation points."
         flair: "None."
         banned: ["generated or AI-edited text", "landing pages and sign-up pages as Show HN", "asking for votes"]
-        ai_text: "banned", disclosure: true, link_only_banned: false
+        ai_text: "banned", disclosure: false, link_only_banned: false
         rules: [
             rule("show-hn-title", "To post, submit a story whose title begins with \"Show HN\".", HN_SHOW)
             rule("tryable", "Show HN is for something you've made that other people can play with. Off topic: blog posts, sign-up pages, newsletters, lists.", HN_SHOW)
@@ -403,7 +403,7 @@ pub fn check(to: str, draft: Draft) -> Report fails { core.Refusal } {
         issues.push(issue(r, .Error, "Say that you made this, or that you are affiliated with it."))
     }
     if c.link_only_banned && link_only(draft) {
-        let r = named(c, if c.id == "macos" { "no-link-only" } else if c.id == "macsetups" { "no-app-links" } else { "quality" })
+        let r = named(c, if c.id == "macos" { "no-link-only" } else if c.id == "macsetups" { "no-app-links" } else { "pcp-trust" })
         issues.push(issue(r, .Error, "A link alone is not a post here. Say what it is and why it belongs."))
     }
     if c.id == "macsetups" && has_url(text) {
@@ -416,7 +416,8 @@ pub fn check(to: str, draft: Draft) -> Report fails { core.Refusal } {
             issues.push(issue(named(c, if c.id == "hackernews" { "no-generated-text" } else if c.id == "mac" { "no-generative-ai" } else { "no-ai-text" }), .Warn, "${c.name} bans AI-written text. This check cannot prove who wrote the draft. The person must write it."))
         }
     }
-    account(mut issues, c, draft)
+    // Any account may post in the megathread.
+    if !in_pile(c, draft) { account(mut issues, c, draft) }
     if c.min_project_days is .Some(need) {
         if draft.project_days is .Some(n) {
             if n < need { issues.push(issue(named(c, "project-age"), .Error, "This project is $n days old. ${c.name} asks for at least $need.")) }
@@ -434,12 +435,17 @@ pub fn check(to: str, draft: Draft) -> Report fails { core.Refusal } {
             if n < need { issues.push(issue(named(c, "window-variety"), .Error, "This screenshot shows $n application(s). ${c.name} asks for at least $need different applications.")) }
         } else { issues.push(issue(named(c, "window-variety"), .Warn, "Application count is unknown. ${c.name} asks for at least two different applications.")) }
     }
+    if draft.title == "" && c.id != "hackernews" {
+        issues.push(.{ rule: "title", severity: .Warn, message: "The draft has no title, so nothing was checked about it. ${c.title} Give it with --title.", source: c.sources[0].url.clone(), verified: VERIFIED.clone() })
+    }
     if c.id == "unixporn" && draft.title != "" && !ground.rx.of(r"\[[^\]]+\]", "").test(draft.title) {
         issues.push(issue(named(c, "title-tag"), .Error, "A unixporn screenshot title needs the WM or DE in square brackets, such as [Hyprland]."))
     }
     if c.id == "macapps" { macapps_check(mut issues, c, draft, text) }
     if c.id == "hackernews" { hn_check(mut issues, c, draft, text) }
     if c.id == "mac" && draft.flair is .None { issues.push(issue(named(c, "flair"), .Warn, "r/mac asks for flair. Unflaired posts may be removed.")) }
+
+    for r in c.rules { if UNSEEN.any({ id => id == r.id }) { issues.push(issue(r, .Warn, "This check cannot see it, so look yourself. ${r.says}")) } }
 
     let errors = issues.count({ i => i.severity == .Error })
     .{
@@ -448,6 +454,12 @@ pub fn check(to: str, draft: Draft) -> Report fails { core.Refusal } {
         help: ["Read the source on each issue before you post.", "mktg community list --json"]
     }
 }
+
+/// Rules that depend on what no draft says. Each is named on every check, so that nobody takes its silence for a yes.
+const UNSEEN: [str; 9] = ["one-per-week", "related", "no-defaults", "quality", "friday-pictures", "pictures-only", "cli-only", "tryable", "no-generated-comments"]
+
+/// The App Pile, the megathread of r/MacApps, asks for the template and for nothing about the account.
+priv fn in_pile(c: Community, draft: Draft) -> bool { c.id == "macapps" && std.text.ascii_lower_str(draft.trust ?? "") == "app-pile" }
 
 priv fn account(mut issues: Vec<Issue>, c: Community, draft: Draft) {
     if c.account.min_karma is .Some(need) {
@@ -463,14 +475,20 @@ priv fn account(mut issues: Vec<Issue>, c: Community, draft: Draft) {
 }
 
 priv fn macapps_check(mut issues: Vec<Issue>, c: Community, draft: Draft, text: str) {
-    let small = std.text.ascii_lower_str(text)
-    for label in ["problem:", "comparison:", "pricing:", "trust:"] {
-        if !small.contains(label) { issues.push(issue(named(c, "pcp-trust"), .Error, "Main-feed posts need a '$label' label.")) }
+    let pile = in_pile(c, draft)
+    let plain = ground.rx.of(r"[*_`#]", "g").replace_all(text, { _ => "" })
+    for label in ["problem", "comparison", "pricing", "trust"] {
+        if pile && label == "trust" { continue }
+        // "Problem: ..." in any style, or a heading that says only this.
+        if ground.rx.of("\\b${label}\\s*:|^\\s*${label}\\s*$$", "im").test(plain) { continue }
+        issues.push(issue(named(c, if pile { "app-pile" } else { "pcp-trust" }), .Error, "${if pile { "Posts in The App Pile" } else { "Main-feed posts" }} need a '$label:' label."))
     }
-    if draft.flair is .None { issues.push(issue(named(c, "account"), .Error, "Main-feed posts need a pricing flair: Lifetime, Subscription or Free.")) }
+    if pile { return }
+    if draft.flair is .None { issues.push(issue(named(c, "wiki-baseline"), .Error, "Main-feed posts need a pricing flair: Lifetime, Subscription or Free.")) }
     let category = std.text.ascii_lower_str(draft.category ?? "")
     let trust = std.text.ascii_lower_str(draft.trust ?? "")
-    if category == "window-manager" && !(trust == "mas" || trust == "dev-flair" || trust == "app-pile") {
+    if category == "" { issues.push(issue(named(c, "window-managers"), .Warn, "The category is unknown. A window manager needs --trust mas or dev-flair for the main feed. Give --category.")) }
+    if category == "window-manager" && !(trust == "mas" || trust == "dev-flair") {
         issues.push(issue(named(c, "window-managers"), .Error, "A window manager goes to The App Pile unless it is on the Mac App Store or the account has developer flair."))
     }
 }
@@ -479,8 +497,12 @@ priv fn hn_check(mut issues: Vec<Issue>, c: Community, draft: Draft, text: str) 
     if !draft.title.starts_with("Show HN") {
         issues.push(issue(named(c, "show-hn-title"), .Error, "A Show HN title begins with \"Show HN\"."))
     }
-    if draft.title.contains("!") || has_shout(draft.title) {
-        issues.push(issue(named(c, "title-style"), .Error, "Hacker News titles do not use exclamation points or uppercase for emphasis."))
+    if draft.title.contains("!") {
+        issues.push(issue(named(c, "title-style"), .Error, "Hacker News titles do not use exclamation points."))
+    }
+    // "GNU APL IDE" is a name and no shout. Only a person can tell.
+    if has_shout(std.text.strip_prefix(draft.title, "Show HN") ?? draft.title) {
+        issues.push(issue(named(c, "title-style"), .Warn, "Much of the title is in uppercase. Hacker News allows it for names, not for emphasis."))
     }
     let small = std.text.ascii_lower_str(text)
     for phrase in ["please upvote", "upvote this", "ask your friends to upvote"] {
@@ -494,7 +516,8 @@ priv fn issue(r: Rule, severity: Severity, message: str) -> Issue {
 
 priv fn named(c: Community, id: str) -> Rule {
     for r in c.rules { if r.id == id { return r.clone() } }
-    if c.rules.len() > 0 { c.rules[0].clone() } else { rule(id, "", "") }
+    // A mistake of ours. Another rule in its place would blame the draft for something it did not do.
+    rule(id, "", c.sources[0].url)
 }
 
 priv fn in_window(hour: u64, minute: u64, w: Window) -> bool {
@@ -508,19 +531,20 @@ priv fn clock(text: str) -> u64 {
     (std.num.parse_u64(parts[0]) ?? 0) * 60 + (std.num.parse_u64(parts[1]) ?? 0)
 }
 
+const DISCLOSES: str = r"\b(?:i|we)(?:'ve| have)?(?: just| recently| also)? (?:built|developed|created|designed|wrote|made(?! (?:the switch|sure|up)\b))\b|\b(?:i'm|i am|we're|we are) (?:the |a |one of the )?(?:solo |sole |lead |indie )?(?:developers?|devs?|makers?|authors?|creators?|founders?|team behind)\b|\bmy (?:own |new |side )?(?:app|project|tool)\b|\bi work (?:on|for|at)\b|\bdisclaimer\b|(?<!not )\baffiliated with\b"
 priv fn discloses(text: str) -> bool {
-    let small = std.text.ascii_lower_str(text)
-    ["i built", "i made", "i developed", "i wrote", "i'm the developer", "i am the developer", "i'm the maker", "i am the maker", "my app", "disclaimer", "i work on"].any({ p => small.contains(p) })
+    ground.rx.of(DISCLOSES, "").test(ground.rx.of(r"\s+", "g").replace_all(std.text.ascii_lower_str(text).replace("\u{2019}", "'"), { _ => " " }))
 }
 
 priv fn has_url(text: str) -> bool { ground.rx.of(r"https?://\S+", "").test(text) }
 
+/// Fewer words than this beside a link say neither what it is nor why it belongs.
+const PROSE: u64 = 8
 priv fn link_only(d: Draft) -> bool {
-    let body = ground.text.trim(d.body)
-    let title = ground.text.trim(d.title)
-    if body == "" && (d.url is .Some(_) || has_url(title)) { return true }
-    if body != "" && ground.rx.of(r"^https?://\S+$", "").test(body) { return true }
-    false
+    let text = "${d.title}\n${d.body}"
+    if d.url is .None && !has_url(text) { return false }
+    let rest = ground.rx.of(r"\[[^\]]*\]\(https?://[^)]*\)|https?://\S+", "g").replace_all(d.body, { _ => " " })
+    ground.rx.of(r"\S*[\p{L}\p{N}]\S*", "gu").all(rest).len() < PROSE
 }
 
 priv fn has_shout(title: str) -> bool {

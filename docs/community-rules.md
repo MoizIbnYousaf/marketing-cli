@@ -11,7 +11,11 @@ mktg community check marketing/launch/reddit.md --to r/MacOS --at 2027-01-02T12:
 
 `list` ranks the seeded communities for a product category. A place that bans the promotion stays on the list, last, with the reason.
 
-`check` flags a wrong UTC window, a missing developer disclosure, a link-only post, banned phrasing, and an account or project that is too new. A number nobody passed stays unknown and becomes a warning. A failed rule returns the full report and exit 4.
+`check` flags a wrong UTC window, a missing developer disclosure, a link-only post, banned phrasing, and an account or project that is too new. A number nobody passed stays unknown and becomes a warning. So does a draft without a title, and each rule that no draft can answer: one post per week, whether the setup is near-default, whether the thing can be tried. Look at those yourself. A failed rule returns the full report and exit 4.
+
+A draft file may begin with a `---` block, as `social-campaign` writes it. That block is not part of the post. The title is the first `# ` or `Title:` line, else `title:` in the block, else `--title`.
+
+For The App Pile of r/MacApps pass `--trust app-pile`: the account, flair and Trust label are then not asked for.
 
 `--dry-run` changes nothing, because the command writes nothing.
 

@@ -82,13 +82,29 @@ priv fn number(text: str, flag: str) -> u64 fails { core.Refusal } {
     std.num.parse_u64(text) catch { std.Overflow { .. } | std.Malformed { .. } => fail core.invalid("$flag is not a whole number", ["Leave $flag out when nobody counted it"]) }
 }
 
+/// The title and the body of a draft file. The block between two lines of `---` at the top is about the draft and no
+/// part of it. A `title` there counts when the text has none of its own.
 priv fn split_draft(text: str) -> (str, str) {
-    let lines = text.split("\n")
-    if lines.len() == 0 { return ("", "") }
-    let first = ground.text.trim(lines[0])
-    if first.starts_with("# ") { return (ground.text.trim(first[2..first.len()]), std.text.join([lines[i].clone() for i in 1..lines.len()], "\n")) }
-    if first.starts_with("Title:") { return (ground.text.trim(first[6..first.len()]), std.text.join([lines[i].clone() for i in 1..lines.len()], "\n")) }
-    ("", text.clone())
+    let lines = [std.text.strip_suffix(l, "\r") ?? l.clone() for l in text.split("\n")]
+    let (at, named): (u64, str) = (0, "")
+    while at < lines.len() && ground.text.trim(lines[at]) == "" { at += 1 }
+    if at < lines.len() && ground.text.trim(lines[at]) == "---" {
+        let end = at + 1
+        while end < lines.len() && ground.text.trim(lines[end]) != "---" { end += 1 }
+        // Without a second line it is a rule in the text.
+        if end < lines.len() {
+            let title = ground.rx.of(r#"^title:\s*(["']?)(.*?)\1\s*$"#, "i")
+            for i in at + 1..end { if title.first(lines[i], 0) is .Some(f) { named = f.text(lines[i], 2) } }
+            at = end + 1
+        }
+    }
+    while at < lines.len() && ground.text.trim(lines[at]) == "" { at += 1 }
+    if at >= lines.len() { return (named, "") }
+    let first = ground.text.trim(lines[at])
+    let head: Option<str> = if first.starts_with("# ") { .Some(first[2..first.len()].clone()) } else if first.starts_with("Title:") { .Some(first[6..first.len()].clone()) } else { .None }
+    let from = if head is .Some(_) { at + 1 } else { at }
+    let body = std.text.join([lines[i].clone() for i in from..lines.len()], "\n")
+    (if head is .Some(h) { ground.text.trim(h) } else { named }, body)
 }
 
 priv fn read(cwd: str, file: str) -> str needs { std.sys.Fs } fails { core.Refusal } {

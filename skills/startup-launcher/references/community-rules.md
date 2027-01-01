@@ -9,11 +9,11 @@ mktg community list --for window-manager --json
 mktg community check marketing/launch/reddit.md --to r/MacOS --at 2027-01-02T12:00:00Z --json
 ```
 
-Pass `--karma`, `--account-days`, `--project-days`, `--windows` and `--apps` when those numbers are known. Leave a number out when nobody counted it. The check then warns instead of inventing a pass.
+Pass `--karma`, `--account-days`, `--project-days`, `--windows` and `--apps` when those numbers are known. Leave a number out when nobody counted it. The check then warns instead of inventing a pass. It also warns about each rule it cannot see from a draft, such as one post per week, a near-default setup, or whether the thing can be tried: look at those yourself. For The App Pile, pass `--trust app-pile`.
 
 ## Seeded communities
 
-| Place | What the checker uses | Source | Verified |
+| Place | Rule | Source | Verified |
 |---|---|---|---|
 | r/MacOS | Self-promotion only Saturday 00:00 to 23:59 UTC, one promo per user per week, disclose that you are the developer, no link-only posts | https://www.reddit.com/r/MacOS/comments/1rsxzup/new_policy_introducing_developer_saturday/ | 2026-12-31 |
 | r/MacOS | Posts must be related to macOS | https://www.reddit.com/r/MacOS/wiki/rules | 2026-12-31 |

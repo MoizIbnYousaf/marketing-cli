@@ -30,3 +30,9 @@ test "community list and check stay local, cite sources, and fail a Thursday r/M
         assert good.exit == 0 && core.shape.yes(ground.js.parse(good.json)?, "ok")
     }
 }
+
+test "the block at the top of a draft is not the post, and its title counts when the text has none" {
+    assert split_draft("---\nplatform: reddit\nstatus: draft\n---\n\n# rice\nDetails here.\n") == ("rice", "Details here.\n")
+    assert split_draft("---\r\ntitle: \"[Hyprland] rice\"\r\n---\r\nDetails here.") == ("[Hyprland] rice", "Details here.")
+    assert split_draft("\nTitle: Rice\nBody") == ("Rice", "Body") && split_draft("---\nno end") == ("", "---\nno end") && split_draft("") == ("", "")
+}
