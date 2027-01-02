@@ -65,6 +65,39 @@ pub fn hand_over_all(database: str) -> Option<std.time.Timestamp> needs { Work }
     }
 }
 
+/// For a Studio that closes, when nobody can say yes here any more: what this computer sends goes into its outbox now,
+/// with the rest of the time to take the yes back. So a yes of a moment ago outlives Studio, and the timer or the next
+/// Studio sends it. What goes through a service stays, and is named: see [[core.sending.stays_behind]].
+/// `is_over` once nothing is left to do, also in the other loop.
+pub fn at_the_end(database: str, is_over: std.sync.Atomic<bool>) needs { Beside, std.sys.Process } {
+    provide { core.tables.Kept(database.clone()), server.live.Screens } {
+        hand_over_early(database) catch { r => say("Not every post could be handed over before Studio closed", r) }
+    }
+    while server.turns.Turns.now() is .None { std.time.sleep(std.time.millis(20)) }
+    is_over.store(true, .Release)
+}
+priv fn hand_over_early(database: str) needs { Work } fails { core.Refusal } {
+    while core.outbox.waits_for_us()? {
+        server.ways.look()?
+        server.turns.Turns.begin()
+        defer { server.turns.Turns.end(); server.turns.Turns.outbox_changed() }
+        let at = core.now()
+        let .Some(claim) = server.claims.hold(database, at)? else { continue }
+        defer claim.release()
+        if core.outbox.claim_at_the_end(at)? is .Some(c) { write_down(c, core.Sender.send(c.job)) }
+    }
+}
+
+/// So long a Studio that closes waits for that at most. A second Ctrl+C ends the wait.
+const MOST_AT_THE_END: u64 = 20 * SECOND
+pub fn wait_at_the_end(is_over: std.sync.Atomic<bool>, signals: view std.sys.SignalWatcher) needs { std.sys.Clock, std.sys.Signals } {
+    let end = std.sys.Clock.now() + MOST_AT_THE_END
+    while !is_over.load(.Acquire) && std.sys.Clock.now() < end {
+        if (std.sys.Signals.try_recv(signals) ?? .None) is .Some(_) { return }
+        std.time.sleep(std.time.millis(10))
+    }
+}
+
 /// Whatever holds the database, this has to get in: it is the only one who knows how the hand-over ended.
 priv fn write_down(c: core.outbox.Claimed, answer: core.Answer) needs { core.World, std.sys.Stdio } {
     for _ in 0..60 {

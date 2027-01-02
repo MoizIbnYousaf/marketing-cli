@@ -211,6 +211,8 @@ pub fn Post.is_their_turn(p: Post) -> bool needs { std.sys.Clock } {
         _ => false
     }
 }
+/// The day of one that they send or sign in for is over, and nobody pressed: it is no longer the post for today.
+pub fn Post.is_day_over(p: Post) -> bool needs { std.sys.Clock } { p.state is .Yours | .SignIn && core.days.is_after(core.days.today(), day_of(p.send_at)) }
 priv fn day_of(at: str) -> str needs { std.sys.Clock } { if core.days.moment(at) is .Some(t) { core.days.local(t) } else { "" } }
 
 /// What leads the person on with it: to its page with the words they hear first, or to the sign-in it waits for.
