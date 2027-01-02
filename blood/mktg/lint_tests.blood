@@ -13,3 +13,14 @@ test "lint media answers with its report also when it found something, and exits
     let clean = seen([])
     assert clean.exit == 0 && core.shape.yes(ground.js.parse(clean.json)?, "ok")
 }
+
+test "a folder is refused in plain words" {
+    provide { std.sys.Host, ground.cmem.CMemory, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("lint-folder")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        std.sys.Fs.make_dir_all("${tmp.path()}/marketing/emails/welcome")?
+        assert (try at(tmp.path(), "marketing/emails/welcome/")) is .Err(no) && no.code == "INVALID_ARGS" && no.message == "'marketing/emails/welcome/' is a folder. Give the files in it, not the folder" && no.fixes[0].ends_with("marketing/emails/welcome/*.md")
+        // One that is not there yet is somebody else's to refuse.
+        assert (try at(tmp.path(), "marketing/emails/none.md")) is .Ok(_)
+    }
+}
