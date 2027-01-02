@@ -1,6 +1,6 @@
 #!/bin/sh
-# Claude Code runs this when a session starts, and reads what it prints.
-# It never fails a session: every path exits 0.
+# Claude Code runs this when a session starts, and reads what it prints. For Antigravity, antigravity.sh runs it with that
+# word and passes on what it says. It never fails a session: every path exits 0.
 
 if ! command -v mktg >/dev/null 2>&1; then
   echo "The marketing-cli skills need the mktg command, which is not installed. Tell the user to run: npm i -g marketing-cli"
@@ -20,6 +20,7 @@ if [ -n "$plugin" ] && [ -n "$cli" ] && [ "${plugin%.*}" != "${cli%.*}" ]; then
   else
     # Without the first half, Claude Code says the old version is the latest.
     fix="claude plugin marketplace update marketing-cli && claude plugin update marketing-cli@marketing-cli"
+    [ "$1" = antigravity ] && fix="agy plugin install https://github.com/MoizIbnYousaf/marketing-cli"
   fi
   echo "The marketing-cli plugin is $plugin and the mktg command is $cli, so some skills may not work. Tell the user to run: $fix"
 fi

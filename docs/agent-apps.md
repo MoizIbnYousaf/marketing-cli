@@ -52,7 +52,7 @@ Each of these finds a manifest in the repository. The ones that are not in the t
 |---|---|
 | Claude Code | `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json` |
 | Codex | `.codex-plugin/plugin.json`, `.agents/plugins/marketplace.json` |
-| Antigravity | `.antigravity-plugin/plugin.json` |
+| Antigravity | `.antigravity-plugin/plugin.json`, `mcp_config.json`, `hooks.json` |
 | Grok Build (formerly Cursor) | `.cursor-plugin/plugin.json` |
 | OpenCode | `.opencode/plugins/marketing-cli.js` |
 | Pi, oh-my-pi | `package.json#pi`, `.pi/extensions/marketing-cli.ts`, `.omp-plugin/marketplace.json` |

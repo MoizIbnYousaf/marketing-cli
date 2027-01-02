@@ -44,7 +44,7 @@ Resolve sibling repos in order: explicit env overrides (`MKTG_CLI_PATH`, `MKTG_S
 
 One canonical `skills/` directory feeds the manifests of every agent app, with no build step for the person. What was proven for each app is in `data/hosts.json` (`tried`):
 - Schema-less root `plugin.json` (**never** add an Agent Plugins `$schema` key, which breaks Codex truncation limits and strict frontmatter loaders).
-- Native manifests: `.claude-plugin/` (`plugin.json` + `marketplace.json`), `.codex-plugin/` + `.agents/plugins/marketplace.json`, `.antigravity-plugin/`, `.cursor-plugin/`, `.omp-plugin/`, `.kimi-plugin/`, `.grok-plugin/`, `.devin-plugin/`, `gemini-extension.json`.
+- Native manifests: `.claude-plugin/` (`plugin.json` + `marketplace.json`), `.codex-plugin/` + `.agents/plugins/marketplace.json`, `.antigravity-plugin/`, `.cursor-plugin/`, `.omp-plugin/`, `.kimi-plugin/`, `.grok-plugin/`, `.devin-plugin/`, `gemini-extension.json`. Antigravity reads its servers and session start only from `mcp_config.json` and `hooks.json` in the root, so keep them the same as `.mcp.json` and `hooks/hooks.json`.
 - Thin runtime adapters: `.opencode/plugins/marketing-cli.js`, `.pi/extensions/marketing-cli.ts` (`package.json#pi`).
 - One route per app: its own plugin installer. Copying skills with `mktg update --host <app>` is only for an app without plugins. The apps `mktg` knows are in `blood/core/setup/hosts.blood` and `blood/core/files/plugins.blood`.
 - **Grok Bot:** copy route, same as Cline and Windsurf. `mktg update --host grok-bot` writes `SKILL.md` folders to `~/.grok/skills`. The CMO on a Grok Bot follows `skills/cmo/rules/grok-bot.md`: Linux shell only, hand-offs print text and links, and `NEEDS_YES` waits for the person's own words.

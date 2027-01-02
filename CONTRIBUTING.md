@@ -65,6 +65,7 @@ docs/                      Contracts, exit codes, packaging matrix, agent setup 
 plugin.json                Root schema-less plugin manifest
 gemini-extension.json      Gemini CLI extension manifest
 .antigravity-plugin/       Antigravity host manifest
+mcp_config.json, hooks.json  The two servers and the session start for Antigravity, which reads only these names
 .claude-plugin/            Claude Code plugin and marketplace manifests
 .codex-plugin/             Codex plugin manifest
 .agents/                   Codex local marketplace manifest
@@ -163,6 +164,7 @@ The [PR checks workflow](.github/workflows/pr-checks.yml) runs on every push to 
    - `node scripts/validate-grok-bot-template.mjs`
    - `node --test scripts/grok-bot-template.test.mjs`
    - `node --test scripts/check-sign-in-pages.test.mjs`
+   - `node --test scripts/session-start.test.mjs`
 2. **Script syntax:**
    - `sh -n install.sh`
    - `sh -n scripts/install-linux.sh`

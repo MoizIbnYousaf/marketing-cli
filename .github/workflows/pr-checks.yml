@@ -39,10 +39,13 @@ jobs:
           node scripts/validate-grok-bot-template.mjs
           node --test scripts/grok-bot-template.test.mjs
           node --test scripts/check-sign-in-pages.test.mjs
+          node --test scripts/session-start.test.mjs
 
       - name: Script syntax checks
         run: |
           sh -n install.sh
+          sh -n hooks/session-start.sh
+          sh -n hooks/antigravity.sh
           sh -n scripts/install-linux.sh
           sh -n scripts/check-install-sh-hosted.sh
           sh -n scripts/check-linux-portable.sh
