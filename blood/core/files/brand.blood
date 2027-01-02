@@ -3,6 +3,9 @@ namespace core.brand
 
 pub struct File {
     pub name: str
+    /// The one skill that writes it and brings it up to date. This is the only list of it: whoever names a skill for a
+    /// brand file asks here. Others may add to the file, which the manifest says. `.None`: no skill renews it.
+    pub owner: Option<str>
     /// After so many days somebody should look at it again. `.None`: it grows with the work and is never old.
     pub days: Option<u64>
     /// The hashes of the text it starts with, today's first. The texts are in `inside.pack`; a test in mktg holds the two together.
@@ -12,16 +15,16 @@ pub struct File {
 /// In the order people read them. A `Vec` cannot stand in a constant, so this makes it.
 pub fn files() -> Vec<File> {
     [
-        .{ name: "voice-profile.md", days: .Some(30), blank: ["e99c32ec1cebe3210bd6b6133d1f9378e81b7ee7bb219d9d7e931ed6f3694cac"] }
-        .{ name: "positioning.md", days: .Some(30), blank: ["33f04d3c78fc9913e356a0138021bb10568d245cadac2598c3048cc2ea7d3628"] }
-        .{ name: "audience.md", days: .Some(30), blank: ["6a789fddf5df4e11996d02dde1d717cac2f68d07dd72c162721365974e75d913"] }
-        .{ name: "competitors.md", days: .Some(30), blank: ["81e3b0123114a0fa6ff98fc5ff13d275255345192a77504ed6a2e9b4a6a01730"] }
-        .{ name: "landscape.md", days: .Some(14), blank: ["2977d0a32379fdb1a8f684caedeee5fc3ecc9298840e4393e87414083738520c", "7ba39e9a04a6ff30b3593949e70d350b36e6d6cd31b1e0193dd6d2e7d2465039"] }
-        .{ name: "keyword-plan.md", days: .Some(90), blank: ["362059c59e79d850398958f4197cb79f7481ae5f4811e889b377e57e1884a433"] }
-        .{ name: "creative-kit.md", days: .Some(180), blank: ["e364e2781cd0dd94a9179eb070c19e9e9d559fd3ac8231ca2ab9e6c3aa41b4ec", "9789b087342bcc4974d8956687e76ec555a9e48533b3bd8382fc217a3753701f"] }
-        .{ name: "stack.md", days: .Some(180), blank: ["567214f2c9d93a6c6831c4930de04cf7bc8ce033b5fe78450a496b79cfbcd1d0", "bc0a57f2d7a732e32bd9036062657897e5252a60c84f5e397a6dbd9136200dba"] }
-        .{ name: "assets.md", days: .None, blank: ["3b5040b35d252f8a0448f44435a28171958b20ad993e50ee5a8bc3eccc092c80"] }
-        .{ name: "learnings.md", days: .None, blank: ["64d9e8f06f30e1dc84af605682161f11d67c465c1f00d3ab1ae8a4572b77a9bb"] }
+        .{ name: "voice-profile.md", owner: .Some("brand-voice"), days: .Some(30), blank: ["e99c32ec1cebe3210bd6b6133d1f9378e81b7ee7bb219d9d7e931ed6f3694cac"] }
+        .{ name: "positioning.md", owner: .Some("positioning-angles"), days: .Some(30), blank: ["33f04d3c78fc9913e356a0138021bb10568d245cadac2598c3048cc2ea7d3628"] }
+        .{ name: "audience.md", owner: .Some("audience-research"), days: .Some(30), blank: ["6a789fddf5df4e11996d02dde1d717cac2f68d07dd72c162721365974e75d913"] }
+        .{ name: "competitors.md", owner: .Some("competitive-intel"), days: .Some(30), blank: ["81e3b0123114a0fa6ff98fc5ff13d275255345192a77504ed6a2e9b4a6a01730"] }
+        .{ name: "landscape.md", owner: .Some("landscape-scan"), days: .Some(14), blank: ["2977d0a32379fdb1a8f684caedeee5fc3ecc9298840e4393e87414083738520c", "7ba39e9a04a6ff30b3593949e70d350b36e6d6cd31b1e0193dd6d2e7d2465039"] }
+        .{ name: "keyword-plan.md", owner: .Some("seo-content"), days: .Some(90), blank: ["362059c59e79d850398958f4197cb79f7481ae5f4811e889b377e57e1884a433"] }
+        .{ name: "creative-kit.md", owner: .Some("creative"), days: .Some(180), blank: ["e364e2781cd0dd94a9179eb070c19e9e9d559fd3ac8231ca2ab9e6c3aa41b4ec", "9789b087342bcc4974d8956687e76ec555a9e48533b3bd8382fc217a3753701f"] }
+        .{ name: "stack.md", owner: .None, days: .Some(180), blank: ["567214f2c9d93a6c6831c4930de04cf7bc8ce033b5fe78450a496b79cfbcd1d0", "bc0a57f2d7a732e32bd9036062657897e5252a60c84f5e397a6dbd9136200dba"] }
+        .{ name: "assets.md", owner: .None, days: .None, blank: ["3b5040b35d252f8a0448f44435a28171958b20ad993e50ee5a8bc3eccc092c80"] }
+        .{ name: "learnings.md", owner: .None, days: .None, blank: ["64d9e8f06f30e1dc84af605682161f11d67c465c1f00d3ab1ae8a4572b77a9bb"] }
     ]
 }
 
@@ -29,6 +32,11 @@ pub fn find(name: str) -> Option<File> {
     for f in files() { if f.name == name { return .Some(f.clone()) } }
     .None
 }
+
+pub fn owner(name: str) -> Option<str> { if find(name) is .Some(f) { f.owner.clone() } else { .None } }
+
+/// A lesson, ready to fill in.
+pub const LEARN: str = r#"mktg brand append-learning --input '{"action":"<what you did>","result":"<what came of it>","learning":"<what it taught>","nextStep":"<what to do next>"}' --json"#
 
 @derive(std.Copy, std.Eq, std.Json, std.Show)
 @std.Json(rename_all: "lowercase")
@@ -48,6 +56,15 @@ pub struct State {
 
 pub fn State.freshness(s: State) -> Freshness {
     if !s.exists { .Missing } else if s.blank { .Template } else if s.old { .Stale } else { .Current }
+}
+
+/// What brings it up to date. `.None`: there is nothing to do.
+pub fn State.remedy(s: State) -> Option<str> {
+    if s.freshness() == .Current { return .None }
+    if s.file.owner is .Some(skill) { return .Some("Run /$skill") }
+    if s.file.name == LEARNINGS { return .Some(LEARN.clone()) }
+    if !s.exists { return .Some("mktg init") }
+    if s.file.grows() { .None } else { .Some("Ask which tools they use, and correct brand/${s.file.name}") }
 }
 
 pub fn State.lines(s: State) -> u64 {
@@ -176,6 +193,14 @@ pub fn learn(root: str, given: std.json.Value, blank: str, dry: bool) -> str nee
     whole(root)?
     core.project.add_line(root, "brand/$LEARNINGS", .{ text: row.clone(), first: blank.clone() })?
     row
+}
+
+/// The same, and not a second time when the row is there.
+pub fn learn_once(root: str, row: std.json.Value, blank: str) needs { ground.files.Turns } fails { core.Refusal } {
+    let line = learn(root, row, blank, true)?
+    let there = core.project.read_text(root, "brand/$LEARNINGS")? ?? ""
+    for one in there.split("\n") { if ground.text.trim(one) == line { return } }
+    let _ = learn(root, row, blank, false)?
 }
 
 /// What JavaScript takes for nothing.

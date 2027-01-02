@@ -96,14 +96,13 @@ struct Standings { files: Vec<Standing>, summary: Counts, next_action: Option<st
 priv fn freshness(root: str) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
     let skills = mktg.skills.all(root)?
     let a = Standings { files: [], summary: .{}, next_action: .None }
-    let first = true
     for f in core.brand.all(root)? {
         let how = f.standing()
         let writers = skills.with("writes", f.file.name)
-        let fix: Option<str> = if how != .Current && writers.len() > 0 { .Some("Run /${writers[0]}") } else { .None }
+        let fix = f.remedy()
         a.summary.total += 1
         match how { .Current => a.summary.current += 1, .Stale => a.summary.stale += 1, .Template => a.summary.template += 1, .Missing => a.summary.missing += 1 }
-        if how != .Current && first { a.next_action = fix.clone(); first = false }
+        if a.next_action is .None && f.file.owner is .Some(_) { a.next_action = fix.clone() }
         a.files.push(.{
             file: f.file.name.clone(), exists: f.exists, age_days: if f.exists { .Some(f.age) } else { .None }, review_interval_days: f.file.days
             freshness: how, writers, remediation: fix
@@ -125,10 +124,10 @@ priv fn learn(c: mktg.call.Call, root: str) -> mktg.output.Done needs { ground.c
     .{ json: std.json.encode(Learned { appended: row, file: "brand/learnings.md", dry_run: c.shared.dry }) }
 }
 
-/// The state of one brand file. A project that has no brand folder is told to make one.
+/// The state of one brand file. A project that has no brand folder is told to make one, and only then.
 priv fn state(root: str, name: str) -> core.brand.State needs { ground.hash.CommonCrypto, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
     let s = core.brand.state(root, core.brand.find(name) ?? fail core.not_found("brand/$name", []))?
-    if !s.exists && !core.disk.is_file("$root/brand/voice-profile.md") { fail core.not_found("brand/ directory", ["Run: mktg init", "This scaffolds the brand/ directory with template files"]) }
+    if !s.exists && !core.disk.is_folder("$root/brand") { fail core.not_found("brand/ directory", ["Run: mktg init", "This scaffolds the brand/ directory with template files"]) }
     s
 }
 
@@ -185,9 +184,9 @@ const SECTIONS: [str; 4] = ["colors", "typography", "visual", "visualBrandStyle"
 
 priv fn kit(c: mktg.call.Call, root: str) -> mktg.output.Done needs { ground.hash.CommonCrypto, ground.text.Icu, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
     let s = state(root, KIT)?
-    if !s.exists { fail core.not_found("brand/$KIT", ["Run: mktg init (scaffolds template)", "Or: mktg brand update --input '{\"creative-kit.md\": \"# Creative Kit\\n...\"}'"]) }
+    if !s.exists { fail core.not_found("brand/$KIT", ["Run /creative to make it, from their logo and pictures when they have some", "Or: mktg init (an empty one to fill in)"]) }
     if s.blank {
-        return .{ json: std.json.encode(NoKit { tokens: .None, source: KIT, freshness: .Template, completeness: 0, message: "creative-kit.md is still a template. Run /creative or /brand-kit-playground to populate it." }) }
+        return .{ json: std.json.encode(NoKit { tokens: .None, source: KIT, freshness: .Template, completeness: 0, message: "creative-kit.md is still a template. Run /creative to fill it in." }) }
     }
     let kit = core.kit.read(s.text)
     let all = ground.js.of(kit)

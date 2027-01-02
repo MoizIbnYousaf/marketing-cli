@@ -49,7 +49,7 @@ pub fn take(root: str, from: Around, step: Step, id: Option<str>, input: std.jso
         if !dry {
             // First what a second try finds and does not write again. The other way round, whoever is stopped between the
             // two has the result and has lost what it taught.
-            if done.row is .Some(row) { learn_once(root, row, from.blank)? }
+            if done.row is .Some(row) { core.brand.learn_once(root, row, from.blank)? }
             g.save(root, today)?
             if done.run is .Some(run) { core.runs.add(root, run)? }
         }
@@ -165,13 +165,6 @@ priv fn Move.learned(m: Move, r: Result, today: str) -> std.json.Value {
     ]
     for (name, text) in cells { cell.insert(name.clone(), flat.replace_all(text, { _ => " " }).replace("|", "/")) }
     ground.js.of(cell)
-}
-
-priv fn learn_once(root: str, row: std.json.Value, blank: str) needs { ground.files.Turns } fails { core.Refusal } {
-    let line = core.brand.learn(root, row, blank, true)?
-    let there = core.project.read_text(root, "brand/learnings.md")? ?? ""
-    for one in there.split("\n") { if ground.text.trim(one) == line { return } }
-    let _ = core.brand.learn(root, row, blank, false)?
 }
 
 /// What an approval mark covers: this move, who said yes, when, and these files.

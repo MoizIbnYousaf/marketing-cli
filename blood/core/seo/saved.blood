@@ -86,7 +86,7 @@ pub fn sync(root: str, mode: Apply) -> Synced needs { ground.files.Turns } fails
         let .Some(file) = core.brand.find("keyword-plan.md") else { fail core.not_found(PLAN, []) }
         let plan = core.brand.state(root, file)?
         if !plan.exists { fail core.not_found(PLAN, ["Run mktg init to scaffold brand files, or /seo-content to build the plan first"]) }
-        if plan.blank { fail core.invalid("$PLAN is still template content - refusing to merge into a template", ["Run /seo-content or /openseo to populate the plan first"]) }
+        if plan.blank { fail core.invalid("$PLAN is still template content - refusing to merge into a template", ["Run /seo-content to write the plan first"]) }
         let l = linked(root)?
         let section = section_of(s)
         let old = ground.rx.of(SECTION, "").first(plan.text, 0)

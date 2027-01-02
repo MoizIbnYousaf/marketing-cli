@@ -53,9 +53,12 @@ pub fn of(name: str, r: core.skills.Registry, apps: core.skills.Finder, services
         let state = core.brand.state(root, known)?
         if state.filled() { continue }
         s.missing.brand_files.push(file.clone())
-        s.remediation.push(if r.with("writes", file).get_cloned(0) is .Some(writer) {
-            if state.blank { "Run /$writer to populate $file (currently template)" } else { "Run /$writer to create $file" }
-        } else if state.blank { "Populate brand/$file (currently template content)" } else { "Create brand/$file (no skill writes this file; create manually)" })
+        s.remediation.push(if known.owner is .Some(writer) {
+            // Nobody is sent to the skill that they are reading.
+            if writer == name { "/$name writes $file itself. Start without it" }
+            else if state.blank { "Run /$writer to populate $file (currently template)" } else { "Run /$writer to create $file" }
+        } else if known.grows() { "$file fills with the work. Start without it${if state.remedy() is .Some(how) && !how.starts_with("mktg init") { ", and add what you learn: $how" } else { "" }}" }
+        else if state.blank { "Populate brand/$file (currently template content)" } else { "Create brand/$file (no skill writes this file; create manually)" })
     }
 
     let ours: Vec<core.catalogs.Service> = [c.clone() for c in services if core.shape.texts(c.entry, "skills").contains(name)]
