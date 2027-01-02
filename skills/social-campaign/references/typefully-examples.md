@@ -32,7 +32,7 @@ Detailed examples for every operation. See the Commands Reference in SKILL.md fo
 
 # Schedule for next slot. The first line answers NEEDS_YES, the second passes on the person's yes
 ./scripts/typefully.js drafts:create --text "Scheduled post" --schedule next-free-slot
-./scripts/typefully.js drafts:create --text "Scheduled post" --schedule next-free-slot --yes-by "<their name>" --said "<their words>"
+./scripts/typefully.js drafts:create --text "Scheduled post" --schedule next-free-slot --yes-by "<their name>" --said "<their words>" --yes-to <code from error.yes>
 
 # With tags
 ./scripts/typefully.js drafts:create --text "Marketing post" --tags marketing,product

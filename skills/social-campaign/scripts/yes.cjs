@@ -35,12 +35,12 @@ function take(argv) {
   const rest = [];
   let passed = null;
   for (let i = 0; i < argv.length; i++) {
-    const given = /^--(yes-by|said)(?:=([\s\S]*))?$/.exec(argv[i]);
+    const given = /^--(yes-by|yes-to|said)(?:=([\s\S]*))?$/.exec(argv[i]);
     if (!given) { rest.push(argv[i]); continue; }
-    passed ??= { by: '', said: '' };
+    passed ??= { by: '', said: '', to: '' };
     const next = argv[i + 1];
     const value = given[2] ?? (next !== undefined && !next.startsWith('--') ? argv[++i] : '');
-    passed[given[1] === 'said' ? 'said' : 'by'] = value;
+    passed[{ 'yes-by': 'by', 'yes-to': 'to', said: 'said' }[given[1]]] = value;
   }
   return { rest, passed };
 }
@@ -151,12 +151,20 @@ function granted({ root, skill, subject, say, about, leaves, argv, passed }) {
     const before = readRecord(root);
     const shown = readShown(shownFile);
     const changed = shown ? changedSince(shown, marks) : [];
-    const used = before.find((g) => g.covers.some((c) => covers.includes(c)));
+    const yesses = before.filter((g) => g.covers.some((c) => covers.includes(c)));
+    const used = yesses[0];
+    // Of exactly this, and another one after each yes. Only the answer that shows all of it has the code, so nobody can
+    // pass on a yes to something that was never shown, or run a refused command once more and get through.
+    const code = hashed(JSON.stringify([root, subject, covers, yesses.length])).slice(0, 8);
     let why = 'This needs a yes from the person.';
     if (passed) {
       why = faults(passed);
-      if (!why && changed.length) why = `This is not what they were asked about any more. Changed: ${changed.join(', ')}.`;
-      if (!why && !shown && used) why = `They said yes to this on ${used.when}, and a yes is good for one go. What came of it: ${String(used.outcome ?? '').replace(/\.$/, '')}.`;
+      if (!why && passed.to !== code) {
+        if (changed.length) why = `This is not what they were asked about any more. Changed: ${changed.join(', ')}.`;
+        else if (used) why = `They said yes to this on ${used.when}, and a yes is good for one go. What came of it: ${String(used.outcome ?? '').replace(/\.$/, '')}.`;
+        else if (!shown) why = 'They were not shown this yet, so there was nothing to say yes to.';
+        else why = 'The code of what they said yes to is missing or an old one. Run error.yes.command as it stands.';
+      }
       if (!why) {
         const given = { when: new Date().toISOString(), who: flat(passed.by), how: 'passed on by an agent', said: flat(passed.said), for: about, covers, outcome: STARTED };
         try { put(recordOf(root), { about: ABOUT, yes: [given, ...before] }); } catch (e) { throw stopped(`The yes could not be written down in ${recordOf(root)}: ${e.message}.`); }
@@ -166,10 +174,10 @@ function granted({ root, skill, subject, say, about, leaves, argv, passed }) {
     }
     // Without what was shown the next yes cannot be held against it, so that has to be written too.
     try { put(shownFile, marks); } catch (e) { throw stopped(`What you show them could not be written down: ${e.message}.`); }
-    const command = `${argv.map(word).join(' ')} ${WITH_YES}`;
+    const command = `${argv.map(word).join(' ')} ${WITH_YES} --yes-to ${code}`;
     throw new NeedsYes(
       `Nothing was sent. ${why} Show the person all of error.yes.leaves and ask: "${say}" When they say yes, pass it on with their name and their words.`,
-      { say, leaves, changed, command },
+      { say, leaves, changed, command, code },
     );
   });
 }

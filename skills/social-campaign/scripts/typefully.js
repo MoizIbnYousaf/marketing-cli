@@ -1345,6 +1345,7 @@ THE PERSON'S YES:
   Show the person all of error.yes.leaves, then run error.yes.command with:
     --yes-by <name>                          Who said yes
     --said <words>                           Their own words
+    --yes-to <code>                          What they said yes to. It stands in that command
   The yes covers exactly what was shown, once, and stands in marketing/yes.json. Run this from the project's folder.
 
 NOTE:

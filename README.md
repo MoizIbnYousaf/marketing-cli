@@ -308,7 +308,7 @@ That copies the 43 skills, including `/cmo`, into `~/.grok/skills/`. Each skill 
 
 The Bot runs `mktg` on that Linux computer. There is no launchd, no `pbcopy`, and no GUI clipboard. Hand-offs print the words and the link (`mktg outbox open <id> --dry-run --json`). A local schedule uses cron, a `systemd --user` timer, or a Grok Bot routine that runs `mktg outbox run --timer --json`.
 
-Nothing posts without the person's yes. The Bot shows the exact copy from `NEEDS_YES` (`error.yes.leaves`), waits for the person's own words, and only then runs `--yes-by` and `--said` with those words. A Grok Bot approval card is not that yes. The full flow is in [`skills/cmo/rules/grok-bot.md`](skills/cmo/rules/grok-bot.md). Who changes the template checks it with:
+Nothing posts without the person's yes. The Bot shows the exact copy from `NEEDS_YES` (`error.yes.leaves`), waits for the person's own words, and only then runs the command in `error.yes.command` with their name and those words. A Grok Bot approval card is not that yes. The full flow is in [`skills/cmo/rules/grok-bot.md`](skills/cmo/rules/grok-bot.md). Who changes the template checks it with:
 
 ```bash
 node scripts/build-grok-bot-template.mjs --check

@@ -80,6 +80,8 @@ async function typefully(t) {
   return { cwd, drafts, writes, ask: (...args) => run(TYPEFULLY, args, { cwd, env }), record: () => JSON.parse(fs.readFileSync(path.join(cwd, "marketing/yes.json"), "utf8")).yes };
 }
 const YES = ["--yes-by", "Ana Bell", "--said", "yes, put it out"];
+/** Their yes to what was asked, with the code of it. */
+const yesTo = (asked) => [...YES, "--yes-to", asked.json().error.yes.code];
 
 test("typefully.js publishes nothing without the person's yes, and then once", async (t) => {
   const s = await typefully(t);
@@ -88,7 +90,7 @@ test("typefully.js publishes nothing without the person's yes, and then once", a
   const { error } = asked.json();
   assert.equal(error.code, "NEEDS_YES");
   assert.deepEqual(error.yes.leaves, [{ what: "draft 101 (Typefully)", parts: { through: "Typefully", account: "Harbor @harbor (social set 7)", to: "x https://x.com/harbor", when: "now", text: "We open at seven." } }]);
-  assert.match(error.yes.command, /^node \S+typefully\.js drafts:publish 7 101 --yes-by "<their name>" --said "<their words>"$/);
+  assert.match(error.yes.command, /^node \S+typefully\.js drafts:publish 7 101 --yes-by "<their name>" --said "<their words>" --yes-to [0-9a-f]{8}$/);
   assert.deepEqual([s.writes, fs.existsSync(path.join(s.cwd, "marketing"))], [[], false]);
 
   for (const no of [["--yes-by", "Claude", "--said", "yes"], ["--yes-by", "Ana Bell"], ["--yes-by", "<their name>", "--said", "<their words>"], ["--yes-by", "the user", "--said", "ok"]]) {
@@ -98,17 +100,23 @@ test("typefully.js publishes nothing without the person's yes, and then once", a
 
   // Somebody changed it in Typefully between the question and the yes.
   s.drafts[101].platforms.x.posts[0].text = "We open at eight.";
-  const other = (await s.ask("drafts:publish", "7", "101", ...YES)).json().error;
-  assert.deepEqual([other.yes.changed, s.writes.length], [["draft 101 (Typefully): text"], 0]);
+  const other = await s.ask("drafts:publish", "7", "101", ...yesTo(asked));
+  assert.deepEqual([other.json().error.yes.changed, s.writes.length], [["draft 101 (Typefully): text"], 0]);
+  // The refused command once more, and a yes without the code: that they see it now makes no yes of an old one.
+  for (const old of [yesTo(asked), YES]) {
+    const refused = await s.ask("drafts:publish", "7", "101", ...old);
+    assert.match(refused.json().error.message, /missing or an old one/);
+  }
+  assert.equal(s.writes.length, 0);
 
-  const sent = await s.ask("drafts:publish", "7", "101", ...YES);
+  const sent = await s.ask("drafts:publish", "7", "101", ...yesTo(other));
   assert.equal(sent.code, 0, sent.out);
   assert.deepEqual(s.writes.map((w) => [w.method, w.body]), [["PATCH", { publish_at: "now" }]]);
   const [line] = s.record();
   assert.deepEqual([line.who, line.said, line.how, line.outcome, line.covers.length], ["Ana Bell", "yes, put it out", "passed on by an agent", "Typefully took it: published, draft 101.", 1]);
 
   s.drafts[101].status = "draft";
-  const again = await s.ask("drafts:publish", "7", "101", ...YES);
+  const again = await s.ask("drafts:publish", "7", "101", ...yesTo(other));
   assert.match(again.json().error.message, /good for one go/);
   assert.equal(s.writes.length, 1);
 });
@@ -125,16 +133,26 @@ test("typefully.js asks before a time, a link for everybody and new words in a s
     assert.deepEqual([asked.code, asked.json().error.code, s.writes.length], [2, "NEEDS_YES", 0], args.join(" "));
   }
   // The yes is for what was shown last, and that was another one.
-  assert.match((await s.ask(...create, "--schedule", later, ...YES)).json().error.message, /not what they were asked about/);
-  const sent = await s.ask(...create, "--schedule", later, ...YES);
+  const asked = await s.ask(...create, "--schedule", later, ...YES);
+  assert.match(asked.json().error.message, /not what they were asked about/);
+  const sent = await s.ask(...create, "--schedule", later, ...yesTo(asked));
   assert.deepEqual([sent.code, s.writes[0].body.publish_at], [0, later], sent.out);
-  assert.equal((await s.ask(...create, "--schedule", later, ...YES)).code, 2);
+  assert.equal((await s.ask(...create, "--schedule", later, ...yesTo(asked))).code, 2);
 
   // A try that fails uses the yes up as well, and the record says so.
-  await s.ask("drafts:create", "7", "--platform", "x", "--text", "Break.", "--schedule", "now");
-  const broken = await s.ask("drafts:create", "7", "--platform", "x", "--text", "Break.", "--schedule", "now", ...YES);
+  const shown = await s.ask("drafts:create", "7", "--platform", "x", "--text", "Break.", "--schedule", "now");
+  const broken = await s.ask("drafts:create", "7", "--platform", "x", "--text", "Break.", "--schedule", "now", ...yesTo(shown));
   assert.equal(broken.code, 1);
   assert.match(s.record()[0].outcome, /^It stopped: HTTP 500/);
+});
+
+test("typefully.js takes no yes to something that was never shown", async (t) => {
+  const s = await typefully(t);
+  for (const extra of [[], ["--yes-to", "0123abcd"]]) {
+    const first = await s.ask("drafts:publish", "7", "101", ...YES, ...extra);
+    assert.deepEqual([first.code, first.json().error.code, s.writes.length], [2, "NEEDS_YES", 0]);
+    if (!extra.length) assert.match(first.json().error.message, /not shown this yet/);
+  }
 });
 
 test("typefully.js asks for nothing when nothing goes out", async (t) => {

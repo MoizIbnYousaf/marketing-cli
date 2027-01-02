@@ -24,12 +24,20 @@ test "a post that was opened for them is asked about, and not opened a second ti
         let tmp = std.r#test.TempDir.with_prefix("opened")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = tmp.path()
-        let past = core.steps.from_now(-3_600_000)
+        // A second ago, so that it is still the day of the post just after midnight too.
+        let past = core.steps.from_now(-1_000)
         boxed(root, 1, "yours", past, "")?
         assert posts(root, root)?.next[0].ask == "Shall I open WhatsApp with the post for today?"
         boxed(root, 2, "yours", past, ",\"openedAt\":\"$past\"")?
         let step = posts(root, root)?.next[0].clone()
         assert step.how == "mktg outbox mark-sent 20261201-aaaaaaaaa2 --json" && step.ask == "Is the WhatsApp post \"Words 2\" out?" && step.who == "person" && step.why.starts_with("I opened it for you on ")
+        assert core.sending.needs(root, root)?.view_of().any({ l => l.ends_with("Ask if it is out, then: mktg outbox mark-sent 20261201-aaaaaaaaa2 --json") })
+        // Its day being over changes nothing: nobody is asked to press again.
+        let before = core.steps.from_now(-172_800_000)
+        boxed(root, 1, "yours", before, ",\"openedAt\":\"$before\"")?
+        boxed(root, 2, "yours", before, ",\"openedAt\":\"$before\"")?
+        let asks = [s.ask.clone() for s in posts(root, root)?.next]
+        assert asks.len() == 1 && asks[0].ends_with(" out?") && !core.sending.needs(root, root)?.view_of().any({ l => l.contains("still wait") })
     }
 }
 

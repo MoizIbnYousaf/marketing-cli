@@ -64,7 +64,7 @@ Use `must` for one or two at most: whoever fails it is left out. Read the senten
 
 ## Find
 
-`mktg leads find "20 roasters in Ontario that sell online" --dry-run --json` shows how the sentence was read and what it costs. Correct a word with `--input`, then run it without `--dry-run`. It stops with `NEEDS_YES`: show the person what it names and the price, and after their yes run the command it suggests, with `--yes-by` and `--said`. Nothing is saved before `mktg leads keep`.
+`mktg leads find "20 roasters in Ontario that sell online" --dry-run --json` shows how the sentence was read and what it costs. Correct a word with `--input`, then run it without `--dry-run`. It stops with `NEEDS_YES`: show the person what it names and the price, and after their yes run the command it suggests as it stands, with their name and their words in it. Nothing is saved before `mktg leads keep`.
 
 - Other ways to begin, with `way`: `similar` (companies like their best customer), `news` (a topic), `people` (a role).
 - Search for the page that lists them, not for the thought behind it. "Indie developer tools" finds lists, "tools by founders without marketing" does not. The checks sort out the rest.

@@ -20455,7 +20455,7 @@ Use `must` for one or two at most: whoever fails it is left out. Read the senten
 
 ## Find
 
-`mktg leads find "20 roasters in Ontario that sell online" --dry-run --json` shows how the sentence was read and what it costs. Correct a word with `--input`, then run it without `--dry-run`. It stops with `NEEDS_YES`: show the person what it names and the price, and after their yes run the command it suggests, with `--yes-by` and `--said`. Nothing is saved before `mktg leads keep`.
+`mktg leads find "20 roasters in Ontario that sell online" --dry-run --json` shows how the sentence was read and what it costs. Correct a word with `--input`, then run it without `--dry-run`. It stops with `NEEDS_YES`: show the person what it names and the price, and after their yes run the command it suggests as it stands, with their name and their words in it. Nothing is saved before `mktg leads keep`.
 
 - Other ways to begin, with `way`: `similar` (companies like their best customer), `news` (a topic), `people` (a role).
 - Search for the page that lists them, not for the thought behind it. "Indie developer tools" finds lists, "tools by founders without marketing" does not. The checks sort out the rest.
@@ -23641,7 +23641,7 @@ Use an external OpenSEO account only when the person already keeps scheduled tra
 | Backlinks & authority | `mktg seo links` (treg/DataForSEO) + optional Moz v3 (`MOZ_API_TOKEN`) | `get_backlinks_profile` |
 | Competitor discovery & comparison | `mktg seo others --find --seeds "..."`, `mktg seo others` | `find_serp_competitors` |
 | Local Maps geo-grid & SoLV | `mktg seo local status\|grid\|save\|run` | OpenSEO local tools |
-| Notify Bing, Yandex, Yep of updates | `mktg seo indexnow setup\|check\|submit --confirm`, free | `submit_indexnow_urls` |
+| Notify Bing, Yandex, Yep of updates | `mktg seo indexnow setup\|check\|submit`, free. submit asks for a yes | `submit_indexnow_urls` |
 | Editorial HTML report & research log | `mktg seo report` (writes to `made/`), `mktg seo research-log` | OpenSEO shared reports |
 
 What the numbers mean for the work belongs to another skill: `seo-content` picks searches and builds pages, `seo-audit` handles faults, `off-page-seo` handles links, `competitive-intel` handles competitors, `ai-seo` handles AI answers.
@@ -23682,7 +23682,7 @@ At most 200 rows. Leave out what is not known. Searches saved in OpenSEO merge i
 
 - Hosted OAuth in an agent app: sign in to `https://app.openseo.so/mcp` when prompted.
 - Headless API key: set `OPENSEO_API_KEY` in the environment, never in the repository.
-- Self-hosted server: set `OPENSEO_MCP_URL`.
+- Self-hosted server: set `OPENSEO_MCP_URL` in the shell. An address in the project's `.env.local` does not count.
 - Bind once: `mktg seo link-project --input '{"projectId":"...","domain":"example.com"}' --confirm --json`.
 
 ## Anti-Patterns
@@ -24255,7 +24255,7 @@ mktg catalog info postiz --json --fields configured,missing_envs,resolved_base
 mktg publish --adapter postiz --list-integrations --json
 ```
 
-- `configured: false`: say which keys `missing_envs` names. The person sets `POSTIZ_API_KEY`, and `POSTIZ_API_BASE` for a Postiz of their own (without it: `https://api.postiz.com`). Never ask for the key in the chat. Until then the posts can wait as files, or go out by `direct`.
+- `configured: false`: say which keys `missing_envs` names. The person sets `POSTIZ_API_KEY`, and `POSTIZ_API_BASE` in the shell for a Postiz of their own (without it: `https://api.postiz.com`). Never ask for the key in the chat. Until then the posts can wait as files, or go out by `direct`.
 - `mktg publish --adapter postiz --diagnose --json` says what is wrong when the key is set and the list still fails.
 - Read the list fresh each time. A channel's `id` changes when they connect it again.
 
@@ -29240,7 +29240,7 @@ Do not check by hand what it covers: titles, descriptions, headings, dead links,
 | Keyword cannibalization | `mktg seo cannibal --json` (multi-URL GSC queries and oscillating rank snapshots) |
 | Search click drop/win alerts | `mktg seo alerts --json` (2-day hysteresis state machine over daily clicks) |
 | Local Maps rankings | `mktg seo local status --json` / `mktg seo local grid` (3x3, 5x5, 7x7 spherical geo-grid) |
-| Instant Bing/Yandex/Yep ping | `mktg seo indexnow setup\|check\|submit --confirm --json` |
+| Instant Bing/Yandex/Yep ping | `mktg seo indexnow setup\|check\|submit --json`, and submit asks for a yes |
 | Client-ready HTML report | `mktg seo report --json` (writes strict-CSP self-contained HTML into `made/` for Studio) |
 | Field CWV for real users | [PageSpeed Insights](https://pagespeed.web.dev): LCP under 2.5 s, INP under 200 ms, CLS under 0.1 |
 | Rich results eligibility | [Rich Results Test](https://search.google.com/test/rich-results) |
@@ -30989,7 +30989,7 @@ If you change only one account’s text in a multi-platform draft, pass `--platf
 
 ### Scheduling & Publishing
 
-**The person's yes:** `drafts:publish`, `drafts:schedule`, `--schedule`, `--share` and new words in a scheduled post answer `NEEDS_YES` (exit 2) and send nothing. Show the person all of `error.yes.leaves` and ask `error.yes.say`. After their yes run `error.yes.command` from the project's folder, with their name in `--yes-by` and their own words in `--said`. The yes covers exactly what was shown, once, and stands in `marketing/yes.json`. Ask about one post at a time.
+**The person's yes:** `drafts:publish`, `drafts:schedule`, `--schedule`, `--share` and new words in a scheduled post answer `NEEDS_YES` (exit 2) and send nothing. Show the person all of `error.yes.leaves` and ask `error.yes.say`. After their yes run `error.yes.command` from the project's folder, with their name in `--yes-by` and their own words in `--said`, and leave its `--yes-to` as it is. The yes covers exactly what was shown, once, and stands in `marketing/yes.json`. Ask about one post at a time.
 
 **Safety note**: These commands require `--use-default` when using the default social set with a single argument (to prevent accidental operations from ambiguous syntax).
 
@@ -31083,7 +31083,7 @@ Detailed examples for every operation. See the Commands Reference in SKILL.md fo
 
 # Schedule for next slot. The first line answers NEEDS_YES, the second passes on the person's yes
 ./scripts/typefully.js drafts:create --text "Scheduled post" --schedule next-free-slot
-./scripts/typefully.js drafts:create --text "Scheduled post" --schedule next-free-slot --yes-by "<their name>" --said "<their words>"
+./scripts/typefully.js drafts:create --text "Scheduled post" --schedule next-free-slot --yes-by "<their name>" --said "<their words>" --yes-to <code from error.yes>
 
 # With tags
 ./scripts/typefully.js drafts:create --text "Marketing post" --tags marketing,product
@@ -32734,6 +32734,7 @@ THE PERSON'S YES:
   Show the person all of error.yes.leaves, then run error.yes.command with:
     --yes-by <name>                          Who said yes
     --said <words>                           Their own words
+    --yes-to <code>                          What they said yes to. It stands in that command
   The yes covers exactly what was shown, once, and stands in marketing/yes.json. Run this from the project's folder.
 
 NOTE:
@@ -33019,12 +33020,12 @@ function take(argv) {
   const rest = [];
   let passed = null;
   for (let i = 0; i < argv.length; i++) {
-    const given = /^--(yes-by|said)(?:=([\s\S]*))?$/.exec(argv[i]);
+    const given = /^--(yes-by|yes-to|said)(?:=([\s\S]*))?$/.exec(argv[i]);
     if (!given) { rest.push(argv[i]); continue; }
-    passed ??= { by: '', said: '' };
+    passed ??= { by: '', said: '', to: '' };
     const next = argv[i + 1];
     const value = given[2] ?? (next !== undefined && !next.startsWith('--') ? argv[++i] : '');
-    passed[given[1] === 'said' ? 'said' : 'by'] = value;
+    passed[{ 'yes-by': 'by', 'yes-to': 'to', said: 'said' }[given[1]]] = value;
   }
   return { rest, passed };
 }
@@ -33135,12 +33136,20 @@ function granted({ root, skill, subject, say, about, leaves, argv, passed }) {
     const before = readRecord(root);
     const shown = readShown(shownFile);
     const changed = shown ? changedSince(shown, marks) : [];
-    const used = before.find((g) => g.covers.some((c) => covers.includes(c)));
+    const yesses = before.filter((g) => g.covers.some((c) => covers.includes(c)));
+    const used = yesses[0];
+    // Of exactly this, and another one after each yes. Only the answer that shows all of it has the code, so nobody can
+    // pass on a yes to something that was never shown, or run a refused command once more and get through.
+    const code = hashed(JSON.stringify([root, subject, covers, yesses.length])).slice(0, 8);
     let why = 'This needs a yes from the person.';
     if (passed) {
       why = faults(passed);
-      if (!why && changed.length) why = `This is not what they were asked about any more. Changed: ${changed.join(', ')}.`;
-      if (!why && !shown && used) why = `They said yes to this on ${used.when}, and a yes is good for one go. What came of it: ${String(used.outcome ?? '').replace(/\.$/, '')}.`;
+      if (!why && passed.to !== code) {
+        if (changed.length) why = `This is not what they were asked about any more. Changed: ${changed.join(', ')}.`;
+        else if (used) why = `They said yes to this on ${used.when}, and a yes is good for one go. What came of it: ${String(used.outcome ?? '').replace(/\.$/, '')}.`;
+        else if (!shown) why = 'They were not shown this yet, so there was nothing to say yes to.';
+        else why = 'The code of what they said yes to is missing or an old one. Run error.yes.command as it stands.';
+      }
       if (!why) {
         const given = { when: new Date().toISOString(), who: flat(passed.by), how: 'passed on by an agent', said: flat(passed.said), for: about, covers, outcome: STARTED };
         try { put(recordOf(root), { about: ABOUT, yes: [given, ...before] }); } catch (e) { throw stopped(`The yes could not be written down in ${recordOf(root)}: ${e.message}.`); }
@@ -33150,10 +33159,10 @@ function granted({ root, skill, subject, say, about, leaves, argv, passed }) {
     }
     // Without what was shown the next yes cannot be held against it, so that has to be written too.
     try { put(shownFile, marks); } catch (e) { throw stopped(`What you show them could not be written down: ${e.message}.`); }
-    const command = `${argv.map(word).join(' ')} ${WITH_YES}`;
+    const command = `${argv.map(word).join(' ')} ${WITH_YES} --yes-to ${code}`;
     throw new NeedsYes(
       `Nothing was sent. ${why} Show the person all of error.yes.leaves and ask: "${say}" When they say yes, pass it on with their name and their words.`,
-      { say, leaves, changed, command },
+      { say, leaves, changed, command, code },
     );
   });
 }

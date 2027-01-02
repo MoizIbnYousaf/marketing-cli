@@ -81,10 +81,12 @@ pub fn needs(home: str, root: str) -> Vec<str> needs { Both } fails { core.Refus
     let now = posting(home, root)?
     let out: Vec<str> = [p.told(says) for (p, says) in now.stuck]
     for l in core.studio.left(home, root)? { out.push(l.told("mktg studio --json")) }
-    let old = [p.clone() for p in now.theirs if p.is_day_over()]
+    let old = [p.clone() for p in now.theirs if p.is_day_over() && p.opened_at is .None]
     old.sort_by({ a, b => a.leaves_at().cmp(b.leaves_at()) })
     if old.len() > 1 { out.push("${old.len()} posts still wait for the person to press, the first since ${core.areas.on_day(old[0].send_at)}. Ask once if they should still go out: mktg outbox --json") }
     for p in now.theirs {
+        // Opened a second time it could go out twice.
+        if p.opened_at is .Some(at) { out.push("The ${p.platform} post was opened for the person on ${core.areas.at_time(at)}. Ask if it is out, then: mktg outbox mark-sent ${p.id} --json"); continue }
         if p.is_day_over() && old.len() > 1 { continue }
         let how = if p.state == .Yours { "sends it themselves" } else if p.is_nobodys() { "has to connect the place first" } else { "has to sign in again as ${p.account.name} first" }
         let day = if p.is_day_over() { "The ${p.platform} post of ${core.areas.on_day(p.send_at)} still waits" } else { "It is the day of the ${p.platform} post" }
