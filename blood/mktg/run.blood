@@ -11,7 +11,8 @@ struct Before { last_run: Option<str>, last_event: Option<str>, last_result: Opt
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
 struct Answer {
-    skill: str, content: Option<str>, prerequisites: core.ready.Status, logged_at: Option<str>, event: str, result: Option<str>, writes: Option<Vec<str>>
+    /// `folder`: where its references, scripts and templates are. The text names them from there.
+    skill: str, folder: str, content: Option<str>, prerequisites: core.ready.Status, logged_at: Option<str>, event: str, result: Option<str>, writes: Option<Vec<str>>
     context: Option<Context>, brief: Option<core.growth.Brief>, prior_runs: Before, learning_appended: Option<str>
 }
 
@@ -42,7 +43,8 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fail
     }
 
     let finder = core.skills.finder(mktg.place.home(), mktg.place.Package.root())
-    let path = "${finder.found_in(root, name, entry).path}/SKILL.md"
+    let folder = finder.found_in(root, name, entry).path
+    let path = "$folder/SKILL.md"
     let content = core.disk.text(path)? ?? fail mktg.skills.explained(if finder.has_ours(name) { core.not_found("SKILL.md for '$name'", ["mktg list --json", "mktg update --json"]) } else {
         core.not_found("The folder of '$name', a skill this project added", [
             "mktg skill unregister $name --confirm", "Then register it where it is now, inside the project: mktg skill register <folder> --json"
@@ -69,7 +71,7 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fail
     // The skill is worth reading without it, and `mktg grow` says what is wrong with a plan that cannot be read.
     let brief: Option<core.growth.Brief> = if c.has("--with-context") { try { core.growth.load(root)?.brief(name) } catch { core.Refusal { .. } => .None } } else { .None }
     let a = Answer {
-        skill: name.clone(), event, result, writes, context, prior_runs: before, learning_appended: learned
+        skill: name.clone(), folder, event, result, writes, context, prior_runs: before, learning_appended: learned
         // The agent has just done the work: 10 to 16 KB of it once more tell it nothing.
         content: if asked.completes && !c.has("--with-skill") { .None } else { .Some(content) }
         prerequisites: if brief is .Some(_) { needs.without_brand() } else { needs }, brief, logged_at: if c.shared.dry { .None } else { .Some(now) }

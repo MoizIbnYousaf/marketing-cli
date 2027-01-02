@@ -67,30 +67,44 @@ priv fn short(c: std.json.Value) -> std.json.Value {
     out.finish()
 }
 
-/// `"issues": "Issue[] \u{2014} what was found"` in its parts. A type of several words in quotes also
-/// comes as a list of them.
+/// `"issues": "Issue[] - what was found"` in its parts. A type of several words in quotes also comes as a list of them.
 priv fn answer_of(c: std.json.Value) -> std.json.Value {
     let quoted = ground.rx.of("'([^']+)'", "g")
     let out: Vec<std.json.Value> = []
     if c.get_view("output") is .Some(.Object { keys, values }) {
         for i in 0..keys.len() {
-            let said = values[i].as_str() ?? ""
-            let nested = keys[i].contains(".")
-            let parts: Option<u64> = if ground.text.place(said, "\u{2014}") is .Some(at) && at > 0 { .Some(at) } else { .None }
+            let (kind, about) = in_two(values[i].as_str() ?? "")
             let one = std.json.object()
             one.push("field", .Str { value: keys[i].clone() })
-            let kind = match parts {
-                .Some(at) => ground.text.trim(said[0..at])
-                .None => if nested { said.split(" ").get_cloned(0) ?? "unknown" } else { "unknown" }
-            }
             let words: Vec<std.json.Value> = []
-            if parts is .Some(_) || nested { for f in quoted.all(kind) { words.push(.Str { value: f.text(kind, 1) }) } }
+            for f in quoted.all(kind) { words.push(.Str { value: f.text(kind, 1) }) }
             one.push("type", .Str { value: kind })
-            one.push("description", .Str { value: match parts { .Some(at) => ground.text.trim(said[at + 3..said.len()]), .None => said } })
-            one.push(if nested { "nested" } else { "required" }, .Bool { value: true })
+            one.push("description", .Str { value: about })
+            one.push(if keys[i].contains(".") { "nested" } else { "required" }, .Bool { value: true })
             if words.len() > 1 { one.push("enumValues", ground.js.list(words)) }
             out.push(one.finish())
         }
     }
     ground.js.list(out)
+}
+
+/// The type ends at the first " - " or ": " that is in no brackets. A text that starts with no type has "unknown" for it.
+fn in_two(said: str) -> (str, str) {
+    let depth: i64 = 0
+    let quote = false
+    let (end, next) = (said.len(), said.len())
+    for i in 0..said.len() {
+        let b = said.byte(i)
+        if b == '\'' { quote = !quote }
+        if quote { continue }
+        if b == '{' || b == '[' || b == '(' || b == '<' { depth += 1 } else if b == '}' || b == ']' || b == ')' || b == '>' { depth -= 1 }
+        else if depth == 0 && (said[i..said.len()].starts_with(": ") || said[i..said.len()].starts_with(" - ")) { end = i; next = i + if b == ':' { 2 } else { 3 }; break }
+    }
+    let kind = said[0..end].clone()
+    if is_type(kind) { (kind, said[next..said.len()].clone()) } else { ("unknown", said.clone()) }
+}
+/// Words that stand for a kind of value, with "|" between them: `string | null`, `'yes' | 'no'`, `{id, name}[]`, `Post?`.
+priv fn is_type(kind: str) -> bool {
+    let bare = ground.rx.of(r"'[^']*'|\{.*\}|\[.*\]|<.*>|\(.*\)", "g").replace_all(kind, { _ => "#" })
+    ground.rx.of(r"^(?:#|\d+|[A-Z][A-Za-z]+|string|number|boolean|object|null|unknown|array|true|false|integer|any)#*\??(?: ?\| ?(?:#|\d+|[A-Z][A-Za-z]+|string|number|boolean|object|null|unknown|array|true|false|integer|any)#*\??)*$", "").test(bare)
 }

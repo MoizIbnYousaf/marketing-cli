@@ -44,3 +44,54 @@ test "the embedded CLI schema matches the checked-in pack after a rebuild" {
         assert same
     }
 }
+
+/// A printed line as a shell takes it apart, up to the first pipe or file. `eaten`: a $ that the shell would replace.
+struct Line { words: Vec<str>, eaten: bool }
+priv fn taken_apart(line: str) -> Line {
+    let words: Vec<str> = []
+    let (word, quote, open): (str, u8, bool) = ("", 0, false)
+    let eaten = false
+    for i in 0..line.len() {
+        let b = line.byte(i)
+        if quote != 0 && b == quote { quote = 0; continue }
+        if quote != '\'' && b == '$' { eaten = true }
+        if quote == 0 {
+            if b == '"' || b == '\'' { quote = b; open = true; continue }
+            if b == ' ' { if open || word != "" { words.push(word.clone()) }; word = ""; open = false; continue }
+            if ["|", "<", "&", ";"].any({ c => c.byte(0) == b }) && word == "" { break }
+        }
+        word.push(line[i..i + 1])
+    }
+    if open || word != "" { words.push(word) }
+    .{ words, eaten }
+}
+
+test "every example in the help can be typed as it is printed: its flags, its --fields and its JSON are right" {
+    provide { std.os.Libc, std.sys.Host, ground.cmem.CMemory, mktg.inside.Files } {
+        let pack = mktg.inside.files()
+        let (wrong, seen): (Vec<str>, u64) = ([], 0)
+        for name in mktg.inside.commands(pack) {
+            let .Some(command) = mktg.inside.command(pack, name) else { continue }
+            let examples = core.shape.list(command, "examples")
+            for s in core.shape.list(command, "subcommands") { for e in core.shape.list(s, "examples") { examples.push(e.clone()) } }
+            for e in examples {
+                let line = core.shape.said(e, "args")
+                let Line { words, eaten } = taken_apart(line)
+                seen += 1
+                if eaten { wrong.push("$line: the shell replaces what follows the dollar sign") }
+                if words.len() < 2 || words[0] != "mktg" || words[1] != name { continue }
+                let args = words[2..words.len()].to_vec()
+                for f in mktg.flags.check(command, args).unknown { wrong.push("$line: $f is unknown") }
+                let sub: Option<std.json.Value> = if args.len() > 0 { mktg.inside.subcommand(command, args[0]) } else { .None }
+                for i in 0..args.len() {
+                    if i + 1 == args.len() { break }
+                    let value = args[i + 1]
+                    if args[i] == "--input" && (value.starts_with("{") || value.starts_with("[")) && (try { let _ = ground.js.parse(value)?; true } catch { std.json.Bad { .. } => false }) == false { wrong.push("$line: that is no JSON") }
+                    if args[i] == "--fields" { for f in value.split(",") { if !mktg.fields.is_named(sub ?? command, f) { wrong.push("$line: no field $f") } } }
+                }
+            }
+        }
+        assert seen > 200
+        if !wrong.is_empty() { assert std.text.join(wrong, "\n") == "" }
+    }
+}

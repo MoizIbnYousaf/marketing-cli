@@ -1,6 +1,6 @@
 ---
 name: send-email
-description: "Send transactional or campaign email via Resend: single sends, broadcasts, webhooks, bounces, SPF/DKIM/DMARC, and spam fixes. Answers: safe from duplicates and deliverable? For sequences or newsletters, see email-sequences."
+description: "Send email via Resend: one email, a campaign to a list, webhooks, bounces, SPF/DKIM/DMARC, and mail that lands in spam or never arrives. Answers: safe from duplicates and deliverable? For sequences or newsletters, see email-sequences."
 category: distribution
 layer: distribution
 tier: must-have

@@ -1,6 +1,6 @@
 ---
 name: openseo
-description: "Run native mktg seo first (CWV --render, IndexNow, metrics, opportunities, cannibalization, local grids, HTML reports) and connect hosted OpenSEO only when requested. For keywords/content, see seo-content."
+description: "Find out where you stand on Google: what people find you for, how many search for a word, your place in the results and on the map, who links to you, and how fast your website loads. Free checks of your own site come first, and hosted OpenSEO only when asked. Answers: where do we rank, and why is my site slow? For a site that Google does not show, see seo-audit. For keywords/content, see seo-content."
 category: seo
 tier: nice-to-have
 layer: strategy

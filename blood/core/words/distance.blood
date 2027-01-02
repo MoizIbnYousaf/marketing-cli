@@ -1,17 +1,30 @@
 namespace core.words
 
-/// How many letters to change, add or take away to get from one word to the other.
+/// How many letters to change, add, take away or swap with the next one to get from one word to the other.
 pub fn distance(a: str, b: str) -> u64 {
+    let older: Vec<u64> = []
     let row: Vec<u64> = [i for i in 0..=b.len()]
     for i in 1..=a.len() {
-        let before = row[0]
-        row[0] = i
+        let now: Vec<u64> = [i]
         for j in 1..=b.len() {
-            let above = row[j]
-            let swap = before + (if a.byte(i - 1) == b.byte(j - 1) { 0 } else { 1 })
-            row[j] = std.num.min(std.num.min(above + 1, row[j - 1] + 1), swap)
-            before = above
+            let least = std.num.min(std.num.min(row[j] + 1, now[j - 1] + 1), row[j - 1] + (if a.byte(i - 1) == b.byte(j - 1) { 0 } else { 1 }))
+            if i > 1 && j > 1 && a.byte(i - 1) == b.byte(j - 2) && a.byte(i - 2) == b.byte(j - 1) { least = std.num.min(least, older[j - 2] + 1) }
+            now.push(least)
         }
+        older = row
+        row = now
     }
     row[b.len()]
+}
+
+/// The one of `names` that was probably meant. In a short word one slip makes another word, so there only one counts.
+pub fn meant(typed: str, names: [str]) -> Option<str> {
+    let most: u64 = if typed.len() <= 5 { 1 } else if typed.len() <= 8 { 2 } else { 3 }
+    let found: Option<str> = .None
+    for n in names {
+        let d = distance(typed, n)
+        if d <= most && d > 0 { most = d - 1; found = .Some(n.clone()) }
+        if most == 0 { break }
+    }
+    found
 }

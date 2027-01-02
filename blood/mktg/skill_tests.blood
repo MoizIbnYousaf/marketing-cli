@@ -24,3 +24,17 @@ test "a run is written down only for a skill that there is, and a registered one
         }
     }
 }
+
+test "a skill says in which folder its scripts and references are" {
+    provide { std.os.Libc, std.sys.FsSys, std.sys.Host, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, mktg.place.Files, mktg.inside.Files, core.Stock.None } {
+        let tmp = std.r#test.TempDir.with_prefix("mktg-skill-folder")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let package = std.path.normalize(std.path.join(std.sys.cwd()?, ".."))
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "${tmp.path()}/home")])?), mktg.place.At(.Some(package.clone()), "", "", "") } {
+            for json in [run(call(tmp.path(), ["info", "social-campaign"]))?.json, mktg.run.run(call(tmp.path(), ["social-campaign"]))?.json] {
+                let folder = core.shape.said(ground.js.parse(json)?, "folder")
+                assert folder == "$package/skills/social-campaign" && core.disk.is_file("$folder/scripts/typefully.js")
+            }
+        }
+    }
+}

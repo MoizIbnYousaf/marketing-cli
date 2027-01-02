@@ -15,23 +15,28 @@ pub struct Skill {
     pub sections: Vec<core.pages.Section>
 }
 
-/// A command of mktg, an action of Studio or a question for a source.
+/// An action of Studio or a question for a source.
 pub struct Tool { pub name: str, pub does: str, pub words: str }
+
+/// How sure it is that a skill is the one that was meant.
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "lowercase")
+pub enum Confidence { High, Medium, Low, None }
 
 pub struct Place {
     pub skill: u64
+    /// 1 is a request in the very words people use for it. What the skill says about itself adds to that.
     pub score: f64
     /// What people say for it that is in the request, most of it at least.
     pub asks: Vec<Ask>
-    pub whole_ask: bool
-    /// How much of the request the skill says it is about, from 0 to 1.
-    pub covers: f64
-    /// How many words of the request carry a meaning.
-    pub words: u64
-    /// Of the skill, the best one first.
-    pub sections: Vec<u64>
+    /// How much of the request is the one thing people say that is nearest to it, from 0 to 1.
+    pub like: f64
+    /// Against the next one.
+    pub confidence: Confidence
+    /// Of the skill, the best one first. Only the first places are read that far.
+    pub sections: Vec<u64> = []
     /// The first section was chosen because of what people say for it.
-    pub sure: bool
+    pub sure: bool = false
 }
 
 /// A word that few texts hold says more than one that is everywhere.
@@ -91,80 +96,125 @@ priv fn best_sections(sections: [core.pages.Section], rows: [Vec<f64>], asked: [
     [all[i].0 for i in 0..std.num.min(3u64, all.len())]
 }
 
-/// One thing people say, held against the request.
-struct Heard { ask: Ask, whole: bool, enough: bool, value: f64 }
+/// One thing people say, held against the request. `like`: how much of both is the same, `share`: how much of what people say is in it.
+struct Heard { ask: Ask, words: Vec<str>, like: f64, share: f64 }
+
+/// A skill in the words that count: how often each is in there, and what people say for it.
+struct Profile { times: std.BTreeMap<str, f64>, asks: Vec<(Ask, str, Vec<str>)> }
+
+priv fn Profile.add(mut p: Profile, words: [str], n: f64) { for w in words { p.times.insert(w.clone(), (p.times.get_cloned(w) ?? 0.0) + n) } }
+
+priv fn profile(k: core.meant.Words, s: Skill) -> Profile needs { ground.text.Icu } {
+    let p = Profile { times: std.BTreeMap.new(), asks: [] }
+    for a in s.asks {
+        let plain = core.meant.plain(a.say)
+        let words = k.of(plain)
+        p.add(words, 1.0)
+        p.asks.push((a.clone(), plain, words))
+    }
+    p.add(k.of(core.meant.plain("${s.name.replace("-", " ")}. ${s.about}")), 2.0)
+    p.add(k.of(core.meant.plain(s.lent)), 0.5)
+    p
+}
+
+/// How many skills have each word.
+struct Common { words: core.meant.Words, holding: std.BTreeMap<str, u64>, skills: u64 }
+
+priv fn Common.weight(c: Common, w: str) -> f64 {
+    if c.words.is_small(w) { return 0.04 }
+    rarity(c.skills, c.holding.get_cloned(w) ?? 0) * (if c.words.is_light(w) { 0.5 } else { 1.0 })
+}
+
+/// A word of the request that no skill knows makes each of them less likely.
+const STRANGE: f64 = 0.54
+/// How much the other words of the request take from what people say: nobody uses only those words.
+const BESIDE: f64 = 0.3
+/// The CMO takes what belongs to nobody else, so its words are wide. A skill that is as close comes first.
+const WIDE: f64 = 0.88
+const WIDEST: str = "cmo"
 
 /// The skills that have something of the request, the closest first.
 pub fn skills(request: str, all: [Skill]) -> Vec<Place> needs { ground.text.Icu } {
-    let words = core.ask.words(request)
-    let n = words.len()
-    let spoken = core.ask.plain(request)
-    let no = core.ask.says_no(spoken)
+    let k = core.meant.known()
+    let spoken = core.meant.request(request)
+    let words = k.of(spoken)
+    let profiles = [profile(k, s) for s in all]
+    let holding: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for p in profiles { for (w, _) in p.times.entries_cloned() { holding.insert(w.clone(), (holding.get_cloned(w) ?? 0) + 1) } }
+    let common = Common { words: k, holding, skills: all.len() }
+    let known = 0.0
+    let strange = 0.0
+    for w in words { if common.holding.contains(w) { known += common.weight(w) } else if !common.words.is_light(w) { strange += STRANGE } }
 
-    // What each says of itself, what others say of it, and its headings: how often each word is in there.
-    let own: Vec<Vec<u64>> = []
-    let lent: Vec<Vec<u64>> = []
-    let titles: Vec<Vec<u64>> = []
-    let rows: Vec<Vec<Vec<f64>>> = []
-    for s in all {
-        let said: Vec<str> = [s.name.replace("-", " ")]
-        for a in s.asks { said.push(a.say.clone()) }
-        said.push(s.about.clone())
-        let mine = std.text.lower(std.text.join(said, ". "))
-        let theirs = std.text.lower(s.lent)
-        let heads = std.text.lower(std.text.join([p.title.clone() for p in s.sections if !housekeeping(p.title)], ". "))
-        own.push([w.count(mine) for w in words])
-        lent.push([w.count(theirs) for w in words])
-        titles.push([w.count(heads) for w in words])
-        rows.push([times(words, p) for p in s.sections])
-    }
-    let rare: Vec<f64> = []
-    let rare_in_text: Vec<f64> = []
-    for w in 0..n {
-        let holding: u64 = 0
-        let (sections, with): (u64, u64) = (0, 0)
-        for i in 0..all.len() {
-            if own[i][w] + lent[i][w] > 0 { holding += 1 }
-            sections += rows[i].len()
-            for row in rows[i] { if row[w] > 0.0 { with += 1 } }
-        }
-        rare.push(rarity(all.len(), holding))
-        rare_in_text.push(rarity(sections, with))
-    }
-    let everything = 0.0
-    for r in rare { everything += r }
-
-    let places: Vec<Place> = []
+    let places: Vec<(Place, Vec<Heard>)> = []
     for i in by_name(all) {
-        let s = all[i]
-        let heard = heard(s.asks, words, rare, spoken, no)
-        let known = 0.0
-        let profile = 0.0
-        let said = 0.0
-        for w in 0..n {
-            if own[i][w] + lent[i][w] + titles[i][w] > 0 { known += rare[w] }
-            profile += rare[w] * enough((2 * own[i][w] + lent[i][w]).to_f64())
-            let most = 0.0
-            for row in rows[i] { most = std.f64.max(most, rare_in_text[w] * enough(row[w])) }
-            said += most
+        let heard: Vec<Heard> = []
+        for (ask, plain, said) in profiles[i].asks {
+            if !is_meant(spoken, plain) { continue }
+            let same = 0.0
+            let whole = 0.0
+            for w in said { whole += common.weight(w); if words.contains(w) { same += common.weight(w) } }
+            if same > 0.1 { heard.push(Heard { ask: ask.clone(), words: said.clone(), like: same / (whole + BESIDE * (known - same) + strange), share: same / whole }) }
         }
-        let covers = if everything == 0.0 { 0.0 } else { known / everything }
-        let best = 0.0
-        for row in rows[i] { best = std.f64.max(best, weighed(rare_in_text, row)) }
-        let first = if heard.len() > 0 { heard[0].value } else { 0.0 }
-        let score = (1.2 * first + 1.2 * profile + 0.7 * best + 0.3 * said) * (0.7 + 0.3 * covers)
-        if !(score > 0.0) { continue }
-
-        let asked: Vec<f64> = [0.0 for _p in s.sections]
-        for h in heard { if h.ask.at is .Some((skill, section)) && skill == i { asked[section] = std.f64.max(asked[section], h.value) } }
-        let sections = best_sections(s.sections, rows[i], asked)
-        places.push(Place {
-            skill: i, score, covers, words: n, whole_ask: heard.view_of().any({ h => h.whole }), sure: sections.len() > 0 && heard.len() > 0 && heard[0].ask.at == .Some((i, sections[0]))
-            asks: first_asks([h.ask.clone() for h in heard if h.whole || h.enough]), sections
-        })
+        heard.sort_by({ a, b => falling(a.like, b.like) })
+        let about = 0.0
+        for w in words { about += common.weight(w) * enough(profiles[i].times.get_cloned(w) ?? 0.0) }
+        let score = (if heard.len() > 0 { heard[0].like } else { 0.0 }) + 0.3 * (if heard.len() > 1 { heard[1].like } else { 0.0 }) + (if known + strange > 0.0 { 0.8 * about / (known + strange) } else { 0.0 })
+        if all[i].name == WIDEST { score *= WIDE }
+        if score > 0.05 { places.push((Place { skill: i, score, like: if heard.len() > 0 { heard[0].like } else { 0.0 }, asks: first_asks([h.ask.clone() for h in heard if h.share >= 0.6]), confidence: .None }, heard)) }
     }
-    places.sort_by({ a, b => falling(a.score, b.score) })
-    places
+    places.sort_by({ a, b => falling(a.0.score, b.0.score) })
+    let elsewhere = common.words.is_elsewhere(spoken)
+    let out: Vec<Place> = []
+    for i in 0..places.len() {
+        let (place, heard) = places[i].clone()
+        let next = if i + 1 < places.len() { places[i + 1].0.score } else { 0.0 }
+        // The best two are enough: a third one that proves more would have been closer.
+        let proof = 0.0
+        for n in 0..std.num.min(2u64, heard.len()) {
+            let sum = 0.0
+            for w in heard[n].words { if words.contains(w) { sum += common.words.proves(w) } }
+            proof = std.f64.max(proof, sum)
+        }
+        place.confidence = sure(place.like, place.score, place.score - next, proof, elsewhere)
+        if i < READ_ON { place.read_on(spoken, all[place.skill], heard) }
+        out.push(place)
+    }
+    out
+}
+
+/// The command that is meant, or none: looking it up costs less than running the wrong one.
+pub fn command(request: str, all: [Skill]) -> Option<Place> needs { ground.text.Icu } {
+    let .Some(first) = skills(request, all).get_cloned(0) else { return .None }
+    if first.confidence is .High | .Medium && first.like >= 0.55 { .Some(first) } else { .None }
+}
+
+/// The same words can ask for something else.
+priv fn is_meant(spoken: str, plain: str) -> bool {
+    if !core.ask.says_no(spoken) && core.ask.says_no(plain) { return false }
+    if !spoken.contains(plain) && core.ask.is_to_post(plain) && core.ask.wants_written(spoken) { return false }
+    !(core.ask.is_a_post(plain) && core.ask.wants_ads(spoken))
+}
+
+/// High: most of the request is what people say for it, and no other skill is near. Few words in common, or words that
+/// mean something only beside others, are no proof: then it is better to say that nothing fits.
+/// The numbers were set with about 850 requests. `mktg/route_requests.txt` holds the ones that were kept apart.
+priv fn sure(like: f64, score: f64, ahead: f64, proof: f64, elsewhere: bool) -> Confidence {
+    if like >= 0.62 && ahead >= 0.25 * score { return if !elsewhere { .High } else if proof >= 2.0 { .Medium } else { .None } }
+    if proof < (if elsewhere { 1.9 } else if like >= 0.62 { 0.5 } else { 0.9 }) { return .None }
+    if score >= 0.95 && ahead >= 0.03 { .Medium } else if score >= 0.62 || score >= 0.5 && proof >= 2.0 { .Low } else { .None }
+}
+
+/// As many as an answer shows.
+const READ_ON: u64 = 3
+
+/// Which parts of the skill to read.
+priv fn Place.read_on(mut p: Place, spoken: str, s: Skill, heard: [Heard]) {
+    let words = core.ask.words(spoken)
+    let asked: Vec<f64> = [0.0 for _p in s.sections]
+    for h in heard { if h.ask.at is .Some((skill, section)) && skill == p.skill { asked[section] = std.f64.max(asked[section], 5.0 * h.like) } }
+    p.sections = best_sections(s.sections, [times(words, x) for x in s.sections], asked)
+    p.sure = p.sections.len() > 0 && heard.len() > 0 && heard[0].ask.at == .Some((p.skill, p.sections[0]))
 }
 
 const MOST_ASKS: u64 = 5
@@ -175,28 +225,6 @@ priv fn by_name(all: [Skill]) -> Vec<u64> needs { ground.text.Icu } {
     let names: Vec<str> = [s.name.clone() for s in all]
     ground.text.sort_names(mut names)
     [for i in 0..all.len() { if all[i].name == name { break i } } else { 0 } for name in names]
-}
-
-priv fn heard(asks: [Ask], words: [core.ask.Word], rare: [f64], spoken: str, no: bool) -> Vec<Heard> {
-    let out: Vec<Heard> = []
-    for ask in asks {
-        let plain = core.ask.plain(ask.say)
-        if !no && core.ask.says_no(plain) { continue }
-        let whole = spoken.contains(plain)
-        if !whole && core.ask.is_to_post(plain) && core.ask.wants_written(spoken) { continue }
-        if core.ask.is_a_post(plain) && core.ask.wants_ads(spoken) { continue }
-        let of = core.ask.words(ask.say).len()
-        if of == 0 { if whole { out.push(Heard { ask: ask.clone(), whole, enough: false, value: 5.0 }) }; continue }
-        let lower = std.text.lower(ask.say)
-        let n: u64 = 0
-        let weight = 0.0
-        for w in 0..words.len() { if words[w].count(lower) > 0 { n += 1; weight += rare[w] } }
-        let share = std.f64.min(1.0, n.to_f64() / of.to_f64())
-        let value = weight * n.to_f64() / (of.to_f64() + if whole { 0.5 } else { 1.0 })
-        if value > 0.0 { out.push(Heard { ask: ask.clone(), whole: whole || share == 1.0 && of > 1, enough: share >= 0.6 && n > 1, value }) }
-    }
-    out.sort_by({ a, b => falling(a.value, b.value) })
-    out
 }
 
 /// A tool that only sounds alike is offered when it is about half of the request: a wrong button is worse than none.
@@ -233,7 +261,7 @@ priv fn part_of(tools: Vec<Tool>) -> Option<Tool> {
     .Some(tools[0].clone())
 }
 
-/// The one command or action for a request. One that the chosen section names comes before one that only sounds alike.
+/// The one action for a request. One that the chosen section names comes before one that only sounds alike.
 pub fn pick(request: str, tools: [Tool], section: Option<core.pages.Section>, sure: bool) -> Option<Tool> {
     let words = core.ask.words(request)
     if !sure && words.len() < 2 { return .None }

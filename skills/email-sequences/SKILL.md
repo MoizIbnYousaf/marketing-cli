@@ -1,6 +1,6 @@
 ---
 name: email-sequences
-description: "Design and write automated email sequences (welcome, onboarding, launch, nurture, win-back) and recurring newsletters (cadence, templates, issues, list growth). For Resend code sends, see send-email. For churn, see churn-prevention."
+description: "Design and write automated email sequences (welcome, onboarding, launch, follow-up for people who did not buy yet) and recurring newsletters (cadence, templates, issues, list growth). For sending one now or mail that lands in spam, see send-email. For customers who left, see churn-prevention."
 category: distribution
 tier: must-have
 reads:

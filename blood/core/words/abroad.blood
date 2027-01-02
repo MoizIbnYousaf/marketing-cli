@@ -1,0 +1,188 @@
+/// What a customer asks in Spanish, German, French or Portuguese, in the English words that the skills are described with.
+/// It is no translation: it finds the few words that say what is wanted. Any other language stays as it is, and then no skill fits.
+namespace core.abroad
+
+/// `a b=c d`: the words "a b" are "c d" in English. `a*`: every word that begins with a. What comes first is tried first.
+const SPANISH: str = """
+palabras clave=keywords|pagina principal=homepage|pagina de inicio=homepage|pagina web=website|de baja=cancel|boca a boca=word of mouth|por que=why|en linea=online
+redes sociales=social media|carta de ventas=sales page|buenos dias=|hacer crecer=grow|a cambio=in exchange for|por donde=where|a mano=
+el=the|la=the|los=the|las=the|un=a|una=a|unos=|unas=|de=of|del=of|al=to|a=to|y=and|o=or|en=in|con=with|sin=without|para=for|por=for|es=is|son=are|esta=is|estan=are|hay=is|se=|me=me|mi=my
+mis=my|tu=your|su=their|sus=their|nos=us|nuestr*=our|yo=i|que=what|quien*=who|como=how|cuant*=how much|cuando=when|donde=where|cual*=which|mas=more|menos=less|muy=very|no=not|nadie=nobody
+nada=nothing|si=if|ya=already|ahora=now|hoy=today|manana=tomorrow|lo=it|le=them|les=them|este=this|esto=this|esta=this|ese=that|otr*=other|todo*=all|toda*=all|cada=every|mucho*=many
+mucha*=many|poco*=few|primer*=first|bien=good|mejor*=better|mal=bad|mala*=bad|nuevo*=new|nueva*=new|porque=because|pero=but|soy=i am|tengo=i have|necesit*=need|quier*=want|puedo=can
+puedes=can|pued*=can|hacer=make|haz*=make|hago=do|hace=do|hazme=make|hacemos=do|deb*=should|ayud*=help|dame=give
+client*=customer|comprador*=buyer|socio*=member|gente=people|personas=people|visit*=visitor|vend*=sell|venta*=sale|compra*=buy|negocio*=business|empresa*=company|tienda*=shop|dinero=money
+preci*=price|cobr*=charge|cuesta*=cost|caro*=expensive|cara*=expensive|barat*=cheap|descuento*=discount|oferta*=offer|tarifa*=price|sub*=raise|competi*=competitor|competencia=competitor
+escrib*=write|redact*=write|texto*=text|titul*=headline|articulo*=article|blog=blog|publicaci*=post|publica*=post|anuncio=ad|anuncios=ad|anunci*=announce|iva=vat|movil=phone|telefono=phone
+publicidad=ad|campana*=campaign|pagina*=page|web=website|sitio=website|correo*=email|email*=email|boletin*=newsletter|bienvenida=welcome|envi*=send|mand*=send|llega*=arrive|lista=list
+imagen*=picture|foto*=picture|dibuj*=draw|logo*=logo|color*=color|video*=video|subtitul*=subtitles|corto*=short|corta=short|cortas=short|cort*=cut|marketing=marketing|fotograf*=photographer
+producto*=product|voz=voice|lee*=read|lea=read|leer=read|audio=audio|presentaci*=presentation|diapositiva*=slides|cartel*=poster|portada*=cover|cabecera*=header|fondo=background
+anim*=animate|muev*=move
+busc*=search|encontr*=find|encuentr*=find|aparec*=show up|sal*=show up|posicion*=rank|resena*=reviews|opinion*=reviews|valoracion*=reviews|mapa*=map|enlace*=links|palabra*=words|lent*=slow
+carga*=load
+cancel*=cancel|abandon*=leave|suscri*=subscription|carrito=cart|pag*=pay|tarjeta*=card|reserva*=booking|registr*=signup|recomiend*=recommend|recomend*=recommend|amig*=friends|trae*=bring
+traig*=bring|premi*=reward
+lanz*=launch|abr*=open|empez*=start|empiez*=start|mont*=set up|configur*=set up|cero=zero|diferenci*=different|diferente*=different|explic*=explain|suen*=sound|tono=tone|estilo=style
+ide*=ideas|plan*=plan|semana*=week|dia*=day|mes*=month|lunes=monday|automatic*=automatically|inform*=report|avis*=warn|regal*=free gift|gratis=free|gratuit*=free|guia*=guide
+descarg*=download|calculadora*=calculator|prueba*=test|prob*=test|funciona*=work|duda*=hesitate|confi*=trust|conect*=connect|cuenta*=account|crec*=grow|aument*=grow|gast*=spend|noticia*=news
+mercado*=market|marca*=brand|roban*=steal|proxim*=next|siguiente*=next|contact*=contact
+"""
+const GERMAN: str = """
+wie viel=how much|wie oft=how often|wie viele=how many|bei google=on google|auf google=on google|zu teuer=too expensive|von anfang an=from zero|von null=from zero|mund zu mund=word of mouth
+im spam=in spam|social media=social media|was soll=what should|was kann=what can|was macht=what makes|kommt raus=launch|geht online=launch|noch mal=again|bring* mit=bring
+der=the|die=the|das=the|den=the|dem=the|des=of|ein=a|eine=a|einen=a|einem=a|einer=a|und=and|oder=or|in=in|im=in|am=on|an=on|auf=on|aus=from|von=of|vom=of|mit=with|ohne=without|fur=for
+furs=for|zu=to|zum=to|zur=to|bei=at|nach=for|uber=about|ist=is|sind=are|hab=have|habe=have|haben=have|hat=has|wird=is|werden=are|ich=i|mir=me|mich=me|mein*=my|du=you|wir=we|uns=us|unser*=our
+ihr*=their|sie=they|es=it|was=what|wer=who|wen=who|wem=who|wie=how|wann=when|wo=where|woher=where|welche*=which|warum=why|wieso=why|weshalb=why|mehr=more|weniger=less|nicht=not|kein*=no
+niemand=nobody|keiner=nobody|nichts=nothing|jetzt=now|heute=today|morgen=tomorrow|dies*=this|ander*=other|alle*=all|jede*=every|viel*=many|wenig*=few|erst*=first|gut*=good|besser*=better
+schlecht*=bad|neu*=new|weil=because|aber=but|brauch*=need|will=want|wollen=want|mocht*=want|kann*=can|konn*=can|mach*=make|tun=do|soll*=should|hilf*=help|helfen=help|gib=give|bitte=please
+dass=that|damit=so|man=we
+kund*=customer|stammkunde*=regular customers|gaste*=guest|kaufer*=buyer|mitglied*=member|leute*=people|menschen=people|besuch*=visitor|verkauf*=sell|kauf*=buy|umsatz*=sales
+geschaft*=business|firm*=company|unternehmen=company|betrieb*=company|laden=shop|shop*=shop|geld=money|preis*=price|verlang*=charge|kost*=cost|teuer*=expensive|billig*=cheap|gunstig*=cheap
+rabatt*=discount|angebot*=offer|erhoh*=raise|konkurren*=competitor|mitbewerber*=competitor|wettbewerb*=competitor
+schreib*=write|verfass*=write|formulier*=write|text*=text|uberschrift*=headline|artikel*=article|beitrag*=post|beitrage*=posts|post*=post|anzeige*=ad|werbung=ad|werbe*=ad|kampagne*=campaign
+startseite*=homepage|seite*=page|webseite*=website|website*=website|homepage*=website|internetseite*=website|mail*=email|email*=email|newsletter*=newsletter|willkommen*=welcome
+begrussung*=welcome|schick*=send|send*=send|verschick*=send|kommen=arrive|ankommen=arrive|liste*=list|les*=read
+bild*=picture|foto*=picture|zeichne*=draw|logo*=logo|farbe*=colors|schrift*=fonts|video*=video|untertitel*=subtitles|schneid*=cut|kurz=short|kurze*=short|kurzen=shorten|gekurzt=shorten
+kuerzen=shorten|stimme*=voice|vorles*=read aloud|sprich*=speak|prasentation*=presentation|folie*=slides|plakat*=poster|titelbild*=cover picture|hintergrund*=background|animier*=animate
+beweg*=move
+such*=search|find*=find|auffindbar*=found|erschein*=show up|gefunden=found|ranking*=rank|platz*=rank|bewertung*=reviews|rezension*=reviews|karte*=map|link*=links|verlink*=links|wort*=words
+schlusselwort*=keywords|suchbegriff*=keywords|langsam*=slow|lad*=load|googel*=search google|gegoogelt=search google
+kundig*=cancel|abspring*=leave|brech*=leave|abbrech*=leave|verlass*=leave|weg=leave|abo*=subscription|warenkorb*=cart|bezahl*=pay|zahl*=pay|kasse*=checkout|buch*=booking|termin*=booking
+anmeld*=signup|registrier*=signup|empfehl*=recommend|empfiehlt=recommend|freund*=friends|werben=bring|pramie*=reward|belohn*=reward|zuruck*=back
+start*=launch|launch*=launch|eroffn*=open|selbststandig*=started a business|gegrundet=started a business|anfang*=start|begin*=start|einricht*=set up|richte=set up|unterscheid*=different
+anders=different|besonders=special|erklaren=explain|erklare=explain|erklar=explain|marketing=marketing|steuer*=tax|mwst=vat|handy=phone|telefon=phone|fotograf*=photographer|produkt*=product
+satz*=sentence|bier=beer|klingt=sound|kling*=sound|ton*=tone|stil*=style|idee*=ideas|plan*=plan|woch*=week|tag*=day|taglich*=every day|wochentlich*=every week|monat*=month|montag*=monday
+automatisch*=automatically|bericht*=report|brief=letter|briefe=letters|spam*=spam|bescheid=warn|erinner*=remind|kostenlos*=free|gratis=free|umsonst=free|geschenk*=free gift|leitfaden*=guide
+ratgeber*=guide|herunterlad*=download|runterlad*=download|rechner*=calculator|test*=test|funktionier*=work|lauft=work|lohn*=worth|abschalt*=turn off|zoger*=hesitate|vertrau*=trust
+verbind*=connect|konto=account|konten=account|wachs*=grow|bekannt*=known|ausgeb*=spend|markt*=market|marke*=brand|nachst*=next|anbiet*=sell
+"""
+const FRENCH: str = """
+mots cles=keywords|mot cle=keyword|page d accueil=homepage|d accueil=homepage|sous titre*=subtitles|bouche a oreille=word of mouth|carte bleue=credit card|est ce que=|qu est ce que=what
+reseaux sociaux=social media|site internet=website|site web=website|a la une=|de zero=from zero|depuis le debut=from zero|mise en place=set up|mettre en place=set up
+au moment de payer=at checkout|en ligne=online|fiche produit=product page|voix off=voiceover|il me faut=need
+le=the|la=the|les=the|l=the|un=a|une=a|des=some|du=of|de=of|d=of|et=and|ou=or|en=in|dans=in|sur=on|avec=with|sans=without|pour=for|par=by|au=to|aux=to|a=to|est=is|sont=are|suis=i am|ai=have
+j=i|je=i|moi=me|me=me|m=me|mon=my|ma=my|mes=my|tu=you|nous=us|notre=our|nos=our|votre=your|vos=your|son=its|ses=its|leur*=their|ils=they|il=it|elle=it|on=we|que=what|qu=what|quoi=what
+quel*=which|qui=who|comment=how|combien=how much|quand=when|ou=where|pourquoi=why|plus=more|moins=less|pas=not|ne=|n=|personne=nobody|rien=nothing|maintenant=now|aujourd=today|hui=
+demain=tomorrow|ce=this|cette=this|c=it|s=|se=|autre*=other|tout*=all|tous=all|chaque=every|beaucoup=many|premier*=first|bon*=good|meilleur*=better|mieux=better|mauvais*=bad|nouveau*=new
+nouvel*=new|parce=because|mais=but|besoin=need|veux=want|voudr*=want|aimer*=want|peux=can|peut=can|faire=make|fais*=make|fait=do|dois=should|doit=should|aide*=help|donne*=give
+client*=customer|acheteur*=buyer|adherent*=member|membre*=member|gens=people|visiteur*=visitor|vendre=sell|vend*=sell|vente*=sale|achet*=buy|achat*=buy|entreprise*=company|boutique*=shop
+magasin*=shop|argent=money|prix=price|tarif*=price|factur*=charge|cout*=cost|cher*=expensive|remise*=discount|reduction*=discount|offre*=offer|augment*=raise|concurren*=competitor
+ecri*=write|redig*=write|texte*=text|titre*=headline|article*=article|publi*=post|post*=post|annonce=ad|annonces=ad|annonc*=announce|tva=vat|telephone*=phone|pub=ad|pubs=ad|publicit*=ad
+campagne*=campaign|page*=page|site*=website|mail*=email|courriel*=email|email*=email|e mail=email|newsletter*=newsletter|infolettre*=newsletter|bienvenue=welcome|envoi*=send|envoy*=send
+arriv*=arrive|liste*=list|relanc*=win back
+image*=picture|photo*=picture|dessin*=draw|miniature*=thumbnail|banniere*=banner|logo*=logo|couleur*=colors|police*=fonts|video*=video|court*=short|coup*=cut|marketing=marketing
+photograph*=photographer|produit*=product|voix=voice|lis=read|lire=read|lise=read|audio=audio|presentation*=presentation|diapo*=slides|diaporama*=slides|affiche*=poster|couverture*=cover
+fond=background|anim*=animate|bouge*=move|ia=ai
+cherch*=search|recherch*=search|trouv*=find|appara*=show up|avis=reviews|carte*=map|lien*=links|mot*=words|lent*=slow|charge*=load|tap*=search
+resili*=cancel|annul*=cancel|desabonn*=cancel|abandonn*=leave|part*=leave|quitt*=leave|abonn*=subscription|panier*=cart|pay*=pay|reserv*=booking|inscri*=signup|recommand*=recommend
+ami*=friends|amen*=bring|parrain*=referral|recompens*=reward|ancien*=old|refus*=declined
+lanc*=launch|ouvr*=open|debut*=start|commenc*=start|installe*=set up|differen*=different|distingu*=different|special*=special|expliqu*=explain|phrase*=sentence|ton=tone|style*=style
+idee*=ideas|plan*=plan|semaine*=week|jour*=day|mois=month|lundi*=monday|automatique*=automatically|rapport*=report|previen*=warn|avert*=warn|rappel*=remind|gratuit*=free|cadeau*=free gift
+guide*=guide|telecharg*=download|calculat*=calculator|test*=test|marche*=work|fonctionn*=work|hesit*=hesitate|confiance=trust|rassur*=trust|connect*=connect|compte*=account|grandi*=grow
+developp*=grow|croissance=growth|depens*=spend|actualite*=news|marque*=brand|prochain*=next|ensuite=next|demarch*=reach out to|prospect*=prospect
+"""
+const PORTUGUESE: str = """
+palavras chave=keywords|palavra chave=keyword|pagina inicial=homepage|boas vindas=welcome|boca a boca=word of mouth|redes sociais=social media|vale a pena=is it worth|do zero=from zero
+na hora de pagar=at checkout|por que=why|a cada=every|carta de vendas=sales page
+o=the|a=the|os=the|as=the|um=a|uma=a|de=of|do=of|da=of|dos=of|das=of|no=in|na=in|nos=in|nas=in|em=in|e=and|ou=or|com=with|sem=without|para=for|pra=for|pro=for|por=for|pelo*=by|ao=to|eh=is
+sao=are|esta=is|ta=is|tem=have|tenho=i have|sou=i am|eu=i|me=me|mim=me|meu=my|meus=my|minha=my|minhas=my|voce=you|nosso*=our|nossa*=our|gente=we|seu*=their|sua*=their|que=what|quem=who
+como=how|quant*=how much|quando=when|onde=where|qual=which|quais=which|porque=why|mais=more|menos=less|nao=not|ninguem=nobody|nada=nothing|agora=now|hoje=today|amanha=tomorrow|isso=this
+esse*=this|essa*=this|este*=this|outr*=other|todo*=all|toda*=every|cada=every|muit*=many|pouco*=few|primeir*=first|bom=good|boa*=good|melhor*=better|ruim=bad|novo*=new|nova*=new|mas=but
+precis*=need|quer*=want|posso=can|pode*=can|consig*=can|fazer=make|faz=make|faca=make|faco=do|cri*=make|dev*=should|ajud*=help
+client*=customer|comprador*=buyer|socio*=member|pessoas=people|pessoal=people|visit*=visitor|vend*=sell|compr*=buy|negocio*=business|empresa*=company|loja*=shop|dinheiro=money|preco*=price
+cobr*=charge|cust*=cost|caro*=expensive|cara*=expensive|barat*=cheap|desconto*=discount|oferta*=offer|aument*=raise|concorr*=competitor
+escrev*=write|redig*=write|texto*=text|titul*=headline|artigo*=article|publica*=post|post*=post|anuncio=ad|anuncios=ad|anunci*=announce|celular=phone|telefone=phone|propaganda*=ad
+campanha*=campaign|pagina*=page|site*=website|email*=email|e mail=email|boletim=newsletter|newsletter*=newsletter|envi*=send|mand*=send|cheg*=arrive|lista*=list
+imagem*=picture|imagens=picture|foto*=picture|desenh*=draw|logo*=logo|cor=color|cores=colors|fonte*=fonts|video*=video|legenda*=subtitles|curto*=short|curta*=short|cort*=cut
+marketing=marketing|fotograf*=photographer|produto*=product|voz=voice|narra*=narration|leia=read|ler=read|audio*=audio|apresentac*=presentation|slide*=slides|cartaz*=poster|capa*=cover
+fundo=background|anim*=animate|mexe*=move|grav*=record
+busc*=search|procur*=search|pesquis*=search|encontr*=find|ach*=find|aparec*=show up|sum*=disappear|avaliac*=reviews|mapa*=map|link*=links|palavra*=words|lent*=slow|carreg*=load
+cancel*=cancel|abandon*=leave|desist*=leave|sai*=leave|assinatura*=subscription|assinante*=subscription|carrinho*=cart|pag*=pay|cartao*=card|reserva*=booking|agend*=booking|cadastr*=signup
+inscri*=signup|recomend*=recommend|indica*=recommend|amig*=friends|traz*=bring|premi*=reward
+lanc*=launch|abr*=open|comec*=start|mont*=set up|configur*=set up|diferen*=different|explic*=explain|frase*=sentence|soa*=sound|tom=tone|estilo*=style|idei*=ideas|plano*=plan|planej*=plan
+semana*=week|dia*=day|mes*=month|segunda=monday|automatic*=automatically|relatorio*=report|avis*=warn|lembr*=remind|gratis=free|gratuit*=free|presente*=free gift|guia*=guide|baix*=download
+calculadora*=calculator|teste*=test|funciona*=work|duvid*=hesitate|hesit*=hesitate|confi*=trust|conect*=connect|conta*=account|cresc*=grow|gast*=spend|noticia*=news|mercado*=market
+marca*=brand|proxim*=next|pergunt*=ask|roteiro*=script
+"""
+/// A sentence with as many of these as foreign words is English.
+const ENGLISH: str = " a an and are at be can do does for from get has have how i in is it make me more my need not of on our should some that the their they this to want we what where who why with write you your "
+
+struct Language { phrases: Vec<(Vec<str>, str)> = [], whole: std.BTreeMap<str, str> = std.BTreeMap.new(), starts: Vec<(str, str)> = [], joins_words: bool }
+
+priv fn language(table: str, joins_words: bool) -> Language {
+    let l = Language { joins_words }
+    for entry in table.replace("\n", "|").split("|") {
+        let sides = entry.split("=")
+        if sides.len() != 2 { continue }
+        let (from, to) = (sides[0].clone(), sides[1].clone())
+        if from.contains(" ") { l.phrases.push(([w.clone() for w in from.split(" ")], to)) } else if ground.text.before(from, "*") is .Some(start) { l.starts.push((start.clone(), to)) } else { l.whole.insert(from, to) }
+    }
+    // The longest start says the most.
+    l.starts.sort_by({ a, b => b.0.len().cmp(a.0.len()) })
+    l
+}
+
+/// The English for one word, or `.None`.
+priv fn Language.of(l: Language, w: str) -> Option<str> {
+    if l.short(w) is .Some(known) { return .Some(known) }
+    // A German word is often two, and the last says what it is.
+    if !l.joins_words || w.len() < 8 { return .None }
+    for i in 3..w.len() - 3 {
+        let last = w[i..w.len()].clone()
+        if last.len() > 3 && l.whole.get_cloned(last) is .Some(known) { return .Some(known) }
+        for (start, to) in l.starts {
+            if start.len() >= 4 && last.starts_with(start) && last.len() - start.len() <= 3 { return .Some(if l.short(w[0..i].clone()) is .Some(first) { "$first $to" } else { to.clone() }) }
+        }
+    }
+    .None
+}
+
+priv fn Language.short(l: Language, w: str) -> Option<str> {
+    if l.whole.get_cloned(w) is .Some(known) { return .Some(known) }
+    for (start, to) in l.starts { if start.len() >= 3 && w.starts_with(start) && w.len() - start.len() <= 6 { return .Some(to.clone()) } }
+    .None
+}
+
+/// How many of the words are of this language: one that is in the list whole counts, one that only begins like it counts half.
+priv fn Language.share(l: Language, words: [str]) -> f64 {
+    let n = 0.0
+    for w in words { n += if l.whole.contains(w) { 1.0 } else if l.of(w) is .Some(_) { 0.5 } else { 0.0 } }
+    n
+}
+
+/// `words` in small letters without accents.
+pub fn english(move words: Vec<str>) -> Vec<str> {
+    let here: f64 = 0.0
+    for w in words { if ENGLISH.contains(" $w ") { here += 1.0 } }
+    let all = words.len().to_f64()
+    if here * 2.0 >= all { return words }
+    let (most, best): (f64, Option<Language>) = (0.0, .None)
+    for l in [language(SPANISH, false), language(GERMAN, true), language(FRENCH, false), language(PORTUGUESE, false)] {
+        let n = l.share(words)
+        if n > most { most = n; best = .Some(l.clone()) }
+    }
+    let .Some(l) = best else { return words }
+    let enough = most >= 2.0 || most >= 1.0 && words.len() <= 3
+    if !enough || most <= here || most < all * 0.3 { return words }
+
+    // A phrase first. `.Some` is a word that is English already.
+    let said: Vec<(str, bool)> = [(w.clone(), false) for w in words]
+    for (phrase, to) in l.phrases {
+        let i: u64 = 0
+        while i + phrase.len() <= said.len() {
+            let same = for n in 0..phrase.len() { if said[i + n].1 || !is_like(said[i + n].0, phrase[n]) { break false } } else { true }
+            if same {
+                let rest: Vec<(str, bool)> = [said[n].clone() for n in 0..i]
+                rest.push((to.clone(), true))
+                for n in i + phrase.len()..said.len() { rest.push(said[n].clone()) }
+                said = rest
+            }
+            i += 1
+        }
+    }
+    let out: Vec<str> = []
+    for (w, done) in said { for one in (if done { w.clone() } else { l.of(w) ?? w.clone() }).split(" ") { if one != "" { out.push(one.clone()) } } }
+    out
+}
+
+priv fn is_like(w: str, want: str) -> bool { if ground.text.before(want, "*") is .Some(start) { w.starts_with(start) } else { w == want } }

@@ -145,7 +145,7 @@ test "mktg cmo status --dry-run passes -- before the prompt after variadic --all
         let tmp = std.r#test.TempDir.with_prefix("shell-cmo")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         ground.files.make_folder("${tmp.path()}/shop", 0o777)?
-        let s = said(tmp.path(), ["cmo", "status", "--dry-run", "--json"])?
+        let s = said(tmp.path(), ["cmo", "/cmo status", "--dry-run", "--json"])?
         assert s.exit == 0
         let cmd = core.shape.texts(core.shape.child(s.v, "preview"), "cmd")
         assert cmd.len() >= 9
@@ -484,5 +484,101 @@ test "mktg browser, Wave 2 seo/aeo subcommands, and calm optional blood-browser 
         assert dr.exit == 0
         let checks = core.shape.list(dr.v, "checks")
         assert checks.any({ ch => core.shape.said(ch, "name") == "cli-blood-browser" && core.shape.said(ch, "status") == "optional" })
+    }
+}
+
+priv fn fixes(s: Said) -> str { std.text.join(core.shape.texts(core.shape.child(s.v, "error"), "suggestions"), "\n") }
+
+test "a slip of the fingers is answered with what was probably meant, and with nothing when nothing is near" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("shell-slip")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        ground.files.make_folder("${tmp.path()}/shop", 0o777)?
+        let package = std.path.normalize(std.path.join(std.sys.cwd()?, ".."))
+        let cases: [([str], str, str)] = [
+            (["satus"], "UNKNOWN_COMMAND", "Did you mean mktg status?"), (["grwo"], "UNKNOWN_COMMAND", "Did you mean mktg grow?"), (["run", "copywritng"], "NOT_FOUND", "Did you mean: direct-response-copy?")
+            (["run", "brand-voce"], "NOT_FOUND", "Did you mean: brand-voice?"), (["skill", "unregister", "x", "--confrim"], "UNKNOWN_FLAG", "Did you mean --confirm?")
+            (["seo", "health", "--url", "example.com"], "UNKNOWN_FLAG", "The address stands without a flag: mktg seo health <address>"), (["status", "extra", "words"], "INVALID_ARGS", "")
+            (["doctor", "now"], "INVALID_ARGS", "")
+        ]
+        for (line, code, fix) in cases {
+            let s = said_with(tmp.path(), package, line)?
+            if s.code() != code || s.exit == 0 || !fixes(s).contains(fix) { assert ground.js.compact(s.v) == "$code: $fix" }
+        }
+        for line in ["zzzzzz", "seo health --url example.com", "lint copy --text x"] { assert !fixes(said_with(tmp.path(), package, line.split(" "))?).contains("Did you mean") }
+    }
+}
+
+test "a mistyped word after mktg cmo starts no agent, and a prompt still does" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("shell-cmo-slip")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = tmp.path().clone()
+        ground.files.make_folder("$at/shop", 0o777)?
+        // Stands in for the agent program, and leaves a file when it is started.
+        ground.files.write_whole("$at/bin/claude", "#!/bin/sh\n[ \"$1\" = --version ] || echo started > \"$at/started\"\necho '{\"result\":\"ok\"}'\n")?
+        let _ = ground.programs.run("/bin/chmod", ["755", "$at/bin/claude"], 5_000, .None)
+        for (line, near) in [("cmo brif", "mktg cmo brief?"), ("cmo status", "mktg cmo brief --json"), ("cmo sure nope", "mktg cmo sure --help"), ("cmo Lisen", "mktg cmo listen?")] {
+            let s = said_with(at, at, line.split(" "), "$at/bin:/usr/bin:/bin")?
+            assert s.code() == "INVALID_ARGS" && s.exit == 2 && fixes(s).contains(near) && !core.disk.is_file("$at/started")
+        }
+        for line in ["cmo|help me market this app", "cmo|take|the|lead", "cmo|/cmo status", "cmo|status|--runner|claude"] {
+            assert said_with(at, at, line.split("|"), "$at/bin:/usr/bin:/bin")?.exit == 0 && core.disk.is_file("$at/started")
+            std.sys.Fs.remove("$at/started")?
+        }
+    }
+}
+
+test "a wrong name in --fields is refused before the work, or comes with the whole answer after it" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("shell-fields")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = tmp.path().clone()
+        ground.files.make_folder("$at/shop/brand", 0o777)?
+        let package = std.path.normalize(std.path.join(std.sys.cwd()?, ".."))
+        let row = ["brand", "append-learning", "--input", "{\"action\":\"One post\",\"result\":\"Nine visits\",\"learning\":\"Mornings work\",\"nextStep\":\"Again\"}"]
+        let wrong = row.to_vec()
+        for w in ["--fields", "saved"] { wrong.push(w.clone()) }
+        let first = said_with(at, package, wrong)?
+        assert first.code() == "UNKNOWN_FIELD" && first.exit == 2 && !core.disk.is_file("$at/shop/brand/learnings.md")
+        assert said_with(at, package, row)?.exit == 0 && core.disk.is_file("$at/shop/brand/learnings.md")
+        // What an answer has is not always known before: then the work is done, and the answer says so.
+        let s = mktg.call.Shared { json: true, cwd: at.clone(), fields: ["postId"] }
+        let done = mktg.output.done(.{ json: "{\"id\":7,\"text\":\"Hello\"}" }, s)?
+        assert done.exit == 0 && done.text == "{\"id\":7,\"text\":\"Hello\"}" && (done.warning ?? "").contains("Available fields: id, text") && (done.warning ?? "").contains("do not run it again")
+        // What only reads can be asked again, so it says no as before.
+        s.reads = true
+        assert (try { mktg.output.done(.{ json: "{\"id\":7}" }, s)?.exit } catch { r => r.exit }) == 2
+        let list = said_with(at, package, ["list", "--fields", "nme"])?
+        assert list.code() == "UNKNOWN_FIELD" && list.exit == 2
+    }
+}
+
+test "nobody is asked for a yes to spend when no source can be asked" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("shell-no-source")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        ground.files.make_folder("${tmp.path()}/shop", 0o777)?
+        let s = said(tmp.path(), ["leads", "find", "20 roasters in Ontario that sell online"])?
+        assert s.code() == "MISSING_DEPENDENCY" && s.exit == 3 && fixes(s).contains("treg: ") && fixes(s).contains("Firecrawl: ")
+        // Nothing is missing in an empty table, so there is nothing to agree to.
+        let filled = said(tmp.path(), ["leads", "fill"])?
+        assert filled.exit == 0 && core.shape.count(filled.v, "rows") == 0
+        assert said(tmp.path(), ["leads", "add", "--input", "{\"companies\":[{\"name\":\"Harbour\",\"site\":\"harbour.example\"}]}"])?.exit == 0
+        assert said(tmp.path(), ["leads", "fill"])?.code() == "MISSING_DEPENDENCY"
+    }
+}
+
+test "a note with a name that nobody reads, or with nothing in it, is refused" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("shell-note")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        ground.files.make_folder("${tmp.path()}/shop", 0o777)?
+        for (input, why) in [("{\"fact\":\"100 a day\",\"say\":\"seen it\"}", "fact, say"), ("{\"hit\":{\"kind\":\"daily-upload\",\"words\":\"x\"}}", "hit.words"), ("{}", "nothing to note"), ("{\"place\":\"youtube\"}", "nothing to note")] {
+            let s = said(tmp.path(), ["accounts", "note", "youtube", "--input", input.clone()])?
+            assert s.code() == "INVALID_ARGS" && s.exit == 2 && core.shape.said(core.shape.child(s.v, "error"), "message").contains(why)
+        }
+        let kept = said(tmp.path(), ["accounts", "note", "youtube", "--input", "{\"verified\":\"phone\"}"])?
+        assert kept.exit == 0 && ground.js.compact(kept.v).contains("phone")
     }
 }

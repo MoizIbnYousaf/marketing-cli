@@ -176,11 +176,25 @@ priv fn prices_in(dry: std.json.Value) -> str {
     std.text.join([core.shape.said(p, "say") for p in (if can.is_empty() { all } else { can })], "\n")
 }
 
+/// A yes to spend would change nothing. What each source needs is what the person has to hear.
+priv fn no_source(name: str, price: [std.json.Value]) -> core.Refusal {
+    let fixes = ["${core.shape.said(p, "name")}: ${core.shape.said(p, "fix")}" for p in price if core.shape.said(p, "fix") != ""]
+    fixes.push("$FREE_LOOK, and keep what it finds: mktg leads ${if name == "find" { "add" } else { "answer" }} --help")
+    let say = std.text.join([core.shape.said(p, "say") for p in price], ". ")
+    core.Refusal { code: "MISSING_DEPENDENCY", exit: 3, message: "No source can be asked, so nothing was ${if name == "find" { "searched" } else { "filled in" }} and nothing was spent. $say", fixes }
+}
+
 /// Does one of theirs once they said yes, by the one road for that. `outcome` is what is written down with the yes.
 pub fn do_theirs(root: str, name: str, input: std.json.Value, by: str, typed: core.gate.Typed) -> std.json.Value needs { ground.files.Turns, Fills, core.gate.Asking } fails { core.Refusal } {
     let t = theirs(name) ?? fail core.invalid("Unknown step '$name'", [])
     let m = move_named(name) ?? fail core.invalid("Unknown step '$name'", [])
     if typed.dry { return do_move(root, name, t.input(input, SOMEBODY), by, true)? }
+    if name == "find" || name == "fill" {
+        let price = core.shape.list(do_move(root, name, input, by, true)?, "price")
+        // Nothing is missing, so nobody is asked and nothing is spent.
+        if price.is_empty() { return do_move(root, name, input, by, false)? }
+        if !price.any({ p => core.shape.yes(p, "can") }) { fail no_source(name, price) }
+    }
     let subject = "leads $name"
     if core.shape.text(input, "id") is .Some(id) { subject = "$subject $id" }
     let kind: core.gate.Kind = if name == "find" || name == "fill" { .Spends } else { .Changes }
