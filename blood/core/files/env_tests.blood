@@ -119,8 +119,8 @@ test "no address that any part of mktg reads comes from a project, apart from it
                 if looks_like.test(name) && !NO_SETTINGS.any({ n => n == name }) && !seen.contains(name) { seen.push(name) }
             }
         }
-        // It really looked: these stand in four different folders.
-        for name in ["POSTIZ_API_BASE", "DASHBOARD_HOST", "MKTG_CLOUD_URL", "PLAUSIBLE_BASE_URL"] { assert seen.contains(name) }
+        // It really looked: these stand in core, in server and in a script of the package.
+        for name in ["POSTIZ_API_BASE", "DASHBOARD_HOST", "PLAUSIBLE_BASE_URL"] { assert seen.contains(name) }
         let free = [n.clone() for n in seen if !is_never_its(n) && !ADDRESSES.any({ a => a.0 == n })]
         assert free == ["GSC_SITE_URL"]
     }

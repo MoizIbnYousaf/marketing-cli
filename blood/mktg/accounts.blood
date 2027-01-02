@@ -209,8 +209,16 @@ priv fn health(c: mktg.call.Call, place: Option<str>) -> mktg.output.Done needs 
     .{ json: ground.js.compact(ground.js.of(Health { places })), display: .Some("\n${std.text.join(lines, "\n")}\n") }
 }
 
+const IN_A_NOTE: [str; 5] = ["place", "account", "verified", "missingLogin", "hit"]
+const IN_A_HIT: [str; 5] = ["kind", "said", "resetHours", "hitAt", "resetAt"]
 priv fn note(c: mktg.call.Call, place: Option<str>) -> mktg.output.Done needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Env, ground.files.Turns } fails { core.Refusal } {
     let given = c.input()? ?? fail core.invalid("note needs what was seen, as JSON on --input.", ["mktg accounts note --input - --dry-run --json"])
+    // A name that nobody reads would be thrown away, and the answer would look as if it had been noted.
+    let strange = [k.clone() for k in core.shape.names(given) if !IN_A_NOTE.any({ t => t == k })]
+    for k in core.shape.names(core.shape.child(given, "hit")) { if !IN_A_HIT.any({ h => h == k }) { strange.push("hit.$k") } }
+    let example = "mktg accounts note ${place ?? "youtube"} --input '{\"hit\":{\"kind\":\"daily-upload\",\"said\":\"<the words the platform showed>\"}}' --json"
+    if strange.len() > 0 { fail core.invalid("Not a field here: ${std.text.join(strange, ", ")}. Use ${std.text.join([k.clone() for k in IN_A_NOTE], ", ")}, and in hit ${std.text.join([k.clone() for k in IN_A_HIT], ", ")}. Nothing was noted", [example]) }
+    if !["verified", "missingLogin", "hit"].any({ k => !(core.shape.child(given, k) is .Null) }) { fail core.invalid("There is nothing to note: say verified, missingLogin or hit", [example]) }
     let n = std.json.decode<core.health.Note>(ground.js.compact(given)) catch { std.json.Bad { .. } => fail core.invalid("note input is {place?, account?, verified?, missingLogin?, hit?: {kind, said, resetHours?, hitAt?, resetAt?}}.", ["mktg accounts note --input - --json"]) }
     if n.place == "" { n.place = if place is .Some(p) { p.clone() } else { "" } }
     if place is .Some(p) && n.place != "" && n.place != p { fail core.invalid("The place on the command and in --input differ.", ["mktg accounts note $p --input - --json"]) }

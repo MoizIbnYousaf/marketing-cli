@@ -53,3 +53,8 @@ pub fn steps(flag: std.json.Value) -> Vec<str> {
     let all = about[0..about.find(": ") ?? 0].clone()
     [s.clone() for s in all.split(", ")]
 }
+
+/// A word behind such a command is a mistake: it would be passed over, and who typed it would think it was heard.
+pub fn takes_no_words(command: std.json.Value) -> bool {
+    !core.shape.yes(command, "passthroughFlags") && command.get_view("positional") is .None && core.shape.list(command, "subcommands").len() == 0
+}

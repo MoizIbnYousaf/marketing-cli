@@ -39,7 +39,7 @@ pub fn check(command: std.json.Value, args: [str]) -> Trouble {
         let name = name_of(arg)
         if !known.contains(name) {
             t.unknown.push(name.clone())
-            if closest(name, known) is .Some(k) { t.hints.push("Did you mean $k?") }
+            if closest(name, known) is .Some(k) { t.hints.push("Did you mean $k?") } else if without_flag(command, args) is .Some(how) && !t.hints.contains(how) { t.hints.push(how) }
             continue
         }
         let takes: Option<Declared> = (declared.find { d => d.name == name && d.value })
@@ -80,29 +80,18 @@ priv fn declared(command: std.json.Value, args: [str]) -> Vec<Declared> {
 priv fn name_of(arg: str) -> str { if ground.text.place(arg, "=") is .Some(eq) { arg[0..eq].clone() } else { arg.clone() } }
 priv fn is_letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
 
+/// The one that was probably meant. Nothing is better than a flag that only looks a little like it.
 priv fn closest(name: str, known: Vec<str>) -> Option<str> {
-    let best: u64 = 4
-    let found: Option<str> = .None
-    for k in known {
-        if !k.starts_with("--") { continue }
-        let d = distance(name, k)
-        if d < best { best = d; found = .Some(k.clone()) }
-    }
-    found
+    let all = [k[2..k.len()].clone() for k in known if k.starts_with("--")]
+    if core.words.meant(ground.text.without_start(name, "--"), all) is .Some(k) { .Some("--$k") } else { .None }
 }
 
-/// How many letters to change, add or take away.
-fn distance(a: str, b: str) -> u64 {
-    let row: Vec<u64> = []
-    for j in 0..b.len() + 1 { row.push(j) }
-    for i in 0..a.len() {
-        let corner = row[0]
-        row[0] = i + 1
-        for j in 0..b.len() {
-            let above = row[j + 1]
-            row[j + 1] = std.num.min(std.num.min(above + 1, row[j] + 1), corner + if a.byte(i) == b.byte(j) { 0 } else { 1 })
-            corner = above
-        }
-    }
-    row[b.len()]
+/// What a command takes without a flag: `mktg seo health <address>`. Somebody who writes a flag for it is told so.
+priv fn without_flag(command: std.json.Value, args: [str]) -> Option<str> {
+    let name = core.shape.said(command, "name")
+    let sub: Option<std.json.Value> = if args.len() > 0 { mktg.inside.subcommand(command, args[0]) } else { .None }
+    if sub is .None && core.shape.list(command, "subcommands").len() > 0 { return .None }
+    let what = core.shape.said(core.shape.child(sub ?? command, "positional"), "name")
+    if what == "" { return .None }
+    .Some("The $what stands without a flag: mktg $name ${if sub is .Some(s) { "${core.shape.said(s, "name")} " } else { "" }}<$what>")
 }

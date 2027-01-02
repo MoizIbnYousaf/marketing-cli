@@ -45,7 +45,8 @@ priv fn given(c: mktg.call.Call, step: str) -> str fails { core.Refusal } {
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
 struct Info {
-    name: str, description: str, category: std.json.Value, layer: std.json.Value, tier: std.json.Value, source: std.json.Value, reads: Vec<str>, writes: Vec<str>
+    /// `folder`: where its references, scripts and templates are.
+    name: str, folder: str, description: str, category: std.json.Value, layer: std.json.Value, tier: std.json.Value, source: std.json.Value, reads: Vec<str>, writes: Vec<str>
     depends_on: Vec<str>, depended_on_by: Vec<str>, triggers: Vec<str>, installed: bool, review_interval_days: std.json.Value
 }
 
@@ -61,7 +62,7 @@ priv fn info(root: str, asked: str) -> mktg.output.Done needs { mktg.shell.Here 
         description: if head is .Some(h) { h.description.clone() } else { "" }, category: core.shape.child(e, "category"), layer: core.shape.child(e, "layer")
         tier: core.shape.child(e, "tier"), source: core.shape.child(e, "source"), reads: core.shape.texts(e, "reads"), writes: core.shape.texts(e, "writes")
         depends_on: core.shape.texts(e, "depends_on"), depended_on_by: r.with("depends_on", name), triggers: core.shape.texts(e, "triggers")
-        installed: found.installed, review_interval_days: core.shape.child(e, "review_interval_days"), name
+        installed: found.installed, review_interval_days: core.shape.child(e, "review_interval_days"), folder: found.path, name
     }) }
 }
 

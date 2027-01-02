@@ -102,6 +102,8 @@ pub fn Registry.near(r: Registry, typed: str) -> Vec<str> needs { ground.text.Ic
     for far in 0..=3 {
         let same: Vec<str> = []
         for n in r.names { if (if n.contains(q) { 0 } else { core.words.distance(q, n) }) == far { same.push(n.clone()) } }
+        // An old name with a slip in it: "copywritng".
+        for (old, now) in r.redirects { if q.len() > 4 && far > 0 && core.words.distance(q, old) == far && !same.contains(now) && !out.contains(now) { same.push(now.clone()) } }
         ground.text.sort_names(mut same)
         for n in same { if out.len() < 3 { out.push(n.clone()) } }
     }

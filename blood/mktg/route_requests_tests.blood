@@ -1,0 +1,91 @@
+namespace mktg.route
+
+/// One line of route_requests.txt: what somebody types, and the answers that are fine.
+struct Request { says: str, fine: Vec<str> }
+
+priv fn requests(group: str) -> Vec<Request> needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    let out: Vec<Request> = []
+    let here = false
+    for line in std.sys.Fs.read_text("mktg/route_requests.txt")?.split("\n") {
+        if line.starts_with("== ") { here = line == "== $group"; continue }
+        if !here || line == "" || line.starts_with("#") { continue }
+        let parts = line.split(" | ")
+        let fine = [one.clone() for one in (if group.starts_with("commands") { parts[1].split(", ") } else { "${parts[1]} ${parts.get_cloned(2) ?? ""}".split(" ") }) if one != ""]
+        out.push(.{ says: parts[0].clone(), fine })
+    }
+    out
+}
+
+/// How often the answer was fine, was another skill, and was another skill with the confidence "high". In percent of all.
+struct Share { fine: u64, wrong: u64, wrong_and_high: u64, misses: Vec<str> }
+
+/// What was answered: `none` when nothing fits.
+struct Told { name: str, confidence: core.rank.Confidence }
+const NONE: Told = .{ name: "none", confidence: .None }
+
+/// `told`: the answer to each request, in their order.
+priv fn shared(all: [Request], told: [Told]) -> Share {
+    let (fine, wrong, high): (u64, u64, u64) = (0, 0, 0)
+    let misses: Vec<str> = []
+    for i in 0..all.len() {
+        let (r, got) = (all[i].clone(), told[i].name.clone())
+        if r.fine.view_of().any({ f => got == f || got.starts_with("$f ") }) { fine += 1; continue }
+        misses.push("${r.says} -> $got")
+        if got == "none" { continue }
+        wrong += 1
+        if told[i].confidence == .High { high += 1 }
+    }
+    .{ fine: fine * 100 / all.len(), wrong: wrong * 100 / all.len(), wrong_and_high: high, misses }
+}
+
+test "what people ask in their own words goes to the right skill, or to none" {
+    provide { std.os.Libc, std.sys.Host, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, mktg.place.Files, mktg.inside.Files, core.Stock.None } {
+        provide { mktg.place.At(.Some(".."), "", "", "") } {
+            let skills = core.library.skills(core.skills.of_package("..")?, core.skills.finder("/nowhere", ".."), "/nowhere")
+            // The floor is what was reached, less a little: another word in a skill may move one request. 0.19.1 had 72, 34 and 43.
+            for (group, least) in [("everyday", 97u64), ("kept apart", 89u64), ("kept apart, by somebody else", 76u64)] {
+                let all = requests(group)?
+                let told: Vec<Told> = []
+                for r in all {
+                    let places = core.rank.skills(r.says, skills)
+                    told.push(if places.get_cloned(0) is .Some(top) && top.confidence != .None { Told { name: skills[top.skill].name.clone(), confidence: top.confidence } } else { NONE.clone() })
+                }
+                let share = shared(all, told)
+                if share.fine < least { assert "$group: $least of 100 right" == "${share.fine}: ${std.text.join(share.misses, "; ")}" }
+                // Whoever reads "high" does not look further.
+                assert share.wrong_and_high <= 1
+            }
+        }
+    }
+}
+
+test "what people want to do gets the command that does it, or none" {
+    provide { std.os.Libc, std.sys.Host, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, mktg.place.Files, mktg.inside.Files, core.Stock.None } {
+        provide { mktg.place.At(.Some(".."), "", "", "") } {
+            let all = commands(mktg.inside.files())
+            for (group, least) in [("commands", 95u64), ("commands, kept apart", 50u64)] {
+                let asked = requests(group)?
+                let told: Vec<Told> = [if core.rank.command(r.says, all) is .Some(c) { Told { name: all[c.skill].name.clone(), confidence: c.confidence } } else { NONE.clone() } for r in asked]
+                let share = shared(asked, told)
+                if share.fine < least || share.wrong > 5 { assert "$group: $least of 100 right, 5 wrong" == "${share.fine}, ${share.wrong}: ${std.text.join(share.misses, "; ")}" }
+            }
+            // Writing a page and looking at one are no search reports.
+            for says in ["write me a landing page", "check my landing page"] { assert !(core.rank.command(says, all) is .Some(c) && all[c.skill].name.starts_with("mktg seo")) }
+        }
+    }
+}
+
+test "what people say for a command stands at one command, and that one exists" {
+    provide { ground.cmem.CMemory, mktg.inside.Files } {
+        let pack = mktg.inside.files()
+        let there = [c.name.clone() for c in commands(pack)]
+        let seen: Vec<str> = []
+        for line in (pack.text("asks.txt") ?? "").split("\n") {
+            if line == "" { continue }
+            let parts = line.split(": ")
+            assert parts.len() == 2 && there.contains("mktg ${parts[0]}")
+            for one in parts[1].split(" | ") { assert one != "" && !seen.contains(one); seen.push(one.clone()) }
+        }
+        assert seen.len() > 300
+    }
+}

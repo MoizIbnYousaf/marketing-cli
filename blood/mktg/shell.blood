@@ -151,14 +151,16 @@ priv fn looked_up(t: mktg.call.Typed, shell: Vec<str>) -> Next needs { mktg.stud
                 fixes: ["Global flags: ${mktg.flags.shared()}", "mktg --help", "mktg schema --json"]
             }
         }
+        s.reads = true
         if !help { return .Say(mktg.output.done(mktg.home.view(s), s)?) }
         return .Say(.{ text: mktg.help.program(p, s), exit: 0 })
     }
     let .Some(about) = mktg.inside.command(p, name) else {
-        fail core.Refusal {
-            code: "UNKNOWN_COMMAND", exit: 2, message: "Unknown command: '$name'"
-            fixes: ["mktg --help", "Available: ${std.text.join(mktg.inside.commands(p), ", ")}"]
-        }
+        let all = mktg.inside.commands(p)
+        let fixes: Vec<str> = if core.words.meant(name, all) is .Some(near) { ["Did you mean mktg $near?"] } else { [] }
+        fixes.push("mktg --help")
+        fixes.push("Available: ${std.text.join(all, ", ")}")
+        fail core.Refusal { code: "UNKNOWN_COMMAND", exit: 2, message: "Unknown command: '$name'", fixes }
     }
     if help && !(name == "tool" && mktg.tool.asks_help(t.args)) { return .Say(.{ text: mktg.help.command(about, t.args, s), exit: 0 }) }
     if !is_folder(s.cwd) {
@@ -178,7 +180,10 @@ priv fn looked_up(t: mktg.call.Typed, shell: Vec<str>) -> Next needs { mktg.stud
     // `--input -`: from the standard input, so that nothing needs quoting.
     if s.input == .Some("-") { s.input = .Some(all_input()?) }
     if name == "studio" && !["do", "read"].any({ w => w == (t.args.get_cloned(0) ?? "") }) { return mktg.studio.run(s, t.args, shell)? }
-    .Say(mktg.output.done(command(name, mktg.call.read(s, t.args, about))?, s)?)
+    let call = mktg.call.read(s, t.args, about)
+    if mktg.inside.takes_no_words(about) { call.no_more_than(0)? }
+    s.reads = mktg.fields.checked(about, t.args, s)?
+    .Say(mktg.output.done(command(name, call)?, s)?)
 }
 
 priv fn is_folder(path: str) -> bool needs { std.sys.Fs } {
