@@ -21582,7 +21582,7 @@ These five work on the table of `lead-generation` (`mktg leads`). None of them s
 - **Loop body**:
   1. Pull posts, replies, and threads about the launch across X (Grok can search it directly), LinkedIn, Reddit, Hacker News, and Product Hunt.
   2. Group reactions: praise, confusion, objections, bugs, pricing pushback.
-  3. Draft replies and messaging fixes (a clearer headline, an FAQ entry) for the top themes; route bugs to the product team.
+  3. Draft replies and messaging fixes (a clearer headline, an FAQ entry) for the top themes; route bugs to the product team. No drafts for Hacker News, which bans AI-written comments: give the person the question and the facts for an answer.
 - **Self-check**: Is a theme a pattern, or one loud thread? Weight by count and by who's saying it.
 - **State / idempotency**: One run log per launch; track threads already answered.
 - **Stop / bail-out**: Stops after 24 hours, then hands off to the campaign-postmortem loop. Escalate a crisis or a security report to a human immediately.
@@ -32295,17 +32295,17 @@ The guides in `references/platforms/` cover twelve places and are from March 202
 
 - From the brief, and new for each place. The same paragraph everywhere reads like an advertisement on all of them.
 - Count the characters. A line that is one too long is cut in the middle of a word.
-- Hacker News: what it is and how it is built, in plain words, with what does not work yet. No "fastest", no "best".
+- **Hacker News: the owner writes every word, title and comments too.** Its [rules](https://news.ycombinator.com/newsguidelines.html) refuse text that an AI wrote or edited. Give them the facts and the questions from [hackernews.md](references/platforms/hackernews.md), not a draft, and do not polish what they wrote. What it is and how it is built, in plain words, with what does not work yet. No "fastest", no "best".
 - Every number and quote comes from the table in the brief. Nothing there? Say what the product does.
-- A comment in the owner's name is a draft. They change it until it sounds like them.
+- Elsewhere, a comment in the owner's name is a draft. They change it until it sounds like them.
 
-`mktg lint copy <file> --json` finds counts and claims without a source, when `mktg` is there. For Reddit and Show HN, `mktg community check` finds a wrong posting window, a missing developer disclosure, a link-only post, and an account that is too new.
+`mktg lint copy <file> --json` finds counts and claims without a source, when `mktg` is there. For Reddit and Show HN, `mktg community check` finds a wrong posting window, a missing developer disclosure, a link-only post, and an account that is too new. Did an AI write any of it? Add `--ai-written`: where that is banned, the check then fails instead of only warning.
 
 ## Step 5: Execution Flow
 
 For each place, in the order the owner agreed to:
 
-1. Put everything into one message: the address of the form, then each field with the text for it, ready to copy, and which file goes where.
+1. Put everything into one message: the address of the form, then each field with the text for it, ready to copy, and which file goes where. For Hacker News: the address, the link to hand in, the facts and the questions.
 2. The owner signs in, accepts the terms, pays if it costs something, and presses submit. You do none of these for them.
 3. They say it is in: write the day and the link into the tracker.
 4. It is live: open the page yourself and read it. Wrong picture, wrong price, broken link? Tell them what to change.
@@ -32331,12 +32331,12 @@ Keep `marketing/launch/launch-tracker.md` from [references/templates/launch-trac
 
 **Trigger:** "what to do on launch day", "we launch this week"
 
-**Before the day.** Sign up and pay once as a stranger, on a phone. The first comment is written and the owner has changed it. They have the day free. Look at [references/platforms/producthunt.md](references/platforms/producthunt.md) or [references/platforms/hackernews.md](references/platforms/hackernews.md) for the place itself.
+**Before the day.** Sign up and pay once as a stranger, on a phone. The first comment is ready: on Product Hunt the owner has changed your draft, on Hacker News they have written it alone. They have the day free. Look at [references/platforms/producthunt.md](references/platforms/producthunt.md) or [references/platforms/hackernews.md](references/platforms/hackernews.md) for the place itself.
 
 | | Product Hunt | Hacker News |
 |---|---|---|
 | Starts | 12:01 am Pacific time, planned ahead | When the owner has four free hours. No appointment |
-| First | The maker's comment: why it exists, what it does, one real question | The first comment: how it works and what is missing |
+| First | The maker's comment, filled in with the form: why it exists, what it does, one real question | The first comment, in the owner's own words: how it works and what is missing |
 | Then | People who know the product, one by one | Nothing. Tell nobody to go there |
 | All day | Answer everybody, in the owner's words | Answer the hard questions first, with detail and without defending |
 | Never | Ask for votes. Ask what they think | Ask for votes or for friendly comments. Both are found out and punished |
@@ -32927,7 +32927,7 @@ Notes from March 2026. The rules and forms change, so the live page wins. How th
 ## Submission Requirements
 - Title starting with "Show HN:" (factual, no marketing language, no caps/exclamation)
 - Link to live, try-able product (not a signup page or landing page)
-- First comment posted immediately after submission (your actual pitch)
+- First comment posted immediately after submission (your actual pitch), written by you
 - You must be the creator and present to discuss
 
 ## How to Submit
@@ -32951,25 +32951,19 @@ Score = (P-1)^0.8 / ((T+2)^1.8) * penalty_factor
 - `Show HN: I built [product] to [solve problem]` (personal, higher engagement)
 - No uppercase emphasis, no exclamation points, no superlatives (fastest, best, revolutionary)
 
-## First Comment Template
+## First Comment: Questions for the Owner
 
-The owner writes it, or at least rewrites it. A text that sounds like a machine is spotted there, and the thread is then about that.
+The owner writes the title, the post and every comment alone. The [guidelines](https://news.ycombinator.com/newsguidelines.html) say it twice: "Please don't put generated text in HN posts. Write your text yourself", and for comments "Don't post generated text or AI-edited text" (read 2027-01-01). So an agent hands over no draft, corrects no sentence, and writes no answers for the day either. It collects the facts, asks these, and the owner answers in the box at Hacker News, one or two sentences each:
 
-```
-Hi HN! [Name] here, been working on [Product] for [timeframe].
+1. Who are you, and how long have you worked on it?
+2. What does it do, in one sentence to a colleague?
+3. What was the problem, and why is it harder than it looks?
+4. How is it built? Which decision would surprise another developer?
+5. What does it do differently, in technical terms?
+6. What does not work yet, and what comes next?
+7. What would you like to hear from them?
 
-[One clear sentence: what it does.]
-
-[The problem and why it's harder than it looks. Be specific.]
-
-[How you built it. Stack, architecture, non-obvious decisions. 2-3 sentences minimum.]
-
-[What's different. Technical specifics, not marketing comparisons.]
-
-[Current status: beta/production, what's missing, what's next. Honesty builds trust.]
-
-Happy to answer questions about how it works or what we got wrong.
-```
+Useful to put beside it: versions, measured numbers with how they were measured, links to the code and the docs, and the hard questions that are likely to come.
 
 ## What the Audience Expects
 - **Deeply technical.** They spot outdated libraries, reinvented wheels, fake benchmarks.
@@ -32983,8 +32977,8 @@ Happy to answer questions about how it works or what we got wrong.
 - Never ask anyone to upvote. Period.
 - Don't coordinate friends to post supportive comments (community smells astroturfing).
 - Account that only posts own content gets flagged as promotional.
-- Reposting: OK if first post got little attention and it's been a year+. NOT OK if it had significant attention.
-- Write the post and the first comment yourself. HN guidelines ban generated text in posts and comments: https://news.ycombinator.com/newsguidelines.html (read 2026-12-31). Check a draft with `mktg community check <file> --to hn --json`.
+- Reposting: a small number of times is fine when the story got no significant attention in the last year or so. Otherwise it is buried as a duplicate. Do not delete it and post it again. [Their FAQ](https://news.ycombinator.com/newsfaq.html) (read 2027-01-01).
+- Generated or AI-edited text is banned in posts and comments, see above. `mktg community check <file> --to hn --json` looks at what the owner wrote. With `--ai-written` it fails: use that whenever an agent wrote any of it.
 
 ## The Second-Chance Pool
 If your post doesn't gain traction but is genuinely good:
@@ -33008,7 +33002,7 @@ If your post doesn't gain traction but is genuinely good:
 
 ## Launch Checklist
 - [ ] Title is factual, no marketing, starts with "Show HN:"
-- [ ] First comment written and ready to paste immediately
+- [ ] First comment written by the owner, without AI, and ready to paste immediately
 - [ ] Live demo works without signup
 - [ ] Pricing page is transparent
 - [ ] 4+ hours blocked for comment engagement
@@ -33131,7 +33125,7 @@ The question at the end is not optional. It gives people something to answer.
 === skills/startup-launcher/references/platforms/producthunt.md
 # Product Hunt
 
-Notes from March 2026. The rules and forms change, so the live page wins. How the ranking works and how many visitors come is what founders reported, and nobody outside can check it: plan with it, and never quote it as a fact or promise it.
+Notes from March 2026. The form, the sizes, the start and the rule for launching again were read on 1 January 2027 in Product Hunt's own help: [the form](https://help.producthunt.com/en/articles/17834537-4-build-your-product-page), [launching again](https://help.producthunt.com/en/articles/17734411-7-relaunch-your-product), [questions](https://help.producthunt.com/en/articles/17734646-8-launch-faq-and-myths). Rules and forms change, so the live page wins. How the ranking works and how many visitors come is what founders reported, and nobody outside can check it: plan with it, and never quote it as a fact or promise it.
 
 ## Quick Facts
 | Metric | Value |
@@ -33141,26 +33135,27 @@ Notes from March 2026. The rules and forms change, so the live page wins. How th
 | Backlink | Dofollow, DR 90+ |
 | Cost | Free |
 | Featured rate | ~10% of submissions |
-| Reset | Daily at 12:01 AM PST |
+| Reset | Daily at 12:01 AM Pacific time |
 | Best day | Saturday/Sunday (less competition) or Tuesday (most traffic) |
-| Relaunch rule | 6 months minimum between submissions |
+| Relaunch rule | With every major update. Less than two months after the last launch they ask for a request with what changed, and decide |
 
 ## Submission Requirements
-- Product name + tagline (60 chars max, no hype)
-- Description (300-500 words, problem-focused)
-- Square thumbnail (240x240px+, high contrast, readable at 40px)
-- Gallery: 4-6 images (1270x952px or 2400x1260px, PNG, <500KB each)
+- A personal account with a checked email address. Company accounts are not allowed
+- Name (40 characters at most, only the name) + tagline (60 characters at most, no hype)
+- Description (500 characters at most, spaces included. What it is worth first, then the features)
+- Logo: square, 240x240px, JPG, PNG or GIF, up to 2 MB, readable at 40px
+- Pictures: at least 1, better 3 or more, 1270x760px. The product in use, not only the logo
 - Demo video recommended (30-90 sec, founder narration > polished)
-- 3-5 topic tags
-- Maker comment ready to post at 12:01 AM
+- Launch tags: at least 1, at most 3
+- Maker comment: written in the form, in the box "First comment"
 
 ## How to Submit
 1. Create account 30+ days before launch (account age matters)
 2. Build activity: upvote and comment on other products daily
-3. Go to producthunt.com/submit, fill all fields
-4. Schedule for 12:01 AM PST on chosen day
+3. Sign in, press Submit at the top right, fill all fields, the first comment too
+4. Schedule the day, from tomorrow up to 30 days ahead. It starts at 12:01 AM Pacific time and runs all day
 5. Check dashboard for yellow "Featured" banner before launch
-6. Post maker comment with GIF immediately at launch
+6. The maker comment appears by itself with the launch, pinned at the top. Look that it is there
 
 ## The Featured Gate (Critical)
 Only ~10% of products get featured on the homepage. Non-featured products get ~70% less traffic and no newsletter inclusion.
@@ -33185,7 +33180,7 @@ Only ~10% of products get featured on the homepage. Non-featured products get ~7
 - First comment: hook + story + 3 benefits + GIF + open question
 - Reply to every comment within 5-10 minutes all day
 - Ask people a real question in the first comment, so they have something to say
-- Ask for "feedback" or "support," never "upvotes"
+- Ask for feedback or comments, never for upvotes. Their rules say so, and a launch can be taken down for it
 
 ## Hard Rules / Gotchas
 - **Vote manipulation detected from 5-6 coordinated accounts** (IP patterns, account age, velocity)
@@ -33211,16 +33206,16 @@ Only ~10% of products get featured on the homepage. Non-featured products get ~7
 ## Pre-Launch Checklist
 - [ ] PH account 30+ days old with activity
 - [ ] Everybody who knows the product has the day and the link
-- [ ] All assets ready (thumbnail, 4-6 gallery, optional video)
-- [ ] Tagline under 60 chars, plain language
-- [ ] Maker comment drafted (300-400 words + GIF)
+- [ ] All assets ready (logo, 3 or more pictures, optional video)
+- [ ] Name within 40, tagline within 60, description within 500 characters, counted
+- [ ] Maker comment in the form's "First comment" box, in the owner's words, with a GIF
 - [ ] Landing page optimized for email capture with PH-specific CTA
-- [ ] Launch scheduled for 12:01 AM PST
+- [ ] Launch scheduled for the chosen day
 - [ ] The owner has the day free to answer
 - [ ] Answers to the usual questions are thought through, and written fresh each time
 
 ## Launch Day Checklist
-- [ ] 12:01 AM: Go live + post maker comment immediately
+- [ ] After 12:01 AM Pacific time: the page is live, and the maker comment stands on top
 - [ ] The first post elsewhere, with its own yes from the owner
 - [ ] Check featured status by hour 2 (abort intensive promo if not featured)
 - [ ] Who is asleep now? Europe and Asia first, America from its morning on
@@ -33301,7 +33296,7 @@ Make only what the chosen places ask for. The first three cover nearly all of th
 
 | Place | Different |
 |---|---|
-| Product Hunt | Small picture 240x240. Gallery 1270x952 or 2400x1260, under 500 KB each |
+| Product Hunt | Logo 240x240, up to 2 MB. Pictures 1270x760, at least one and better three. [Their form](https://help.producthunt.com/en/articles/17834537-4-build-your-product-page), read on 1 January 2027 |
 | Hacker News | No pictures. The link opens the product itself, and it can be tried without signing up |
 | BetaList | The top of your own page is the picture. 1200x750 |
 | Peerlist | The founder's photo. Cover 1200x630 |

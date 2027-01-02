@@ -921,7 +921,7 @@ These five work on the table of `lead-generation` (`mktg leads`). None of them s
 - **Loop body**:
   1. Pull posts, replies, and threads about the launch across X (Grok can search it directly), LinkedIn, Reddit, Hacker News, and Product Hunt.
   2. Group reactions: praise, confusion, objections, bugs, pricing pushback.
-  3. Draft replies and messaging fixes (a clearer headline, an FAQ entry) for the top themes; route bugs to the product team.
+  3. Draft replies and messaging fixes (a clearer headline, an FAQ entry) for the top themes; route bugs to the product team. No drafts for Hacker News, which bans AI-written comments: give the person the question and the facts for an answer.
 - **Self-check**: Is a theme a pattern, or one loud thread? Weight by count and by who's saying it.
 - **State / idempotency**: One run log per launch; track threads already answered.
 - **Stop / bail-out**: Stops after 24 hours, then hands off to the campaign-postmortem loop. Escalate a crisis or a security report to a human immediately.

@@ -95,17 +95,17 @@ The guides in `references/platforms/` cover twelve places and are from March 202
 
 - From the brief, and new for each place. The same paragraph everywhere reads like an advertisement on all of them.
 - Count the characters. A line that is one too long is cut in the middle of a word.
-- Hacker News: what it is and how it is built, in plain words, with what does not work yet. No "fastest", no "best".
+- **Hacker News: the owner writes every word, title and comments too.** Its [rules](https://news.ycombinator.com/newsguidelines.html) refuse text that an AI wrote or edited. Give them the facts and the questions from [hackernews.md](references/platforms/hackernews.md), not a draft, and do not polish what they wrote. What it is and how it is built, in plain words, with what does not work yet. No "fastest", no "best".
 - Every number and quote comes from the table in the brief. Nothing there? Say what the product does.
-- A comment in the owner's name is a draft. They change it until it sounds like them.
+- Elsewhere, a comment in the owner's name is a draft. They change it until it sounds like them.
 
-`mktg lint copy <file> --json` finds counts and claims without a source, when `mktg` is there. For Reddit and Show HN, `mktg community check` finds a wrong posting window, a missing developer disclosure, a link-only post, and an account that is too new.
+`mktg lint copy <file> --json` finds counts and claims without a source, when `mktg` is there. For Reddit and Show HN, `mktg community check` finds a wrong posting window, a missing developer disclosure, a link-only post, and an account that is too new. Did an AI write any of it? Add `--ai-written`: where that is banned, the check then fails instead of only warning.
 
 ## Step 5: Execution Flow
 
 For each place, in the order the owner agreed to:
 
-1. Put everything into one message: the address of the form, then each field with the text for it, ready to copy, and which file goes where.
+1. Put everything into one message: the address of the form, then each field with the text for it, ready to copy, and which file goes where. For Hacker News: the address, the link to hand in, the facts and the questions.
 2. The owner signs in, accepts the terms, pays if it costs something, and presses submit. You do none of these for them.
 3. They say it is in: write the day and the link into the tracker.
 4. It is live: open the page yourself and read it. Wrong picture, wrong price, broken link? Tell them what to change.
@@ -131,12 +131,12 @@ Keep `marketing/launch/launch-tracker.md` from [references/templates/launch-trac
 
 **Trigger:** "what to do on launch day", "we launch this week"
 
-**Before the day.** Sign up and pay once as a stranger, on a phone. The first comment is written and the owner has changed it. They have the day free. Look at [references/platforms/producthunt.md](references/platforms/producthunt.md) or [references/platforms/hackernews.md](references/platforms/hackernews.md) for the place itself.
+**Before the day.** Sign up and pay once as a stranger, on a phone. The first comment is ready: on Product Hunt the owner has changed your draft, on Hacker News they have written it alone. They have the day free. Look at [references/platforms/producthunt.md](references/platforms/producthunt.md) or [references/platforms/hackernews.md](references/platforms/hackernews.md) for the place itself.
 
 | | Product Hunt | Hacker News |
 |---|---|---|
 | Starts | 12:01 am Pacific time, planned ahead | When the owner has four free hours. No appointment |
-| First | The maker's comment: why it exists, what it does, one real question | The first comment: how it works and what is missing |
+| First | The maker's comment, filled in with the form: why it exists, what it does, one real question | The first comment, in the owner's own words: how it works and what is missing |
 | Then | People who know the product, one by one | Nothing. Tell nobody to go there |
 | All day | Answer everybody, in the owner's words | Answer the hard questions first, with detail and without defending |
 | Never | Ask for votes. Ask what they think | Ask for votes or for friendly comments. Both are found out and punished |
