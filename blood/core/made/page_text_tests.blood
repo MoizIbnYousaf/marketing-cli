@@ -56,6 +56,13 @@ test "what it loads, also what a script of it writes" {
     assert out == ["s.css", "l.png?v=2", "l.png", "2x.png", "p.png", "w.png", "i.png"]
 }
 
+test "a picture or a font that stands in a block of data for the page's own script is something it loads, and nothing else there is" {
+    let out: Vec<str> = []
+    let data = "{\"logo\": \"brand/logo.svg\", \"headline\": \"Say \\\"hi\\\"\", \"colors\": {\"primary\": \"#0F766E\"}, \"fontFiles\": {\"Harbor Sans\": \"brand/fonts/Harbor Sans.woff2\"}, \"notes\": \"brand/voice-profile.md\"}"
+    addresses("<script type=\"application/json\" id=\"brand\">$data</script><script>let a = \"other.png\"</script>", { a => out.push(a.clone()) })
+    assert out == ["brand/logo.svg", "brand/fonts/Harbor Sans.woff2"]
+}
+
 const BITS: [str; 34] = [
     "<", ">", "</", "/>", "<!--", "-->", "<!doctype html>", "<p>", "</p>", "<a href=\"/x\">", "</a>", "<script>", "</script>", "<title>", "</title>", "<svg>", "</svg>", "<img src=a.png alt='", "'", "\"", "="
     "words", " ", "\n", "&amp;", "&#x0;", "&#1114112;", "\u{202e}", "\u{1f375}", "\u{e9}", "\0", "url(", "srcset=\"a, b\"", "<li"
