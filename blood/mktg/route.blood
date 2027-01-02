@@ -59,7 +59,7 @@ priv fn refused(why: str, fixes: Vec<str>) -> core.Refusal { mktg.skills.explain
 
 priv fn find(prompt: str, root: str) -> Found needs { mktg.shell.Here } fails { core.Refusal } {
     let package = mktg.place.Package.root()
-    let skills = core.library.skills(mktg.skills.all(root)?, core.skills.finder(mktg.place.home(), package), root)
+    let skills = core.library.skills(mktg.skills.all(root)?, core.skills.finder_in(mktg.place.home(), package, root), root)
     let places = core.rank.skills(prompt, skills)
     let own = known(prompt, root)
     let closest: Vec<core.rank.Place> = [places[i].clone() for i in 0..std.num.min(3u64, places.len())]

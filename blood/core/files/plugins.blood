@@ -11,6 +11,7 @@ pub fn apps() -> Vec<App> {
         App { id: "codex", copies: ".agents/skills", also: [".codex/skills"] }
         App { id: "antigravity", copies: ".agents/skills", also: [] }
         App { id: "cursor", copies: ".cursor/skills", also: [] }
+        App { id: "grok", copies: ".grok/skills", also: [".agents/skills"] }
         App { id: "opencode", copies: ".config/opencode/skills", also: [] }
         App { id: "pi", copies: ".pi/agent/skills", also: [] }
         App { id: "cline", copies: ".cline/skills", also: [] }
@@ -24,14 +25,18 @@ const NAME: str = "marketing-cli"
 pub const OPENCODE: str = ".cache/opencode/packages/marketing-cli@latest"
 
 /// The plugin in one app. One that a person switched off is `installed` and not `on`. `version`: `.None` when the app
-/// writes down none that we can read. `skills`: its folder of skills, when that can be known.
-pub struct Plugin { pub installed: bool = false, pub on: bool = false, pub version: Option<str> = .None, pub skills: Option<str> = .None, priv unseen: bool = false }
+/// writes down none that we can read. `skills`: its folder of skills, when that can be known. `scope`: "project" or "local"
+/// when Claude Code has it only there. `of_claude`: the app has none of its own and loads the one of Claude Code.
+pub struct Plugin {
+    pub installed: bool = false, pub on: bool = false, pub version: Option<str> = .None, pub skills: Option<str> = .None, pub scope: str = "", pub of_claude: bool = false
+    priv unseen: bool = false
+}
 
-/// The plugins that count, in the order of [[apps]].
-pub fn on(home: str) -> Vec<Plugin> needs { std.sys.Env, std.sys.Fs } {
+/// The plugins that count in this project, in the order of [[apps]].
+pub fn on(home: str, project: str) -> Vec<Plugin> needs { std.sys.Env, std.sys.Fs } {
     let out: Vec<Plugin> = []
     for a in apps() {
-        let p = of(a.id, home, true)
+        let p = in_project(a.id, home, project)
         if p.on && (p.skills is .Some(_) || p.unseen) { out.push(p) }
     }
     out
@@ -40,15 +45,26 @@ pub fn on(home: str) -> Vec<Plugin> needs { std.sys.Env, std.sys.Fs } {
 /// `moved`: also where CLAUDE_CONFIG_DIR and CODEX_HOME put the folders of those two apps.
 pub fn of(app: str, home: str, moved: bool) -> Plugin needs { std.sys.Env, std.sys.Fs } {
     match app {
-        "claude" => claude(if moved { std.sys.Env.var_non_empty("CLAUDE_CONFIG_DIR") ?? "$home/.claude" } else { "$home/.claude" })
+        "claude" => claude(if moved { claude_folder(home) } else { "$home/.claude" }, "")
         "codex" => codex(if moved { std.sys.Env.var_non_empty("CODEX_HOME") ?? "$home/.codex" } else { "$home/.codex" })
         "antigravity" => antigravity(home)
         "cursor" => in_folder("$home/.cursor/plugins/local/$NAME", [".cursor-plugin/plugin.json"], true)
+        "grok" => grok(home)
         "opencode" => opencode(home)
         "pi" => pi(home)
         _ => .{}
     }
 }
+
+/// The plugin that the app loads in this project. Claude Code can have one for a single project, which says nothing about
+/// the others.
+pub fn in_project(app: str, home: str, project: str) -> Plugin needs { std.sys.Env, std.sys.Fs } {
+    let p = of(app, home, true)
+    if app != "claude" || p.on || project == "" { return p }
+    let here = claude(claude_folder(home), project)
+    if here.installed { here } else { p }
+}
+priv fn claude_folder(home: str) -> str needs { std.sys.Env } { std.sys.Env.var_non_empty("CLAUDE_CONFIG_DIR") ?? "$home/.claude" }
 
 /// Whether the app finds this skill in its plugin. OpenCode only fetches it on its next start, so its word counts.
 pub fn Plugin.has(p: Plugin, skill: str) -> bool needs { std.sys.Fs } {
@@ -73,18 +89,22 @@ priv fn in_folder(dir: str, manifests: [str], on: bool) -> Plugin needs { std.sy
     .{}
 }
 
-priv fn claude(root: str) -> Plugin needs { std.sys.Fs } {
+/// `project`: only what was added for this folder, or "" for what the person has everywhere.
+priv fn claude(root: str, project: str) -> Plugin needs { std.sys.Fs } {
     let installs = core.shape.child(core.disk.json_or_null("$root/plugins/installed_plugins.json"), "plugins")
-    let switches = core.shape.child(core.disk.json_or_null("$root/settings.json"), "enabledPlugins")
+    // The nearest file that says something counts.
+    let files: Vec<str> = if project == "" { ["$root/settings.json"] } else { ["$project/.claude/settings.local.json", "$project/.claude/settings.json", "$root/settings.json"] }
     for id in core.shape.names(installs) {
         if !id.starts_with("$NAME@") { continue }
         // An install for one project does not stand for all of them.
         for e in core.shape.list(installs, id) {
-            let scope = core.shape.text(e, "scope")
-            if scope != .Some("user") && scope != .Some("managed") { continue }
+            let scope = core.shape.said(e, "scope")
+            let is_it = if project == "" { scope == "user" || scope == "managed" } else { (scope == "project" || scope == "local") && ground.files.real(core.shape.said(e, "projectPath")) == ground.files.real(project) }
+            if !is_it { continue }
             let .Some(path) = core.shape.text(e, "installPath") else { break }
-            let off = switches.get_view(id) is .Some(b) && b.as_bool() == .Some(false)
-            return .{ installed: true, on: !off, version: core.shape.text(e, "version"), skills: .Some(std.path.join(path, "skills")) }
+            let on = true
+            for f in files { if core.shape.child(core.disk.json_or_null(f), "enabledPlugins").get_view(id) is .Some(b) && b.as_bool() is .Some(said) { on = said; break } }
+            return .{ installed: true, on, version: core.shape.text(e, "version"), skills: .Some(std.path.join(path, "skills")), scope: if project == "" { "" } else { scope } }
         }
     }
     .{}
@@ -115,6 +135,24 @@ priv fn codex(root: str) -> Plugin needs { std.sys.Fs } {
     // Codex fills that folder on its next start, and until then has nothing to load.
     let .Some(n) = newest else { return .{ installed: true, on } }
     .{ installed: true, on, version: version_in("$cache/$n/.codex-plugin/plugin.json"), skills: .Some("$cache/$n/skills") }
+}
+
+/// Grok Build in the terminal. It writes down what it added, and loads the plugins of Claude Code besides. Its own name for
+/// "off" is a list. Read in the guide of grok 2.0.31 (~/.grok/docs/user-guide/09-plugins.md and 08-skills.md).
+priv fn grok(home: str) -> Plugin needs { std.sys.Fs } {
+    let config = core.disk.text_or_none("$home/.grok/config.toml") ?? ""
+    let part = ground.rx.of(r"^\[plugins\]\s*$((?:\n(?!\[).*)*)", "m")
+    let inside = if part.first(config, 0) is .Some(found) { found.text(config, 1) } else { "" }
+    let off = ground.rx.of(r#"^disabled\s*=\s*\[[^\]]*"marketing-cli""#, "m").test(inside)
+    let repos = core.shape.child(core.disk.json_or_null("$home/.grok/installed-plugins/registry.json"), "repos")
+    for key in core.shape.names(repos) {
+        let repo = core.shape.child(repos, key)
+        let ours = core.shape.child(core.shape.child(repo, "plugins"), NAME)
+        let .Some(path) = core.shape.text(repo, "path") else { continue }
+        if core.shape.is_object(ours) { return .{ installed: true, on: !off, version: core.shape.text(ours, "version"), skills: .Some("$path/skills") } }
+    }
+    let theirs = claude("$home/.claude", "")
+    if theirs.installed { Plugin { on: theirs.on && !off, of_claude: true, ..theirs } } else { theirs }
 }
 
 priv fn antigravity(home: str) -> Plugin needs { std.sys.Fs } {

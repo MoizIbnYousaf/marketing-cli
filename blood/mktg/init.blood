@@ -145,11 +145,11 @@ priv fn apps(c: mktg.call.Call, host: str, home: str) -> Skills needs { ground.f
     if host != "all" && host != "auto" && hosts[0].route == .Copy {
         copied = if s.dry { core.copies.look(ours, home, hosts[0].copies) } else { core.copies.copy(ours, home, hosts[0].copies)? }.updated
     }
-    let look = core.host_report.look(ours, home)
+    let look = core.host_report.look_in(ours, home, s.cwd)
     let before = look.of(hosts)
     if s.dry || !c.has("--plugins") || !before.view_of().any({ r => r.needs_plugin() }) { return .{ hosts: before, copied } }
     let plugins = mktg.apps.add(look, before, s)
-    .{ hosts: core.host_report.look(ours, home).of(hosts), plugins, copied }
+    .{ hosts: core.host_report.look_in(ours, home, s.cwd).of(hosts), plugins, copied }
 }
 
 /// What is still to do, from the checks of the doctor.

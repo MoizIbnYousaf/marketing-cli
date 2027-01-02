@@ -55,7 +55,7 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here, std.s
 
     let steps = core.areas.next_steps(root, home)
     let a = Answer {
-        project: core.start.name(root), brand: Map.new(), skills: installed(r, home)
+        project: core.start.name(root), brand: Map.new(), skills: installed(r, home, root)
         brand_summary: Files { populated: p.count({ f => f.filled() }), template: p.count({ f => f.blank }), missing: p.count({ f => !f.exists }), stale: p.count({ f => f.freshness() == .Stale }) }
         integrations: Map.new(), integrations_summary: Keys {}, brand_attention: []
         content: content(core.assess.content(root)), recent_activity: ground.by_name.ByName.new(), recent_activity_count: runs.len()
@@ -83,8 +83,8 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here, std.s
     .{ json: ground.js.compact(ground.js.of(a)), display: .Some(shown(a, p, c.shared)), help }
 }
 
-pub fn installed(r: core.skills.Registry, home: str) -> Skills needs { mktg.place.Package, std.sys.Env, std.sys.Fs } {
-    let finder = core.skills.finder(home, mktg.place.Package.root())
+pub fn installed(r: core.skills.Registry, home: str, root: str) -> Skills needs { mktg.place.Package, std.sys.Env, std.sys.Fs } {
+    let finder = core.skills.finder_in(home, mktg.place.Package.root(), root)
     let n: u64 = 0
     for name in r.names { if finder.find(name).installed { n += 1 } }
     Skills { installed: n, total: r.names.len() }

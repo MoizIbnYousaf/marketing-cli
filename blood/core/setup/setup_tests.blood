@@ -461,3 +461,79 @@ test "skills-twice dedupes repeated skill names across multiple apps and groups 
         }
     }
 }
+
+/// What `grok plugin install` of version 2.0.31 writes down.
+fn grok_has(c: Computer, version: str) needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    let at = "${c.home}/.grok/installed-plugins/marketing-cli-1a2b"
+    write("${c.home}/.grok/installed-plugins/registry.json", "{\"version\":1,\"repos\":{\"marketing-cli-1a2b\":{\"kind\":{\"type\":\"Git\"},\"path\":\"$at\",\"plugins\":{\"marketing-cli\":{\"version\":\"$version\"}}}}}")?
+    for name in ["cmo", "seo"] { write("$at/skills/$name/SKILL.md", "# $name\n")? }
+}
+
+test "Grok Build in the terminal has a plugin of its own, or the one of Claude Code, and is not a Grok Bot" {
+    provide { std.sys.Host, core.Mac, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("grok")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let c = computer(tmp.path())?
+        let names: fn(Vec<core.hosts.Host>) -> Vec<str> = { all => [h.id.clone() for h in all] }
+        write("${tmp.path()}/bin/grok", "#!/bin/sh\n")?
+        rights("${tmp.path()}/bin/grok", 0o755)?
+        provide { std.sys.Env.Fixed(shell("${tmp.path()}/bin")?) } {
+            // A Grok Bot has the folder and no program in it.
+            ground.files.make_folder("${c.home}/.grok", 0o777)?
+            assert names(core.hosts.here(c.home)) == ["grok-bot"]
+            write("${c.home}/.grok/bin/grok", "")?
+            assert names(core.hosts.here(c.home)) == ["grok"]
+            let grok = core.hosts.find("grok")
+            assert about(c, grok).state == .Missing && about(c, grok).commands == grok.install
+            // Copies there are the ones of a Bot, until the plugin is added.
+            write("${c.home}/.grok/skills/cmo/SKILL.md", "# cmo 2\n")?
+            assert names(core.hosts.here(c.home)) == ["grok-bot"]
+            grok_has(c, "0.9.0")?
+            assert names(core.hosts.here(c.home)) == ["grok"]
+            ground.files.clear("${c.home}/.grok/skills/cmo/SKILL.md")
+            assert about(c, grok).state == .Behind && about(c, grok).commands == grok.update
+            grok_has(c, "1.0.0")?
+            assert about(c, grok).state == .Ready && core.skills.finder(c.home, c.ours.package).find("seo").installed
+            write("${c.home}/.grok/config.toml", "[cli]\ndisabled = []\n\n[plugins]\nenabled = [\"marketing-cli\"]\ndisabled = [\"marketing-cli\"]\n")?
+            assert about(c, grok).state == .Off
+            write("${c.home}/.grok/config.toml", "[plugins]\nenabled = [\"marketing-cli\"]\n\n[other]\ndisabled = [\"marketing-cli\"]\n")?
+            assert about(c, grok).state == .Ready
+
+            // Without one of its own it loads what Claude Code has, which Claude Code updates.
+            write("${c.home}/.grok/installed-plugins/registry.json", "{\"version\":1,\"repos\":{}}")?
+            write("${c.home}/.claude/plugins/installed_plugins.json", "{\"version\":2,\"plugins\":{\"marketing-cli@marketing-cli\":[{\"scope\":\"user\",\"installPath\":\"${c.home}/.claude/plugins/cache/mktg\",\"version\":\"0.9.0\"}]}}")?
+            let r = about(c, grok)
+            assert r.state == .Behind && r.commands == core.hosts.find("claude").update && r.detail.contains("from Claude Code") && !r.needs_plugin()
+        }
+    }
+}
+
+fn claude_has(c: Computer, scope: str, project: str, version: str) needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    write("${c.home}/.claude/plugins/installed_plugins.json", "{\"version\":2,\"plugins\":{\"marketing-cli@marketing-cli\":[{\"scope\":\"$scope\",\"projectPath\":\"$project\",\"installPath\":\"${c.home}/.claude/plugins/cache/mktg\",\"version\":\"$version\"}]}}")?
+}
+fn about_in(c: Computer, project: str) -> core.host_report.Report needs { core.cleanup.Looking } { core.host_report.look_in(c.ours, c.home, project).of([core.hosts.find("claude")])[0].clone() }
+
+test "a plugin that Claude Code has for one project counts there, and nowhere else" {
+    provide { std.sys.Host, core.Mac, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("project-plugin")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let c = computer(tmp.path())?
+        let (shop, other) = ("${tmp.path()}/shop", "${tmp.path()}/other")
+        for dir in [shop.clone(), other.clone()] { ground.files.make_folder(dir, 0o777)? }
+        write("${c.home}/.claude/plugins/cache/mktg/skills/seo/SKILL.md", "# seo\n")?
+        write("$shop/.claude/settings.json", r#"{"enabledPlugins":{"marketing-cli@marketing-cli":true}}"#)?
+        write("${tmp.path()}/bin/claude", "#!/bin/sh\n")?
+        rights("${tmp.path()}/bin/claude", 0o755)?
+        provide { std.sys.Env.Fixed(shell("${tmp.path()}/bin")?) } {
+            claude_has(c, "project", shop, "1.0.0")?
+            assert about_in(c, shop).state == .Ready && about_in(c, shop).detail.contains("in this project") && about_in(c, other).state == .Missing
+            assert core.skills.finder_in(c.home, c.ours.package, shop).find("seo").installed && !core.skills.finder_in(c.home, c.ours.package, other).find("seo").installed
+            claude_has(c, "local", shop, "0.9.0")?
+            let old = about_in(c, shop)
+            assert old.state == .Behind && old.needs_plugin() && old.commands == ["claude plugin marketplace update marketing-cli", "claude plugin update marketing-cli@marketing-cli --scope local"]
+            // The nearest settings count.
+            write("$shop/.claude/settings.local.json", r#"{"enabledPlugins":{"marketing-cli@marketing-cli":false}}"#)?
+            assert about_in(c, shop).state == .Off
+        }
+    }
+}

@@ -53,7 +53,7 @@ priv fn info(root: str, asked: str) -> mktg.output.Done needs { mktg.shell.Here 
     if asked == "" { fail core.invalid("Missing skill name", ["Usage: mktg skill info <name>"]) }
     let r = mktg.skills.all(root)?
     let (name, e) = r.get(asked) ?? fail mktg.skills.unknown(r, asked)
-    let found = core.skills.finder(mktg.place.home(), mktg.place.Package.root()).found_in(root, name, e)
+    let found = core.skills.finder_in(mktg.place.home(), mktg.place.Package.root(), root).found_in(root, name, e)
     let head = core.skill_file.head(core.disk.text("${found.path}/SKILL.md")? ?? "")
     let help: Vec<str> = ["mktg run $name --json", "mktg skill check $name --json"]
     if !found.installed { help.push("mktg update --json") }

@@ -41,7 +41,7 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fail
         fail core.Refusal { code: "MISSING_DEPENDENCY", exit: 3, message: "Prerequisites not satisfied for '$name' (--strict)", fixes }
     }
 
-    let finder = core.skills.finder(mktg.place.home(), mktg.place.Package.root())
+    let finder = core.skills.finder_in(mktg.place.home(), mktg.place.Package.root(), root)
     let path = "${finder.found_in(root, name, entry).path}/SKILL.md"
     let content = core.disk.text(path)? ?? fail mktg.skills.explained(if finder.has_ours(name) { core.not_found("SKILL.md for '$name'", ["mktg list --json", "mktg update --json"]) } else {
         core.not_found("The folder of '$name', a skill this project added", [

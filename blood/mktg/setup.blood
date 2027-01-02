@@ -61,13 +61,13 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fail
     let path = core.hook.file(home, s.cwd, global)
     let ours = mktg.apps.ours()?
     let hosts = core.hosts.of(host, home)
-    let look = core.host_report.look(ours, home)
+    let look = core.host_report.look_in(ours, home, s.cwd)
     let reports = look.of(hosts)
     let plugins: Vec<core.host_report.Added> = []
     if guided && !s.dry && reports.view_of().any({ r => r.needs_plugin() }) {
         plugins = mktg.apps.add(look, reports, s)
         if plugins.len() > 0 {
-            look = core.host_report.look(ours, home)
+            look = core.host_report.look_in(ours, home, s.cwd)
             reports = look.of(hosts)
         }
     }
@@ -83,7 +83,7 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fail
             apps.push(.{ host: r.host.clone(), status, path: .None, detail, commands: r.commands.clone() })
             continue
         }
-        if core.plugins.of("claude", home, true).on {
+        if core.plugins.in_project("claude", home, if global { "" } else { s.cwd }).on {
             // It changes nothing here, so a file that cannot be read is only a file without that second hook.
             settings = core.hook.read(path) catch { core.Refusal { .. } => ground.js.ours("{}") }
             let twice = if core.hook.is_in(settings) { ". $path has the same hook, so it runs twice: delete that ${core.hook.EVENT} entry" } else { "" }

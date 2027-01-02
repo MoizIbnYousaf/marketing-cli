@@ -24,9 +24,12 @@ pub struct Report {
     pub commands: Vec<str> = []
 }
 
-/// What is asked about each app. `cleanup`: what lies in all the folders.
-pub struct Look { pub ours: core.published.Ours, pub home: str, pub cleanup: core.cleanup.Plan }
-pub fn look(ours: core.published.Ours, home: str) -> Look needs { core.cleanup.Looking } { .{ ours: ours.clone(), home: home.clone(), cleanup: core.cleanup.plan(ours, home, core.hosts.all(), false) } }
+/// What is asked about each app. `cleanup`: what lies in all the folders. `project`: the folder that an app is opened in.
+pub struct Look { pub ours: core.published.Ours, pub home: str, pub cleanup: core.cleanup.Plan, pub project: str = "" }
+pub fn look(ours: core.published.Ours, home: str) -> Look needs { core.cleanup.Looking } { look_in(ours, home, "") }
+pub fn look_in(ours: core.published.Ours, home: str, project: str) -> Look needs { core.cleanup.Looking } {
+    .{ ours: ours.clone(), home: home.clone(), cleanup: core.cleanup.plan(ours, home, core.hosts.all(), false), project: project.clone() }
+}
 
 pub fn Look.of(l: Look, hosts: [core.hosts.Host]) -> Vec<Report> needs { core.cleanup.Looking } {
     [if h.route == .Plugin { l.without_program(h, l.plugin(h)) } else { l.copies(h) } for h in hosts]
@@ -44,7 +47,7 @@ priv fn Look.without_program(l: Look, h: core.hosts.Host, r: Report) -> Report n
 priv fn first_word(command: str) -> str { command[0..ground.text.place(command, " ") ?? command.len()].clone() }
 
 priv fn Look.plugin(l: Look, h: core.hosts.Host) -> Report needs { core.cleanup.Looking } {
-    let p = core.plugins.of(h.id, l.home, true)
+    let p = core.plugins.in_project(h.id, l.home, l.project)
     let r = Report { host: h.id.clone(), name: h.name.clone(), route: h.route, plugin_version: p.version.clone() }
     let changed = if h.id == "antigravity" { l.changed_by_hand() } else { [] }
     let first: Vec<str> = if changed.is_empty() { [] } else { [SET_ASIDE] }
@@ -69,16 +72,18 @@ priv fn Look.plugin(l: Look, h: core.hosts.Host) -> Report needs { core.cleanup.
         r.detail = "The plugin is turned off in ${h.name}. Turn it on in ${h.name}'s plugin list"
         return r
     }
-    let .Some(version) = p.version else { r.detail = "${h.name} has the plugin"; return r }
+    let where = if p.scope != "" { " in this project" } else if p.of_claude { " from Claude Code" } else { "" }
+    let .Some(version) = p.version else { r.detail = "${h.name} has the plugin$where"; return r }
     let order = core.semver.compare(version, l.ours.version)
-    r.detail = "${h.name} has plugin $version"
+    r.detail = "${h.name} has plugin $version$where"
     if order == .Equal { return r }
     r.far_apart = core.plugins.far_apart(version, l.ours.version)
     r.detail.push(", and mktg is ${l.ours.version}")
     if order == .Less {
         r.state = .Behind
         r.detail.push(note)
-        r.commands = joined(first, h.update)
+        let update = if p.of_claude { core.hosts.find("claude").update } else if p.scope != "" { [if c.starts_with("claude plugin update ") { "$c$SCOPE${p.scope}" } else { c.clone() } for c in h.update] } else { h.update.clone() }
+        r.commands = joined(first, update)
         if h.id == "cursor" && l.own_commits() {
             r.detail.push(". Its folder has commits of your own, which an update would take out of it. Give them a branch, then run $PLUGINS")
             r.commands = [BRANCH]
@@ -107,6 +112,9 @@ priv fn Look.copies(l: Look, h: core.hosts.Host) -> Report needs { ground.hash.C
     }
     r
 }
+
+/// Claude Code updates what the person has everywhere, unless it is told where else.
+const SCOPE: str = " --scope "
 
 priv fn joined(a: [str], b: [str]) -> Vec<str> {
     let out = a.to_vec()
@@ -160,7 +168,7 @@ pub fn in_order(all: Vec<str>) -> Vec<str> {
 /// The installer's own steps. Removing old copies and a new mktg stay with the person.
 priv fn Report.steps(r: Report) -> Vec<str> {
     let h = core.hosts.find(r.host)
-    [c.clone() for c in r.commands if c == SET_ASIDE || h.install.contains(c) || h.update.contains(c)]
+    [c.clone() for c in r.commands if c == SET_ASIDE || h.install.contains(c) || h.update.contains(c) || h.update.view_of().any({ u => c.starts_with("$u$SCOPE") })]
 }
 /// Its plugin is missing or old, so its installer changes something.
 pub fn Report.needs_plugin(r: Report) -> bool { r.route == .Plugin && !r.steps().is_empty() }
@@ -194,7 +202,7 @@ pub fn Look.add(l: Look, r: Report) -> Added needs { core.cleanup.Looking, std.s
         // The next one would delete what this one had to save, or needs what this one had to fetch.
         if step == SET_ASIDE || step.starts_with("git ") { break }
     }
-    let after = look(l.ours, l.home).of([core.hosts.find(r.host)])
+    let after = look_in(l.ours, l.home, l.project).of([core.hosts.find(r.host)])
     let added = !after[0].needs_plugin()
     .{ host: r.host.clone(), name: r.name.clone(), added, problem: if added { .None } else { .Some(problem ?? "the app does not show the plugin yet") } }
 }

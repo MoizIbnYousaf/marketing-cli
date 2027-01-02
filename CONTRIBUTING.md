@@ -73,7 +73,7 @@ gemini-extension.json      Gemini CLI extension manifest
 .opencode/                 OpenCode runtime plugin adapter
 .pi/                       Pi runtime extension adapter
 .kimi-plugin/              Kimi plugin manifest
-.grok-plugin/              Grok plugin manifest. Grok Bot copies skills with `mktg update --host grok-bot`
+.grok-plugin/              Grok plugin manifest, for the terminal. Grok Bot copies skills with `mktg update --host grok-bot`
 .devin-plugin/             Devin plugin manifest
 hooks/                     Host lifecycle hook definitions
 ```

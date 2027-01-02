@@ -44,7 +44,7 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.place.Package, st
     let root = c.shared.cwd
     let project = mktg.skills.of_project(root)
     let r = core.skills.all(mktg.place.Package.root(), project)?
-    let finder = core.skills.finder(mktg.place.home(), mktg.place.Package.root())
+    let finder = core.skills.finder_in(mktg.place.home(), mktg.place.Package.root(), root)
 
     let a = Answer { skills: [], external: external(project), total: r.names.len(), installed: 0, missing: 0, external_total: 0, help: [] }
     for i in 0..r.names.len() {

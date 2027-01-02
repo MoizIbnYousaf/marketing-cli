@@ -104,7 +104,7 @@ priv fn not_there(name: str, files: Vec<str>) -> Check { .{ name: name.clone(), 
 
 /// No app at all with skills is a fault. One app without them, beside another that has them, is a choice.
 pub fn apps(w: Where, asked: str) -> Vec<Check> needs { core.cleanup.Looking, ground.text.Icu } {
-    let l = core.host_report.look(w.ours, w.home)
+    let l = core.host_report.look_in(w.ours, w.home, w.root)
     let reports = l.of(core.hosts.of(asked, w.home))
     let anywhere = reports.view_of().any({ r => r.state != .Missing })
     let out: Vec<Check> = []

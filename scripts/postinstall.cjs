@@ -65,7 +65,8 @@ const describeNextStep = (home) => {
 
   const { hosts } = require("../data/hosts.json");
   const has = (rel) => fs.existsSync(path.join(home, rel));
-  const copied = hosts.filter((host) => host.route === "plugin" && host.detect.some(has) && has(path.join(host.copies, "cmo")));
+  // The copies in ~/.grok/skills are the ones of a Grok Bot, and they stay.
+  const copied = hosts.filter((host) => host.route === "plugin" && host.id !== "grok" && host.detect.some(has) && has(path.join(host.copies, "cmo")));
   if (copied.length > 0) {
     log(`older copied skills found in ${copied.map((host) => host.name).join(", ")}; after \`mktg update --plugins\`, run \`mktg cleanup\`.`);
   }

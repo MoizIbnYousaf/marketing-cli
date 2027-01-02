@@ -284,7 +284,8 @@ One folder of skills serves every app. Most apps add it with their own plugin in
 |---|---|---|
 | Claude Code | Its own plugin | Claude Code itself adds, updates and removes it in every CI run |
 | Codex | Its own plugin | Codex itself adds, updates and removes it in every CI run |
-| Grok Build (formerly Cursor) | Its plugin folder. `mktg` still calls it `cursor` | The files lie where the app documents them. Not tried in the app |
+| Grok Build (formerly Cursor) | The app window: its plugin folder. `mktg` still calls it `cursor` | The files lie where the app documents them. Not tried in the app |
+| Grok Build (terminal) | Its own plugin, with `grok plugin install` | Grok itself added and removed it in a run by hand. No session was tried |
 | Grok Bot | `mktg update --host grok-bot` copies them. [More](#grok-bot) | Copying is tested. Not tried as a Grok Bot session |
 | OpenClaw, Hermes | Through the command: `mktg route "<task>"` names a skill, `mktg run <skill>` gives it to the agent | Both commands ran on their own. Not tried in the apps |
 
