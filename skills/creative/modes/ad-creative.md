@@ -10,7 +10,7 @@ Build high-converting paid ad creative packages for Meta, Google, LinkedIn, and 
    - `html`: Playwright composite using real SVG/PNG logos and local fonts at exact native pixel dimensions (best for exact brand fidelity and legible copy).
    - `gemini` / `higgsfield`: AI scene generation attaching locked assets as references (best for lifestyle scenes and backdrops, never for redrawing UI or logos).
    - `figma`: emit structured editable handoff spec when designers need layered files.
-4. **Native-size QA & pack (`mktg ad check --strict` -> `mktg ad pack`):** Put the path of each picture as `outputPath` of its concept in `ad-pack.json`; a concept without a picture fails the strict check. Check exact pixel dimensions, aspect ratio tolerance (`<= 2%`), unmodified SHA-256 pins, copy/claims/em-dash lints, and manual craft review. Output `legalApproval: "not-claimed"` and list required disclosures.
+4. **Native-size QA & pack (`mktg ad check --strict` -> `mktg ad pack`):** Put the path of each picture as `outputPath` of its concept in `ad-pack.json`; the other sizes go in a list `outputPaths`. A concept without a picture, or without one for each placement, fails the strict check. Check exact pixel dimensions, aspect ratio tolerance (`<= 2%`), unmodified SHA-256 pins, copy/claims/em-dash lints, and manual craft review. Output `legalApproval: "not-claimed"` and list required disclosures.
 
 ## Testing Matrix (Pick 3 to 4 Distinct Angles First)
 
