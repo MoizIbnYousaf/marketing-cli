@@ -77,8 +77,11 @@ pub bundle Looks = { ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCr
 /// What a project keeps at its top. A folder without any of these is an empty desk, and only the person knows what they sell.
 const TOP: [str; 12] = ["README.md", "readme.md", "README", "package.json", "pyproject.toml", "Cargo.toml", "go.mod", "Gemfile", "composer.json", "pubspec.yaml", "app.json", "index.html"]
 
-/// A folder that holds one of these takes part, with the set-up or without it.
-priv fn has_begun(root: str) -> bool needs { std.sys.Fs } { [FILE, core.growth.FILE, "brand"].any({ f => core.disk.exists("$root/$f") }) }
+/// A folder that holds one of these takes part, with the set-up or without it. A folder `brand` alone says nothing: many
+/// projects keep their logo in one.
+priv fn has_begun(root: str) -> bool needs { std.sys.Fs } {
+    [FILE, core.growth.FILE].any({ f => core.disk.exists("$root/$f") }) || core.brand.files().view_of().any({ f => core.disk.exists("$root/brand/${f.name}") })
+}
 
 fn known(root: str, home: str) -> Known needs { Looks } {
     let kept = load(root)
