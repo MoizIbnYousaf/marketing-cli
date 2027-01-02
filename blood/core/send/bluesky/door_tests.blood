@@ -38,6 +38,11 @@ test "a server that leaves out a protection opens no page" {
         give(200, ABOUT_ISSUER)
         give(201, "{\"request_uri\":\"urn:one\"}")
         assert open(there, "http://127.0.0.1:18423/signed-in", "s") is .Shut { detail, .. } && detail.contains("leaves out a protection")
+        // The page that says who this program is cannot be read. The person hears of the way that works all the same.
+        give(200, NAMES_ISSUER)
+        give(200, ABOUT_ISSUER)
+        give(400, "{\"error\":\"invalid_client_metadata\",\"error_description\":\"Unable to obtain client metadata\"}")
+        assert open(there, "http://127.0.0.1:18423/signed-in", "s") is .Shut { detail, down: false, .. } && detail.contains("mktg accounts add bluesky --with-key")
     } } }
 }
 

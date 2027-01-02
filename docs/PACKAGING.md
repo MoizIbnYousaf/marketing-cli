@@ -109,5 +109,6 @@ Before cutting a public tag:
 3. Verify `blood check`, `./blood/lint.sh`, and `./blood/check.sh` on macOS arm64 and Linux (x86_64 and arm64).
 4. Verify `mktg --version --json`, `mktg setup-rex --dry-run --json`, `mktg studio --rex --dry-run --json`, `scripts/smoke-setup-rex.py`, and `scripts/smoke-rex-block.py` (scratch Rex 1.1 E2E for `com.moiz.mktg.studio`) from each extracted archive in a fresh disposable `HOME`.
 5. On Linux, run `scripts/check-linux-portable.sh` and `scripts/smoke-older-linux.sh` against the extracted `mktg` binary.
-6. Confirm `scripts/check-install-sh-hosted.sh` succeeds, or publish the repository `install.sh` to marketing-cli.com.
-7. Publish release tarballs and `SHA256SUMS.txt` first; stage npm packages only after fresh-host install tests pass on both macOS and Linux.
+6. Run `node scripts/check-sign-in-pages.mjs`. It reads the two pages on marketing-cli.com that the one-press sign-in to Bluesky needs. The release workflow runs it too, and stops when one is missing or says something else than the program.
+7. Confirm `scripts/check-install-sh-hosted.sh` succeeds, or publish the repository `install.sh` to marketing-cli.com.
+8. Publish release tarballs and `SHA256SUMS.txt` first; stage npm packages only after fresh-host install tests pass on both macOS and Linux.

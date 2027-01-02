@@ -75,6 +75,10 @@ jobs:
           sh -n bin/why.sh
           node --check bin/mktg.cjs scripts/postinstall.cjs scripts/verify-bundle.mjs rex/mktg-radar rex/mktg-radar-open
 
+      # Without these two pages nobody can sign in to Bluesky with one press.
+      - name: The website has the pages for the Bluesky sign-in
+        run: node scripts/check-sign-in-pages.mjs
+
   build:
     name: Build native Blood release (${{ matrix.target }})
     needs: verify
