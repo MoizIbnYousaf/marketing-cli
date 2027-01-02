@@ -28,7 +28,7 @@ priv fn read_brand(mut f: core.fields.Fields) -> Brand needs { ground.text.Icu }
 pub enum Aside { @std.Json(rename: "names you") You, @std.Json(rename: "names a competitor") Competitor }
 /// Says it for any number of questions.
 pub struct Asides { priv find: Finder, priv us: str }
-pub fn asides(s: Setup) -> Asides needs { ground.text.Icu } { .{ find: finder(s.everyone()), us: s.brand.name.clone() } }
+pub fn asides(s: Setup) -> Asides needs { ground.text.Icu } { .{ find: finder(s.everyone()).typed(), us: s.brand.name.clone() } }
 pub fn Asides.of(a: Asides, text: str) -> Option<Aside> needs { ground.text.Icu } {
     let named = a.find.within(text)
     if named.any({ n => n.name == a.us }) { .Some(.You) } else if named.is_empty() { .None } else { .Some(.Competitor) }
@@ -41,7 +41,7 @@ fn Setup.counted(s: Setup) -> u64 needs { ground.text.Icu } {
 
 priv fn Setup.problems(s: Setup) -> Vec<str> needs { ground.text.Icu } {
     let out: Vec<str> = []
-    let (us, seen): (Finder, Vec<str>) = (finder([s.brand.clone()]), [])
+    let (us, seen): (Finder, Vec<str>) = (finder([s.brand.clone()]).typed(), [])
     let name = s.brand.name.clone()
     for q in s.questions {
         let (key, letters) = (same_words(q.text), ground.text.units(q.text))
@@ -69,7 +69,7 @@ priv fn Setup.problems(s: Setup) -> Vec<str> needs { ground.text.Icu } {
 
 /// What a person may want to change before the yes. None of it is wrong, and nothing waits for it.
 pub fn Setup.notes(s: Setup) -> Vec<str> needs { ground.text.Icu } {
-    let (find, two, out): (Finder, u64, Vec<str>) = (finder(s.everyone()), 0, [])
+    let (find, two, out): (Finder, u64, Vec<str>) = (finder(s.everyone()).typed(), 0, [])
     for q in s.questions { if find.within(q.text).len() > 1 { two += 1 } }
     if two * 5 > s.questions.len() { out.push("$two of ${s.questions.len()} questions name two brands. They are asked and never counted, so they do not show whom AI picks by itself") }
     let learning: Vec<str> = [q.text.clone() for q in s.questions if q.stage == .Learn]

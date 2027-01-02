@@ -67,7 +67,7 @@ pub fn look_at_pages(urls: Vec<str>, brands: Vec<Brand>) -> Vec<CitedPage> needs
 /// page, so for a name like that only a new look can tell.
 fn Look.is_outdated(l: Look, us: Brand) -> bool {
     let varies = ground.rx.of("[&$HYPHENS$APOSTROPHES$QUOTES]|\\sand\\s", "iu")
-    l.names_by != .Some(NAMES_BY) && (varies.test(us.name) || us.aliases.any({ a => varies.test(a) }))
+    (l.names_by ?? 0) < IN_ANY_SIGNS && (varies.test(us.name) || us.aliases.any({ a => varies.test(a) }))
 }
 /// Without its "does not name you", which may be wrong.
 fn Look.without_absent(l: Look, us: Brand) -> Look {
