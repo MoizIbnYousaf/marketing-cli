@@ -3,11 +3,33 @@ namespace core.kept
 
 pub const FOLDER: str = ".mktg/published"
 
-/// What its file is called: no folder in it, so that it cannot leave this one. `.None`: nothing is left of the name.
-pub fn name_of(item: core.roads.Item, i: u64) -> Option<str> {
-    let given = core.shape.text(item.metadata, "filename") ?? "item-$i.txt"
+/// What its file is called: no folder in it, so that it cannot leave this one. Without a name of its own it has those of
+/// the campaign and the place, and which one of them it is. `.None`: nothing is left of the name.
+pub fn name_of(item: core.roads.Item, campaign: str, i: u64) -> Option<str> {
+    let given = own_name(item) ?? usual(item, campaign, i)
     let name = given.replace("/", "_").replace("\\", "_").replace("..", "_")
     if ground.text.trim(name) is "" | "." { .None } else { .Some(name) }
+}
+
+priv fn own_name(item: core.roads.Item) -> Option<str> { core.shape.text(item.metadata, "filename") }
+priv fn usual(item: core.roads.Item, campaign: str, i: u64) -> str {
+    let parts: Vec<str> = [ground.text.first_units(campaign, 60)]
+    for key in ["platforms", "providers"] { if parts.len() == 1 { parts.append_cloned(core.shape.texts(item.metadata, key)) } }
+    parts.push("${i + 1}")
+    "${ground.text.without_start(ground.rx.of(r"[^\p{L}\p{N}]+", "gu").replace_all(std.text.join(parts, "-"), { _ => "-" }), "-")}.txt"
+}
+
+/// Its path in the project, and whether other words lie there that it takes the place of. Only a name that was asked for
+/// does that: for the usual one the next number that is free is taken, so a second campaign leaves the first alone.
+pub fn goes_to(root: str, campaign: str, item: core.roads.Item, i: u64) -> Option<(str, bool)> needs { std.sys.Fs } fails { core.Refusal } {
+    let name = name_of(item, campaign, i)?
+    let (path, n): (str, u64) = ("$FOLDER/$name", 2)
+    while core.project.read_text(root, path)? is .Some(there) && there != item.content {
+        if own_name(item) is .Some(_) { return .Some((path, true)) }
+        path = "$FOLDER/${ground.text.without_end(name, ".txt")}-$n.txt"
+        n += 1
+    }
+    .Some((path, false))
 }
 
 pub fn publish(r: core.roads.Run, tell: |core.roads.Told| from { tell }) -> core.roads.Result needs { std.sys.Fs } {
@@ -17,17 +39,18 @@ pub fn publish(r: core.roads.Run, tell: |core.roads.Told| from { tell }) -> core
         let told = one(r, i, names) catch { No { why } => core.roads.failed(i, why) }
         tell(told)
         out.push(told)
-        names.push(std.text.ascii_lower_str(name_of(r.items[i], i) ?? ""))
+        names.push(std.text.ascii_lower_str(name_of(r.items[i], r.campaign, i) ?? ""))
     }
     core.roads.result("file", out)
 }
 struct No { why: str }
 /// `names`: those of the items before it, which this one may not write over.
 priv fn one(r: core.roads.Run, i: u64, names: [str]) -> core.roads.Told needs { std.sys.Fs } fails { No } {
-    let name = name_of(r.items[i], i) ?? fail No { why: "metadata.filename is no name for a file." }
+    let name = name_of(r.items[i], r.campaign, i) ?? fail No { why: "metadata.filename is no name for a file." }
     core.say.refuse_control(name, "metadata.filename") catch { err => fail No { why: "${err.message}." } }
     for n in 0..names.len() { if names[n] == std.text.ascii_lower_str(name) { fail No { why: "Item $n writes $name too. Give each item a metadata.filename of its own." } } }
-    if !r.confirm { return core.roads.skipped(i, "Would write: $name") }
-    core.project.write_all(r.root, [("$FOLDER/$name", r.items[i].content.clone())]) catch { err => fail No { why: "${core.project.reason(err)}." } }
-    core.roads.Told { item: i, status: .WrittenFile, detail: "Written to $FOLDER/$name" }
+    let (path, replaces) = (goes_to(r.root, r.campaign, r.items[i], i) catch { err => fail No { why: "${core.project.reason(err)}." } }) ?? ("$FOLDER/$name", false)
+    if !r.confirm { return core.roads.skipped(i, "Would write: $path${if replaces { ", in place of other words that are in it now" } else { "" }}") }
+    core.project.write_all(r.root, [(path.clone(), r.items[i].content.clone())]) catch { err => fail No { why: "${core.project.reason(err)}." } }
+    core.roads.Told { item: i, status: .WrittenFile, detail: "Written to $path${if replaces { ", in place of other words that were in it" } else { "" }}" }
 }

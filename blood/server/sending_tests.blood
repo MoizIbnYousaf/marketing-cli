@@ -1,0 +1,77 @@
+/// What a Studio that closes does with a yes of a moment ago.
+namespace server.sending
+
+/// The outbox of this computer, made up: it takes in every post, and remembers when each may leave.
+priv shareable service Box { fn put(job: str) ; fn all() -> Vec<str> }
+priv layer Box.Kept: Box {
+    let jobs: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new<Vec<str>>([])
+    fn put(job: str) { std.sync.Mutex.with(jobs, { mut all => all.push(job.clone()) }) }
+    fn all() -> Vec<str> { std.sync.Mutex.with(jobs, { all => all.clone() }) }
+}
+priv layer TakesIn: core.Sender needs { Box } {
+    fn send(job: core.Job) -> core.Answer {
+        Box.put("${job.platform} ${job.adapter} ${job.due_at}")
+        .Kept { reference: "20270101-aaaaaaaaaa", detail: "Goes out as @harbor.", url: .None, needs: .None }
+    }
+    fn problems(jobs: Vec<core.Job>) -> Vec<str> fails { core.Refusal } { [] }
+    fn outbox() -> Vec<core.Waiting> fails { core.Refusal } { [] }
+    fn tell(verb: core.Verb, id: str, not_out: Option<str>, url: Option<str>, how: core.How) -> core.OutboxSays { .Unknown { detail: "" } }
+    fn cancel(adapter: str, id: str, yes: str, dry: bool) -> Result<(), str> { .Err("") }
+}
+
+const ACCOUNTS: str = "{\"version\":1,\"accounts\":[{\"id\":\"mastodon:harbor.example:7\",\"platform\":\"mastodon\",\"name\":\"@harbor@harbor.example\",\"connectedAt\":\"2027-01-02T01:19:24.704Z\",\"signInUntil\":null,\"facts\":{\"server\":\"https://harbor.example\"},\"secrets\":{\"key\":\"made-up\"}}]}"
+
+test "a Studio that closes puts a post with a fresh yes into the outbox with the time to take it back, and names what it cannot" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, Box.Kept } {
+        let tmp = std.r#test.TempDir.with_prefix("closing")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (project, home) = ("${tmp.path()}/shop", "${tmp.path()}/home")
+        std.sys.Fs.make_dir_all(project)?
+        ground.files.write_whole("$home/.mktg/send/accounts.json", ACCOUNTS)?
+        let database = core.tables.file(project)
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, ground.db.Db.Open(database), server.live.Screens, core.Place.At(project.clone(), home.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), server.ways.Ways.Kept, server.ways.Looked, core.Stock.None, core.Leftovers.None, TakesIn
+            server.bell.Bell.Silent, server.turns.Turns.Kept, server.connect.Shown.Kept, server.connect.Mktg.Fixed("{}", "{}")
+        } {
+            core.tables.bring_up()?
+            server.ways.look()?
+            let due = ground.dates.iso(std.time.Timestamp { ns: std.sys.Clock.wall().ns + 3_600 * 1_000_000_000 })
+            let soon = ground.dates.iso(std.time.Timestamp { ns: std.sys.Clock.wall().ns + 11 * 1_000_000_000 })
+            let undo_ends: Vec<str> = []
+            for (title, at) in [("Near", soon.clone()), ("Far", due.clone()), ("By a service", due.clone())] {
+                let p = core.posts.create(core.posts.New { agent: "cmo", title: title.clone(), due_at: .Some(at.clone()), versions: [core.posts.Draft { platform: "mastodon", text: "New teas, $title" }] }, false)?
+                let ready = core.posts.ready(p.id, "cmo", .None, .None, false)?
+                let yes = core.posts.approve(p.id, core.posts.Yes { rev: ready.rev }, core.Ask { who: .Person })?
+                undo_ends.push(yes.leaves_at ?? "")
+            }
+            let _ = core.sql.run("UPDATE post_versions SET delivery_adapter = 'postiz' WHERE post_id = 3", [])?
+            // The loop of an open Studio waits for the end of that time.
+            assert hand_over_all(database)? is .Some(_) && Box.all().is_empty()
+
+            let is_over: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
+            at_the_end(database, is_over)
+            assert is_over.load(.Acquire)
+            let sent = Box.all()
+            assert sent.len() == 2 && sent.any({ s => s == "mastodon direct $due" })
+            // Never before the time to take it back is over.
+            assert sent.any({ s => s != "mastodon direct $due" && s.starts_with("mastodon direct ") && s["mastodon direct ".len()..s.len()] >= undo_ends[0] })
+            let r = core.sql.rows("SELECT post_id, delivery_state FROM post_versions ORDER BY post_id", [])?
+            assert [r.text(i, "delivery_state") for i in 0..3] == ["handed_over", "handed_over", "waiting"]
+            // Once more changes nothing.
+            at_the_end(database, is_over)
+            assert Box.all().len() == 2
+            let stays = core.sending.stays_behind(home, project)?
+            assert stays.len() == 1 && stays[0].starts_with("Post 3, \"By a service\", for Mastodon has the yes for ") && stays[0].ends_with("Open Studio before then: mktg studio")
+        }
+    }
+}
+
+test "what did not go out is a note on the screen, whoever sent it, and nothing else is" {
+    let ran = "{\"changed\":[{\"platform\":\"mastodon\",\"account\":\"@harbor\",\"state\":\"failed\"},{\"platform\":\"x\",\"account\":\"@harbor\",\"state\":\"sent\"},{\"platform\":\"x\",\"account\":\"@harbor\",\"state\":\"sign-in\"}]}"
+    assert failed(ground.js.ours(ran)) == [
+        "The mastodon post for @harbor did not go out. Ask your agent, or open Marketing Studio."
+        "The x post for @harbor waits for you to sign in again. Ask your agent, or open Marketing Studio."
+    ]
+    assert failed(.Null).is_empty()
+}

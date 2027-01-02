@@ -200,7 +200,8 @@ fn Campaign.shown(c: Campaign) -> Vec<Shown> needs { std.sys.Fs } {
 priv fn some(text: str) -> Option<str> { if text == "" { .None } else { .Some(text.clone()) } }
 priv fn Campaign.goes_to(c: Campaign, road: str, item: core.roads.Item, i: u64) -> Option<str> needs { std.sys.Fs } {
     match road {
-        "file" => if core.kept.name_of(item, i) is .Some(name) { .Some("${core.kept.FOLDER}/$name") } else { .None }
+        // One that cannot be read says so when it is written.
+        "file" => if (try core.kept.goes_to(c.root, c.name, item, i)) is .Ok(.Some((path, _))) { .Some(path) } else { .None }
         "typefully" => .Some(std.text.join(core.typefully.places(item), ", "))
         "mktg-native" => if core.native.goes_to(c.root, item) is .Some(all) { some(std.text.join(all, ", ")) } else { .None }
         _ => some(places_of(item))

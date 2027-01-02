@@ -166,6 +166,35 @@ test "presence, activity take-back, settings timer and keys, and sources limits"
     assert asked(mut s) == [.Limit { source: "treg", most: 25.0 }]
 }
 
+/// The words on the page, as if no line of it ended.
+priv fn all(s: Studio) -> str { std.text.join([w.replace(", text", "") for w in spoken(s, 1280.0, 860.0) if w.ends_with(", text")], " ").replace("  ", " ") }
+test "while the timer is off, an approved post and the accounts say that Studio has to be open, with the way to the switch" {
+    let p = post(1, .Scheduled, [version("bluesky", "Hello")])
+    p.due_at = .Some("2027-05-12T09:00:00Z")
+    p.delivery = [Delivery { platform: "bluesky", state: "waiting", needs: .None, adapter: .Some("direct"), detail: .None, can_cancel: true }]
+    let story = Said { ask: .Story { post: 1 }, status: 200, body: "{\"data\":{\"id\":1,\"events\":[]}}" }
+    let s = answered([p.clone()])
+    s.take_in(story)
+    s.path = "/posts/1"
+    s.arrive()
+    assert s.asks.contains(.Accounts)
+    for is_on in [false, true] {
+        s.take_in(Said { ask: .Accounts, status: 200, body: if is_on { SAMPLE_ACCOUNTS.replace("\"on\":false", "\"on\":true") } else { SAMPLE_ACCOUNTS.clone() } })
+        s.path = "/posts/1"
+        assert all(s).contains("It goes out only while Studio is open.") == !is_on && all(s).contains("Post also while it is closed") == !is_on
+        s.path = "/accounts"
+        assert all(s).contains("After your yes, posts go out there by themselves") && all(s).contains("by themselves while Studio is open.") == !is_on
+    }
+    // What a service sends goes out without Studio.
+    s.take_in(Said { ask: .Accounts, status: 200, body: SAMPLE_ACCOUNTS })
+    p.delivery[0].adapter = .Some("typefully")
+    let other = answered([p])
+    other.take_in(story)
+    other.take_in(Said { ask: .Accounts, status: 200, body: SAMPLE_ACCOUNTS })
+    other.path = "/posts/1"
+    assert all(other).contains("can still change it or say something") && !all(other).contains("only while Studio is open")
+}
+
 test "pointing toggles foot space, CMO foot notice shows answer buttons, and Made blocks navigation" {
     let s = answered([post(1, .NeedsYou, [version("x", "Hello")])])
     s.path = "/calendar"

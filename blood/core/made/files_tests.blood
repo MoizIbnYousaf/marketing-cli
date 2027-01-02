@@ -89,6 +89,9 @@ test "a page may load what is beside it, and elsewhere only what its text names,
         for name in ["logo.png", "bg.png", "s.css", "deep.css", "deep.png", "f.woff2"] { assert may(root, "assets/$name", html, PAGE) }
         for name in ["app.js", "other.png"] { assert !may(root, "assets/$name", html, PAGE) }
 
+        let data = "<script type=\"application/json\">{\"logo\":\"../../assets/other.png\",\"code\":\"../../assets/app.js\"}</script>"
+        assert may(root, "assets/other.png", data, PAGE) && !may(root, "assets/app.js", data, PAGE)
+
         // The project's own folder is no page's folder, also not through a link that is called something else.
         for path in ["secret.png", "named.png", "vite.config.js"] { put(root, path, "x")? }
         let named = "<img src=named.png><script src=vite.config.js></script>"

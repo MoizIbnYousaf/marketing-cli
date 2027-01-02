@@ -17,6 +17,12 @@ test "each line of the brand says where it comes from, once, and a line changed 
             assert first.parts[1].card[0].why == .Some("the site opens at six")
             assert [l.text.clone() for l in first.parts[0].lines] == ["Roasted at the pier"]
             assert first.colours[0].text == .Some("#0f766e") && first.colours[1].guess && first.colours[2].text == .None
+            // The labels of the template before 0.19.2 had underscores. Words in quotes stay as they were said.
+            ground.files.write_whole("$root/brand/audience.md", "## Archetypes\n\n### Archetype: Ana\n- **one_liner:** Opens at six\n- **top_pain:** Dry rolls\n- **watering_hole:** The market\n- **language_quote:** \"Nothing beats a warm crust\"\n- **_Top desire_:** Fresh bread\n")?
+            let whom = now()?.parts[1].lines
+            assert ["${l.name}: ${l.text}" for l in whom] == ["In one line: Opens at six", "Top pain: Dry rolls", "Where they meet: The market", "In their words: \"Nothing beats a warm crust\"", "Top wish: Fresh bread"]
+            std.sys.Fs.remove("$root/brand/audience.md")?
+
             ground.files.write_whole("$root/brand/positioning.md", "- Name: Harbor\n")?
             assert now()?.name == "Harbor"
             // A folder with the name of a brand file is no such file.

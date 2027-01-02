@@ -73,7 +73,7 @@ pub fn run(s: mktg.call.Shared, args: Vec<str>, shell: Vec<str>) -> mktg.shell.N
         a.urls = at(was)
         a.entry_ways = ways_at(was)
         let notes: Vec<str> = if had_ended { [HAD_ENDED.clone()] } else { [] }
-        if stays_behind(s.cwd) is .Some(w) { notes.push(w) }
+        for line in stays_behind(s.cwd) { notes.push(line.clone()) }
         let words = if notes.len() > 0 { "Studio is closed.\n${std.text.join(notes, "\n")}" } else { "Studio is closed." }
         if notes.len() > 0 { a.notes = .Some(notes) }
         return .Say(mktg.output.done(.{ json: std.json.encode(a), display: if s.fields.len() == 0 { .Some(words) } else { .None } }, s)?)
@@ -81,6 +81,7 @@ pub fn run(s: mktg.call.Shared, args: Vec<str>, shell: Vec<str>) -> mktg.shell.N
     let .Some(f) = found else { fail core.missing("mktg-studio", []) }
     if s.json {
         let show = cleaned.contains("--open") || (!cleaned.contains("--no-open") && may_show())
+        let waited = waited(s.cwd)
         let o = open(f, s.cwd, show, [w.clone() for w in words if w != "--open" && w != "--no-open"], port_override, shell)?
         a.mode = "open"
         a.env = Env { port: "${o.port}" }
@@ -88,6 +89,7 @@ pub fn run(s: mktg.call.Shared, args: Vec<str>, shell: Vec<str>) -> mktg.shell.N
         a.entry_ways = ways_at("${o.port}")
         a.shown = .Some(o.shown)
         a.already = .Some(o.already)
+        if !o.already && waited.len() > 0 { a.notes = .Some(waited) }
         take_role(s.cwd, cleaned)
         return answer(a, s)?
     }
@@ -95,6 +97,7 @@ pub fn run(s: mktg.call.Shared, args: Vec<str>, shell: Vec<str>) -> mktg.shell.N
     // A person at a screen: Studio has the terminal until Ctrl+C.
     let asked = server.opening.asked(words)
     if port_override is .Some(p) { asked.port = .Some(p) }
+    asked.waited = waited(project)
     // The terminal shows ^C at the start of this line.
     asked.closed = if s.fields.len() == 0 { "\nStudio is closed." } else { a.mode = "launch"; a.exit_code = .Some(0); mktg.output.done(.{ json: std.json.encode(a) }, s)?.text }
     asked.failed = mktg.output.refused(core.Refusal { code: "STUDIO_FAILED", exit: 4, message: "Marketing Studio ended with an error (<code>). It says which in the lines above", fixes: ["Check this installation: mktg doctor"] }, s).text
@@ -290,8 +293,9 @@ pub fn show_soon(cwd: str, words: Vec<str>) -> Option<str> needs { mktg.local.Ne
 }
 
 const HAD_ENDED: str = "It had stopped before, without closing. What it left behind is cleared now"
-/// The next post that would stay here now.
-priv fn stays_behind(cwd: str) -> Option<str> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } { core.sending.stays_behind(mktg.place.home(), cwd) catch { core.Refusal { .. } => .None } }
+/// The posts that would stay here now, and what waited for Studio. What cannot be read says so on its own page.
+priv fn stays_behind(cwd: str) -> Vec<str> needs { core.sending.Both } { core.sending.stays_behind(mktg.place.home(), cwd) catch { core.Refusal { .. } => [] } }
+priv fn waited(cwd: str) -> Vec<str> needs { core.sending.Both } { core.sending.waited_here(mktg.place.home(), cwd) catch { core.Refusal { .. } => [] } }
 
 /// The agent that opened it is the CMO when nobody is.
 priv fn take_role(cwd: str, args: [str]) needs { Computer } {
@@ -416,7 +420,7 @@ priv fn start(s: Starter, project: str, args: Vec<str>, port: u64, shell: Vec<st
     let end = std.sys.Clock.now() + READY * MOMENT
     while std.sys.Clock.now() < end {
         // It is open, and it goes on without this program whether that is written down or not.
-        if mktg.local.is_open_here(project) { ground.programs.let_go(move c) ?? (); return .None }
+        if mktg.local.is_open_at("$port", project) { ground.programs.let_go(move c) ?? (); return .None }
         if (std.sys.IoChild.wait_within(mut c, LOOK.to_u64() * MOMENT) ?? .None) is .Some(_) {
             std.sys.IoChild.close_exit(move c) ?? std.sys.Exit.Code { code: 1 }
             return .Some(last_words(log))
@@ -453,13 +457,17 @@ priv fn close(cwd: str) -> (str, bool) needs { mktg.local.Near } fails { core.Re
     let pid: Option<u64> = if there is .Some(at) && "${at.port}" == port { .Some(at.pid) } else { listens_at(port) }
     // One that ended a moment ago is no failure: whether it is over is what counts, and that is asked below.
     if pid is .Some(p) { std.sys.Process.kill(p, 15) ?? () }
-    let end = std.sys.Clock.now() + 8_000 * MOMENT
-    while pid is .Some(_) && std.sys.Clock.now() < end {
-        if mktg.local.port(project) != .Some(port.clone()) { return (port, false) }
+    let end = std.sys.Clock.now() + CLOSES * MOMENT
+    while pid is .Some(p) && std.sys.Clock.now() < end {
+        if !ground.lock.is_alive(p) || (mktg.local.port(project) != .Some(port.clone()) && !is_written_down(project, p)) { return (port, false) }
         std.time.sleep(std.time.millis(25))
     }
     fail core.Refusal { code: "STUDIO_NOT_OPEN", exit: 1, message: "Marketing Studio is still open on port $port", fixes: ["Press Ctrl+C in the terminal window where it runs"] }
 }
+/// It no longer listens while it hands over the posts of a moment ago. Only then it takes its name away.
+const CLOSES: u64 = 30_000
+priv fn is_written_down(project: str, pid: u64) -> bool needs { mktg.local.Near } { server.place.find(server.place.folder(mktg.place.home()), project) is .Some(at) && at.pid == pid }
+
 /// Which program listens there. The Studio of 0.10.0 wrote that down nowhere. On macOS `lsof` is in /usr/sbin, which a short
 /// PATH leaves out.
 priv fn listens_at(port: str) -> Option<u64> needs { std.sys.Fs, std.sys.Process } {

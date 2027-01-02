@@ -77,6 +77,8 @@ pub fn is_looked_at(cwd: str) -> bool needs { Near } { there(cwd) is .Some(t) &&
 /// Whether the Studio that is open works on this very folder. One that does not say so to us is taken for another one,
 /// so nothing is asked of it and nobody stops it.
 pub fn is_open_here(cwd: str) -> bool needs { Near } { there(cwd) is .Some(t) && t.refused() is .None && t.is_for(cwd) }
+/// The same of the one on this very port, whatever STUDIO_PORT says.
+pub fn is_open_at(port: str, cwd: str) -> bool needs { Near } { at(port) is .Some(t) && t.refused() is .None && t.is_for(cwd) }
 /// The same, also for one from before an update.
 pub fn runs_here(cwd: str) -> bool needs { Near } { there(cwd) is .Some(t) && t.is_for(cwd) }
 priv fn There.is_for(t: There, cwd: str) -> bool needs { Near } {

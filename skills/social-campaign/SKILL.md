@@ -87,7 +87,7 @@ Revise a post where it already lives. For a new one, take the first that fits:
 
 1. This computer, when `mktg accounts --json` lists an account for the platform.
 2. Typefully or Postiz, when it is connected and covers the platform.
-3. The file adapter, so the person can post by hand.
+3. The file adapter, so the person can post by hand. Name the place in `metadata.platforms`: it stands in the name of the file. Tell them the time yourself, because the file holds only the words.
 
 When nothing is connected, offer the first: it needs no other company.
 

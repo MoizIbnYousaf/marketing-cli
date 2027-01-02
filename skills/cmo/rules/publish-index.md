@@ -9,8 +9,8 @@ mktg accounts --json        # what this computer can post to by itself
 mktg accounts limits --json # sourced caps, verification, scheduling by surface
 mktg accounts ready <place> --json  # can I post or schedule this now?
 mktg outbox --json          # what waits, what went out, needsYou[], timer
-mktg schedule list --json   # one ledger across every platform: planned, scheduled, sent, published, failed, held
-mktg schedule recheck --json # lint and rights on everything not yet published
+mktg schedule list --json   # the ledger across every platform, and in notInLedger[] what waits in the outbox alone
+mktg schedule recheck --json # lint and rights on everything not yet out, in the ledger or only in the outbox
 mktg publish --adapter postiz --list-integrations --json
 mktg publish --adapter postiz --diagnose --json
 mktg catalog info postiz --json --fields configured,missing_envs,resolved_base
@@ -25,7 +25,7 @@ mktg catalog info postiz --json --fields configured,missing_envs,resolved_base
 | `postiz` | External social catalog (30+ providers) | `POSTIZ_API_KEY`, `POSTIZ_API_BASE` | Drafts over raw HTTP (AGPL firewall); `metadata.publish_at` (`now`, `next-free-slot`, ISO 8601) schedules instead, and `--cancel <remoteId>` takes a scheduled post back. Retries `/api` for self-host roots. |
 | `typefully` | X/threads specialist | `TYPEFULLY_API_KEY` (+ `TYPEFULLY_SOCIAL_SET_ID`) | API v2 drafts; `metadata.publish_at` (`now`, `next-free-slot`, ISO 8601) requests schedule/publish; status follows Typefully's response. |
 | `resend` | Email send | `RESEND_API_KEY` | One email per item, each with its own key. A second run skips what went out, and after an unclear answer it repeats the same call, which Resend sends once. Run `mktg email qa` first. |
-| `file` | Safe local export | None | Writes publish artifacts to `.mktg/published/`. |
+| `file` | Safe local export | None | Writes each text to `.mktg/published/<campaign>-<place>-<number>.txt`, or to `metadata.filename`. `detail` says where, and when a `filename` replaces other words. |
 
 ## Per-Item Status Truth
 

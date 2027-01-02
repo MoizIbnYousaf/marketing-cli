@@ -22,13 +22,21 @@ pub struct Asked {
     /// `<code>` in `failed` is what Studio itself ended with.
     pub closed: str = ""
     pub failed: str = ""
+    /// What waited here while Studio was closed, and what becomes of it now.
+    pub waited: Vec<str> = []
 }
 
-/// Says them. The answer is the exit code of the program, for which Studio itself had `code`.
-pub fn Asked.over(a: Asked, code: u8) -> u8 needs { std.sys.Stdio } {
+/// Says them, and after them what stays here now that Studio is closed. The answer is the exit code of the program, for
+/// which Studio itself had `code`.
+pub fn Asked.over(a: Asked, code: u8, stays: Vec<str>) -> u8 needs { server.near.Near, std.sys.Process, std.sys.Stdio } {
     let last = if code == 0 { a.closed.clone() } else { a.failed.replace("<code>", "$code") }
     // A reader that closed the pipe is no failure of ours.
     if last != "" { std.sys.Stdio.write_out("$last\n") ?? () }
+    for line in stays { std.sys.Stdio.eprintln(line) }
+    // Whoever closes the window reads no terminal.
+    if stays.len() > 0 && server.near.Near.is_there() && server.near.Near.is_closed() {
+        core.timer.notify("Marketing Studio is closed", "${stays[0].split(": mktg ")[0]}.")
+    }
     if code != 0 && a.failed != "" { 4 } else { code }
 }
 
@@ -186,7 +194,8 @@ layer LeavesPage(folder: str, project: str, port: u16): std.sys.Signals needs { 
         let got = std.sys.Signals.try_recv(w)?
         if got is .Some(_) && server.live.pages() > 0 { server.place.leave_page(folder, project, port) ?? () }
         if got is .Some(_) { server.live.Audience.ends() }
-        got
+        // The server stops for a Ctrl+C and a `kill`. A terminal that is closed means the same.
+        if got == .Some(.Hup) { .Some(.Term) } else { got }
     }
     fn wait(w: std.sys.SignalWatcher, timeout_ns: Option<u64>) -> Option<std.sys.Signal> fails { std.sys.IoError } { std.sys.Signals.wait(w, timeout_ns)? }
     fn close(move w: std.sys.SignalWatcher) fails { std.sys.IoError } { std.sys.Signals.close(move w)? }

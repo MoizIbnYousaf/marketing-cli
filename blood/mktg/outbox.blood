@@ -122,8 +122,6 @@ priv fn line(s: mktg.call.Shared, p: core.sending.Post) -> str {
 @std.Json(rename_all: "camelCase")
 struct Went { ran: bool, changed: Vec<Shown>, next_at: Option<str>, damaged: Vec<str>, problems: Vec<str>, dry_run: bool }
 
-const MOST_NOTES: u64 = 3
-
 /// Every post in the outbox was confirmed when it was put in, so this asks nobody.
 priv fn go(c: mktg.call.Call) -> mktg.output.Done needs { Way } fails { core.Refusal } {
     let home = mktg.place.home()
@@ -136,10 +134,9 @@ priv fn go(c: mktg.call.Call) -> mktg.output.Done needs { Way } fails { core.Ref
     let went = core.sending.run(home, .None, timed)?
     let theirs: Vec<core.sending.Post> = [p.clone() for p in went.changed if needs_a_person(p)]
     if timed {
-        for i in 0..std.num.min(theirs.len(), MOST_NOTES) {
-            let says = match theirs[i].state { .Failed => "did not go out", .Unclear => "may be out", .Late => "is late", _ => "waits for you to sign in again" }
-            core.timer.notify("A post needs you", "The ${theirs[i].platform} post for ${theirs[i].account.name} $says. Ask your agent, or open Marketing Studio.")
-        }
+        let notes: Vec<str> = []
+        for p in theirs { if core.sending.corner_note(p.platform, p.account.name, p.state) is .Some(says) { notes.push(says) } }
+        core.sending.note_in_the_corner(notes)
     }
     let out = Went { ran: went.ran, changed: [shown(p) for p in went.changed], next_at: went.next_at.clone(), damaged: went.damaged.clone(), problems: went.problems.clone(), dry_run: false }
     .{ json: ground.js.compact(ground.js.of(out)), help: [next(p) for p in theirs], exit: if out.problems.len() > 0 { 4 } else { 0 } }

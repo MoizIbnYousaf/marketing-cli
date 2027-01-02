@@ -45,6 +45,11 @@ pub struct UnderWay { id: str, state: str, place: str }
 @derive(Eq)
 pub enum SignInAs { First, Again { account: str }, Another { account: str }, ByHand }
 
+/// Posts go out only while Studio is open. Not said before that is known.
+pub fn Studio.is_timer_off(s: Studio) -> bool { s.accounts is .Some(now) && now.timer is .Some(t) && !t.on }
+/// Leads to the switch of the timer.
+pub fn Studio.to_the_timer(s: Studio) -> Bit { Bit { text: "Post also while it is closed", ink: s.look.ink, msg: .Some(.Go { to: "/settings" }) } }
+
 const ABOUT_PLACES: str = "Where your posts go"
 
 pub fn accounts_page(s: Studio, mut v: ui.View<Msg>, focus: str, room: f32) {
@@ -95,10 +100,14 @@ priv fn known_accounts(s: Studio, mut v: ui.View<Msg>, now: Accounts, focus: str
     let again: Vec<str> = []
     for a in mine { if a.sign_in_soon && !again.contains(platform_name(a.platform)) { again.push(platform_name(a.platform)) } }
 
+    // A place is connected, and nothing goes out there while Studio is closed.
+    let needs_studio = again.is_empty() && !has.is_empty() && s.is_timer_off()
     let (name, note) = if again.len() > 0 { ("Sign in to ${list(again)} again", "Then posts keep going out there by themselves.") }
         else if has.len() == 0 { ("You can post without connecting anything", "Your CMO gets the post ready, and you send it. Connect a place once, and posts go out there by themselves after your yes.") }
-        else { ("${if has.len() > 3 { "${has.len()} places" } else { list([platform_name(id) for id in has]) }} ${if has.len() == 1 { "is" } else { "are" }} connected", "After your yes, posts go out there by themselves.") }
-    top(mut v, look, ABOUT_PLACES, name, [Bit { text: note, ink: look.ink_3 }], room)
+        else { ("${if has.len() > 3 { "${has.len()} places" } else { list([platform_name(id) for id in has]) }} ${if has.len() == 1 { "is" } else { "are" }} connected", if needs_studio { "After your yes, posts go out there by themselves while Studio is open. " } else { "After your yes, posts go out there by themselves." }) }
+    let about: Vec<Bit> = [Bit { text: note, ink: look.ink_3 }]
+    if needs_studio { about.push(s.to_the_timer()) }
+    top(mut v, look, ABOUT_PLACES, name, about, room)
     for i in 0..now.warnings.len() {
         v.col("warning-$i", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 28.0, right: 0.0, bottom: 0.0 } }) { mut v => paragraph(mut v, "says", now.warnings[i], look.bad) }
     }
@@ -114,7 +123,7 @@ priv fn known_accounts(s: Studio, mut v: ui.View<Msg>, now: Accounts, focus: str
         }
     }
     if once.len() > 0 {
-        block(mut v, look, "once", "Connect once", "After that, posts go out by themselves after your yes.") { mut v =>
+        block(mut v, look, "once", "Connect once", if s.is_timer_off() { "After that, posts go out by themselves after your yes, while Studio is open." } else { "After that, posts go out by themselves after your yes." }) { mut v =>
             rows(mut v, look, "places") { mut v => for road in once { to_connect(s, mut v, now, road, led_row == road.id, room) } }
         }
     }

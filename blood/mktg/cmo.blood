@@ -112,9 +112,9 @@ priv fn leave(c: mktg.call.Call) -> mktg.output.Done needs { mktg.local.Near } f
     if c.shared.dry { return .{ json: ground.js.compact(answer) } }
     let words = read(answer)?.shown(c.shared, be_my_cmo(mktg.place.home()))
     // The role is given up all the same when the outbox cannot be read, and `mktg outbox` says why it cannot.
-    if (core.sending.stays_behind(mktg.place.home(), c.shared.cwd) catch { core.Refusal { .. } => .None }) is .Some(waits) {
-        let notes: Vec<str> = [waits.clone()]
-        return .{ json: ground.js.compact(core.shape.with(answer, "notes", ground.js.of(notes))), display: .Some("$words\n  $waits") }
+    let notes = core.sending.stays_behind(mktg.place.home(), c.shared.cwd) catch { core.Refusal { .. } => [] }
+    if notes.len() > 0 {
+        return .{ json: ground.js.compact(core.shape.with(answer, "notes", ground.js.of(notes))), display: .Some("$words\n  ${std.text.join(notes, "\n  ")}") }
     }
     .{ json: ground.js.compact(answer), display: .Some(words) }
 }

@@ -54,7 +54,107 @@ test "a post that waits past its time is asked for a new one, and a question of 
     provide { std.sys.Host } {
         let (gone, coming) = (core.steps.from_now(-60_000), core.steps.from_now(300_000))
         assert waiting_step(due(gone, ""), 1).how == "post.move" && waiting_step(due(coming, ""), 1).how == "post.approve" && waiting_step(due("", ""), 1).why == "It has no date yet"
-        assert waiting_step(due(gone, "Do we open?"), 3).how == "post.reply" && waiting_step(due(gone, "Do we open?"), 3).why.ends_with("and it had no yes. 3 posts wait")
+        assert waiting_step(due(gone, "Do we open?"), 3).how == "post.reply" && ground.rx.of(r"^Its time was [^.]+\. 3 posts wait$", "").test(waiting_step(due(gone, "Do we open?"), 3).why)
         assert ground.rx.of(r"^Its time was \w+ \d+(, \d+)?, \d+:\d\d [AP]M, and it had no yes$", "").test(waiting_step(due(gone, ""), 1).why)
+    }
+}
+
+priv fn by_hand(root: str, id: str, sent_in_days: i64, state: core.sending.State, text: str) -> (str, str) needs { std.sys.Clock, std.sys.Fs } {
+    let now = core.now()
+    let p = core.sending.Post {
+        version: 1, id: id.clone(), project: ground.files.real(root), campaign: "launch", platform: "whatsapp", account: core.sending.nobody("whatsapp")
+        draft: core.sending.Draft { text: text.clone(), media: [] }, send_at: core.steps.from_now(sent_in_days * 86_400_000), created_at: now.clone(), state, next_try_at: .None, changed_at: now
+    }
+    (".mktg/send/outbox/$id/post.json", std.json.encode(p))
+}
+priv fn put(root: str, days: i64, n: u64) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let (name, text) = by_hand(root, "20270101-aaaaaaaaa$n", days, .Yours, "Rye bread $n")
+    ground.files.write_whole("$root/$name", text)?
+}
+test "posts to press whose day is over are one question with their real day, and none of them is called the post for today" {
+    provide { std.os.Libc, std.sys.Host, std.sys.ProcSys, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("posts-over")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let since = core.areas.on_day(core.steps.from_now(-9 * 86_400_000))
+        put(root, -9, 1)?
+        let one = posts(root, root)?
+        assert one.next[0].ask == "Shall I open WhatsApp with the post of $since? It still waits for your press." && one.next[0].how.starts_with("mktg accounts connect whatsapp --post 20270101-aaaaaaaaa1")
+        assert one.now == "Posts: 1 of $since still waits for a press."
+        put(root, -3, 2)?
+        put(root, 0, 3)?
+        put(root, 4, 4)?
+        let a = posts(root, root)?
+        assert a.next[0].ask == "Shall I open WhatsApp with the post for today?" && a.next[0].why.contains("Rye bread 3")
+        assert a.next[1].ask == "2 posts still wait for your press, the first since $since. Should they still go out?" && a.next[1].how == "mktg outbox --json"
+        assert a.now.starts_with("Posts: 1 for today waits for a press, 2 since $since still wait for a press, 1 planned, the last for ")
+        // The same for `mktg status`.
+        let told = core.sending.needs(root, root)?
+        assert told.len() == 2 && told[0].starts_with("2 posts still wait for the person to press, the first since $since.") && told[1].starts_with("It is the day of the whatsapp post")
+    }
+}
+
+/// A post as Studio keeps it, with the yes, in this state of its hand-over.
+priv fn kept_post(title: str, due_in_ms: i64, state: str, ref: str) needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
+    let now = core.now()
+    let r = core.sql.rows("INSERT INTO posts (title, status, due_at, agent, created_at, updated_at) VALUES (?, 'scheduled', ?, 'cmo', ?, ?) RETURNING id", [.Text(title.clone()), .Text(core.steps.from_now(due_in_ms)), .Text(now.clone()), .Text(now.clone())])?
+    let _ = core.sql.run("INSERT INTO post_versions (post_id, platform, text, edited_by, delivery_state, delivery_adapter, delivery_ref, updated_at) VALUES (?, 'whatsapp', 'x', 'agent', ?, 'direct', ?, ?)", [.Int(r.int(0, "id")), .Text(state.clone()), if ref == "" { .Null } else { .Text(ref.clone()) }, .Text(now)])?
+}
+test "a post of Studio that waits for a press is counted once" {
+    provide { std.os.Libc, std.sys.Host, std.sys.ProcSys, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("posts-once")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        provide { ground.db.Db.Open(core.tables.file(root)) } {
+            core.tables.bring_up()?
+            for (days, n) in [(-2i64, 1u64), (-1i64, 2u64), (6i64, 3u64)] {
+                put(root, days, n)?
+                kept_post("Rye bread $n", days * 86_400_000, "handed_over", "20270101-aaaaaaaaa$n")?
+            }
+        }
+        let a = posts(root, root)?
+        assert a.now.starts_with("Posts: 2 since ") && a.now.contains(" still wait for a press, 1 planned, the last for ${core.areas.on_day(core.steps.from_now(6 * 86_400_000))}.")
+    }
+}
+
+test "a post with the yes that only Studio can hand over is named until Studio is open" {
+    provide { std.os.Libc, std.sys.Host, std.sys.ProcSys, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("posts-left")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        provide { ground.db.Db.Open(core.tables.file(root)) } {
+            core.tables.bring_up()?
+            kept_post("Opening hours", 3_600_000, "waiting", "")?
+            kept_post("Rye bread", 10 * 86_400_000, "waiting", "")?
+        }
+        let a = posts(root, root)?
+        let first = a.next[0].clone()
+        assert a.state == .NeedsPerson && a.now == "Posts: 2 with the yes wait for Studio to open." && a.next.len() == 1
+        assert first.how == "mktg studio --json" && first.mends == .Some(true) && first.ask == "Shall I open Marketing Studio, so that post 1, \"Opening hours\", can go out?"
+        assert first.why.starts_with("It has the yes for ") && first.why.ends_with(", and only Studio can hand it over. 2 posts wait for Studio")
+        assert core.sending.needs(root, root)?[0].starts_with("Post 1, \"Opening hours\", for WhatsApp has the yes for ")
+        assert core.sending.stays_behind(root, root)?.len() == 2 && core.sending.waited_here(root, root)?[0].contains(" waited for Studio. It goes out at its time: ")
+        provide { ground.db.Db.Open(core.tables.file(root)) } { let _ = core.sql.run("UPDATE posts SET due_at = ? WHERE id = 1", [.Text(core.steps.from_now(-60_000))])? }
+        assert posts(root, root)?.next[0].ask == "Shall I open Marketing Studio, so that you can pick a new time for post 1, \"Opening hours\"?"
+        assert core.sending.stays_behind(root, root)?[0].contains(" has the yes and did not go out: its time was ")
+        // An open Studio takes them by itself. Its file names the project without the links in its path.
+        let here = core.studio.place(core.studio.places(root), ground.files.real(root), "json")
+        ground.files.write_whole(here, "{\"port\":4901,\"pid\":${std.sys.Process.pid()}}")?
+        assert core.sending.stays_behind(root, root)?.is_empty() && posts(root, root)?.now == "Posts: 2 planned, the last for ${core.areas.on_day(core.steps.from_now(10 * 86_400_000))}."
+        // One that was killed left the file there.
+        ground.files.write_whole(here, "{\"port\":4901,\"pid\":99999999}")?
+        assert core.sending.stays_behind(root, root)?.len() == 2
+    }
+}
+
+priv fn started(at: str, ids: str) -> str { "{\"version\":1,\"startedAt\":\"$at\",\"source\":{},\"read\":null,\"answers\":[],\"week\":{\"at\":\"$at\",\"posts\":[{\"title\":\"One\",\"key\":\"a\"$ids},{\"title\":\"Two\",\"key\":\"b\"$ids}]}}" }
+test "the written week that waits for Studio is the next step, and nobody is asked to write it again" {
+    provide { std.os.Libc, std.sys.Host, std.sys.ProcSys, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu } {
+        let at = core.now()
+        let a = posts_with([(core.start.FILE, started(at, "")), (core.start.WEEK_FILE, "{}")])?
+        assert a.state == .NeedsPerson && a.now == "Posts: 2 are written and wait for Studio to open." && a.next.len() == 1
+        assert a.next[0].how == "mktg studio --json" && a.next[0].ask == "Shall I open Marketing Studio, so that you can read the 2 posts of the week?"
+        // Studio has them.
+        assert posts_with([(core.start.FILE, started(at, ",\"postId\":4")), (core.start.WEEK_FILE, "{}")])?.state == .Empty
     }
 }
