@@ -17,6 +17,14 @@ fn went(a: Ask, s: Seen, t: Typed) -> str needs { Asking } {
     "yes"
 }
 
+/// The same yes with the code of what they saw, as the command for it has it.
+fn carrying(t: Typed, n: Option<Needed>) -> Typed {
+    let out = t.clone()
+    if n is .Some(y) && t.passed is .Some(p) { out.passed = .Some(Passed { by: p.by.clone(), said: p.said.clone(), to: .Some(y.code.clone()) }) }
+    out
+}
+const NO_MORE: str = "a refused yes does not count when it comes again"
+
 /// What it asks for when nobody said yes.
 fn needed(a: Ask, s: Seen) -> Option<Needed> needs { Asking } {
     let y = a.granted(alone(), { => .Ok(s.clone()) }) catch { r => return r.yes.clone() }
@@ -31,23 +39,76 @@ test "a yes covers what was shown and nothing else, and is good for one go" {
         let root = tmp.path().clone()
         let (a, tea, cake) = (ask(root), seen("Tea"), seen("Cake"))
         let .Some(y) = needed(a, tea) else { assert false; return }
-        assert y.command == "mktg voice say 'It'\\''s tea' --yes-by \"<their name>\" --said \"<their words>\"" && y.leaves == tea.leaves && y.changed.is_empty()
+        assert y.command == "mktg voice say 'It'\\''s tea' --yes-by \"<their name>\" --said \"<their words>\" --yes-to ${y.code}" && y.leaves == tea.leaves && y.changed.is_empty()
         assert core.yes.all(a.place)?.is_empty()
-        // Other words than the ones they saw.
+        // Other words than the ones they saw, and the tea is another thing than the cake.
         assert went(a, cake, passed("Ana", "yes")).starts_with("Nothing was spent. This is not what they were asked about any more. Changed: a.mp3: text.")
-        // Now they saw the cake, so the tea is another thing.
         assert went(a, tea, passed("Ana", "yes")).contains("Changed: a.mp3: text.")
-        assert went(a, tea, passed("Ana", "yes, do it")) == "yes"
-        assert went(a, tea, passed("Ana", "yes, do it")).contains("a yes is good for one go. What came of it: It was made.")
-        // They were shown it once more, so they can say yes once more.
-        assert went(a, tea, passed("Ana", "yes, again")) == "yes"
+        // They did say yes to the tea, and the code of it says so.
+        assert went(a, tea, carrying(passed("Ana", "yes, do it"), .Some(y.clone()))) == "yes"
+        for t in [passed("Ana", "yes, do it"), carrying(passed("Ana", "yes, do it"), .Some(y))] { assert went(a, tea, t).contains("a yes is good for one go. What came of it: It was made.") }
+        // They are shown it once more, so they can say yes once more.
+        let again = needed(a, tea)
+        assert went(a, tea, carrying(passed("Ana", "yes, again"), again)) == "yes"
         let all = core.yes.all(a.place)?
         assert all.len() == 2 && all[0].said == "yes, again" && all[0].who == "Ana" && all[1].outcome == "It was made."
     }
 }
 
+test "a refused yes stays refused, however often and by whom the same command is run again" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-gate")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (tea, cake) = (seen("Tea"), seen("Cake"))
+        // The words changed after they were shown.
+        let a = ask("${tmp.path()}/changed")
+        let old = needed(a, tea)
+        let (bare, coded) = (passed("Ana", "yes"), carrying(passed("Ana", "yes"), old))
+        assert went(a, cake, bare).contains("Changed: a.mp3: text.")
+        for t in [bare, coded] {
+            for _ in 0..3 { assert went(a, cake, t).contains(NO_MORE) }
+            // Another program asks about the same words, and shows them to whoever is there.
+            let _ = needed(a, cake)
+            assert went(a, cake, t).contains(NO_MORE)
+        }
+        // Their new yes, by the command that it answered, is one.
+        assert went(a, cake, carrying(passed("Ana", "yes"), needed(a, cake))) == "yes"
+        // It is used up. A second send needs a third yes.
+        for _ in 0..3 { assert went(a, cake, passed("Ana", "yes")).contains("a yes is good for one go") }
+        // Nobody was shown anything.
+        let b = ask("${tmp.path()}/nothing")
+        assert went(b, tea, passed("Ana", "yes")).starts_with("Nothing was spent. They were not shown this yet, so there was nothing to say yes to. Show the person")
+        for _ in 0..3 { assert went(b, tea, passed("Ana", "yes")).contains(NO_MORE) }
+        // What was shown in one project was not shown in another.
+        let (c, d) = (ask("${tmp.path()}/one"), ask("${tmp.path()}/two"))
+        let there = needed(c, tea)
+        assert went(d, tea, carrying(passed("Ana", "yes"), there)) != "yes" && went(c, tea, passed("Ana", "yes")) == "yes"
+        assert core.yes.all(b.place)?.is_empty() && core.yes.all(d.place)?.is_empty()
+    }
+}
+
+test "when two were shown after each other, only the code tells which one they said yes to" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-gate")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (a, tea, cake) = (ask(tmp.path()), seen("Tea"), seen("Cake"))
+        let first = needed(a, tea)
+        let second = needed(a, cake)
+        // The file of the first agent was changed by a second one, which showed what it says now.
+        assert went(a, cake, carrying(passed("Ana", "yes"), first)).contains(NO_MORE) && went(a, cake, passed("Ana", "yes")).contains(NO_MORE)
+        assert went(a, cake, carrying(passed("Ana", "yes"), second)) == "yes" && went(a, tea, carrying(passed("Ana", "yes"), first)) == "yes"
+        // A wrong name is no refused yes: with the right one it is the answer to what they saw.
+        let b = ask("${tmp.path()}/name")
+        let _ = needed(b, tea)
+        assert went(b, tea, passed("<their name>", "yes")) != "yes" && went(b, tea, passed("Ana", "yes")) == "yes"
+        // An answer that sends, spends and deletes nothing may come from the talk, where the question stood.
+        assert went(Ask { talk_counts: true, ..ask("${tmp.path()}/talk") }, tea, passed("Ana", "the market")) == "yes"
+    }
+}
+
 test "the command that goes on is the one that ran, without its yes and with what came in" {
     assert again(passed("Ana", "yes")) == "voice say 'It'\\''s tea' --input '{}'"
+    assert again(Typed { argv: ["voice", "say", "a", "--yes-to", "1a2b3c4d", "--yes-to=1a2b3c4d"], ..alone() }) == "voice say a"
     assert again(Typed { argv: ["voice", "say", "--said", "a", "--yes-by=b", "x y", "-", "--input"], input: .None, is_json: false, passed: .None }) == "voice say 'x y' - --input"
 }
 
@@ -57,13 +118,16 @@ test "a dry call hears what the real one would hear, and nothing of it is writte
         defer std.r#test.TempDir.close_quiet(move tmp)
         let a = Ask { command: .Some("mktg studio do post.retry $WITH_YES"), ..ask(tmp.path()) }
         let nobody = a.granted(Typed { dry: true, ..alone() }, { => .Ok(seen("Tea")) }) catch { r => {
-            assert r.yes is .Some(y) && y.command == "mktg studio do post.retry $WITH_YES" && r.fixes == [y.command.clone()]
+            assert r.yes is .Some(y) && y.command == "mktg studio do post.retry $WITH_YES --yes-to ${y.code}" && r.fixes == [y.command.clone()]
             assert !std.sys.Fs.exists(std.path.join(tmp.path(), ".mktg"))?
-            let y = a.granted(Typed { dry: true, ..passed("Ana", "go on") }, { => .Ok(seen("Tea")) })?
+            // Without the code nobody knows of it: it was not written down that they saw it.
+            assert went(a, seen("Tea"), Typed { dry: true, ..passed("Ana", "go on") }).contains("They were not shown this yet")
+            let theirs = carrying(passed("Ana", "go on"), r.yes)
+            let y = a.granted(Typed { dry: true, ..theirs.clone() }, { => .Ok(seen("Tea")) })?
             assert y.words() == .Some(Passed { by: "Ana", said: "go on" })
             y.came("never")
             // The real one was not asked for its words by the dry one.
-            assert core.yes.all(a.place)?.is_empty() && went(a, seen("Tea"), passed("Ana", "go on")) == "yes" && core.yes.all(a.place)?.len() == 1
+            assert core.yes.all(a.place)?.is_empty() && went(a, seen("Tea"), theirs) == "yes" && core.yes.all(a.place)?.len() == 1
             return
         } }
         nobody.came("nobody said yes")
@@ -86,6 +150,7 @@ test "while one is at it, nobody else gets through with the same yes" {
         let tmp = std.r#test.TempDir.with_prefix("core-gate")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let (a, tea) = (ask(tmp.path()), seen("Tea"))
+        let _ = needed(a, tea)
         let first = a.granted(passed("Ana", "yes"), { => .Ok(tea.clone()) })?
         let second = went(a, tea, passed("Ana", "yes"))
         first.came("It was made.")
@@ -120,7 +185,7 @@ test "what cannot be looked at asks for no yes, and the next one has its turn" {
         let a = ask(tmp.path())
         let no = try a.granted(passed("Ana", "yes"), { => .Err(core.not_found("post: 7", [])) })
         let why = match move no { .Err(r) => r.code.clone(), .Ok(y) => { y.came(""); "" } }
-        assert why == "NOT_FOUND" && core.yes.all(a.place)?.is_empty()
+        assert why == "NOT_FOUND" && core.yes.all(a.place)?.is_empty() && needed(a, seen("Tea")) is .Some(_)
         assert went(a, seen("Tea"), passed("Ana", "yes")) == "yes"
     }
 }
@@ -137,6 +202,22 @@ test "the approval of a move goes once, and after that somebody has to look" {
         assert went(a, tea, alone()).contains("They said yes to this on ${first[0].when}, and a yes is good for one go. What came of it: It was made. Show")
         assert went(ask("${tmp.path()}/other"), Seen { leaves: [leaving("a.mp3", "Tea")], before: .Some(.No { why: "The move changed." }) }, alone())
             .starts_with("Nothing was spent. This needs a yes from the person. The move changed. Show the person")
+    }
+}
+
+test "a yes from beforehand does not hold for what they ruled out, and the question begins with it" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-gate")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let odd = leaving("item 0", "Tea")
+        odd.parts.insert(CAREFUL.clone(), "It says \"tea\", which you ruled out")
+        let (moved, daily) = (Seen { leaves: [odd.clone()], before: .Some(.Yes { who: "Ana", said: "go" }) }, Seen { leaves: [odd], standing: .Where { places: ["typefully"], words: ["Tea"] } })
+        let a = ask("${tmp.path()}/moved")
+        for said in [went(a, moved, alone()), standing("${tmp.path()}/daily", "Ana: typefully, 3 a day", daily)?] {
+            assert said.contains("No yes from before holds for this. It needs one from the person. Show") && said.contains("and ask: \"It says \"tea\", which you ruled out. Shall I?\"")
+        }
+        // They hear it and want it all the same.
+        assert went(a, moved, passed("Ana", "yes, it is a joke")) == "yes"
     }
 }
 
@@ -194,6 +275,37 @@ test "in no 24 hours do more go out than the standing yes says, whatever the ord
 }
 
 fn handed_over(said: str, mark: str) -> str { ground.js.compact(ground.js.of(HandedOver { said: .Some(said.clone()), mark: mark.clone() })) }
+
+/// What the mark is for when the yes was brought.
+fn brought(argv: Vec<str>, by: Option<str>, who: Option<str>) -> std.json.Value {
+    ground.js.list([ground.js.of(STUDIO), ground.js.of("approved it"), ground.js.of(argv.clone()), ground.js.of(by.clone()), ground.js.of(who.clone())])
+}
+
+test "the record tells whose yes it was in Studio: the person's, one that an agent brought, or a rule's" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-gate")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path().clone()
+        let (t, said) = (alone(), Option<str>.Some("approved it"))
+        let cases: [(Option<str>, Option<str>, str, str, bool)] = [
+            (.Some(PASSED_ON.clone()), .Some("Ana"), "Ana", "passed on by an agent", false), (.Some(BY_RULE.clone()), .None, "the person's rule in Studio", "a rule in Studio, nobody was asked", true)
+        ]
+        for (by, who, name, how, by_rule) in cases {
+            let mark = core.yes.mark_here(home, brought(t.argv, by, who))?
+            provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set(STUDIO, ground.js.compact(ground.js.of(HandedOver { said: said.clone(), mark: mark.clone(), by: by.clone(), who: who.clone() })))?.set("HOME", home)?) } {
+                let y = ask(home).granted(t, { => .Ok(seen("Tea")) })?
+                let is_it = y.is_by_rule()
+                y.came("It was made.")
+                let all = core.yes.all(ask(home).place)?
+                assert is_it == by_rule && all[0].who == name && all[0].how == how && all[0].said == "approved it"
+            }
+            // Nobody makes one of theirs out of it, or the other way round.
+            for bent in [HandedOver { said: said.clone(), mark: mark.clone() }, HandedOver { said: said.clone(), mark: mark.clone(), by: by.clone(), who: .Some("Sam") }] {
+                provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set(STUDIO, ground.js.compact(ground.js.of(bent)))?.set("HOME", home)?) } { assert went(ask(home), seen("Tea"), t) != "yes" }
+            }
+        }
+    }
+}
 
 test "what the person did in Studio holds for that command to the letter, and only with the mark of this computer" {
     provide { std.os.Libc, std.sys.Host, core.Mac } {

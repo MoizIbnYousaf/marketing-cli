@@ -38,7 +38,8 @@ Some commands report a *finding* that an agent must act on, but which is not a p
 | `leaves` | All that would leave, as a list of `{what, parts}`: words, pictures, platforms, accounts, recipients, time, price. Show the person all of it |
 | `say` | The question to ask them |
 | `changed` | What is not as it was when they were last asked, for example `item 0 (typefully): text`. Empty the first time |
-| `command` | The same command with room for their yes: `--yes-by "<their name>" --said "<their words>"` |
+| `command` | The same command with room for their yes: `--yes-by "<their name>" --said "<their words>" --yes-to <code>` |
+| `code` | What `--yes-to` in that command carries: it stands for exactly this, shown now. The yes to it counts, and a yes that was refused never does, however often the same command is run again |
 
 `error.message` says why there is no yes yet. When `error.yes` is missing, the run cannot be asked about right now, and the message says what to do: another run is doing the same, or the record of earlier yeses cannot be read or written.
 

@@ -72,7 +72,7 @@ priv fn allowed(x: server.table.Action, a: server.asked.Asked, enforce_browser: 
     }
     // The set-up has a `said` of its own.
     let own = core.shape.child(core.shape.child(line, "input"), "properties")
-    if !takes_yes && ["yesBy", "said"].any({ w => a.body.get_view(w) is .Some(_) && own.get_view(w) is .None }) { fail core.invalid("${x.name} needs nobody's yes", ["Send it again without a yes"]) }
+    if !takes_yes && ["yesBy", "said", "yesTo"].any({ w => a.body.get_view(w) is .Some(_) && own.get_view(w) is .None }) { fail core.invalid("${x.name} needs nobody's yes", ["Send it again without a yes"]) }
     let sent = if takes_yes { a.without_yes() } else { a.clone() }
     // Their yes to exactly this takes the place of it.
     let is_asked = !a.is_person && takes_yes && server.their_yes.needs(x.name, sent)? is .Some(_)
@@ -131,7 +131,7 @@ priv fn may_tighten_rule(name: str, a: server.asked.Asked) -> bool needs { core.
 /// sends one too many is told who may do it, and not that a field is strange.
 priv fn may_sign(line: std.json.Value) -> std.json.Value {
     let agent = ground.js.ours("{\"type\":\"string\",\"minLength\":1,\"maxLength\":64,\"pattern\":\"^[^<>]*$$\"}")
-    let yes = ground.js.ours("{\"yesBy\":{\"type\":\"string\",\"maxLength\":200},\"said\":{\"type\":\"string\",\"maxLength\":2000}}")
+    let yes = ground.js.ours("{\"yesBy\":{\"type\":\"string\",\"maxLength\":200},\"said\":{\"type\":\"string\",\"maxLength\":2000},\"yesTo\":{\"type\":\"string\",\"maxLength\":64}}")
     let out = std.json.object()
     let .Some(.Object { keys, values }) = line.get_view("input") else { return .Null }
     for i in 0..keys.len() {
@@ -140,7 +140,7 @@ priv fn may_sign(line: std.json.Value) -> std.json.Value {
                 let all = std.json.object()
                 for p in 0..names.len() { if names[p] != "agent" { all.push(names[p], schemas[p]) } }
                 all.push("agent", agent)
-                for word in ["yesBy", "said"] { if !names.view_of().any({ n => n == word }) { all.push(word, core.shape.child(yes, word)) } }
+                for word in ["yesBy", "said", "yesTo"] { if !names.view_of().any({ n => n == word }) { all.push(word, core.shape.child(yes, word)) } }
                 out.push("properties", all.finish())
             }
             ("required", .List { items }) => {

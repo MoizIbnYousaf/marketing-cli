@@ -61,6 +61,7 @@ What goes public, reaches people, changes an account or costs money needs a yes 
 **What it does not do.** It cannot tell a true yes from an invented one. An agent that passes on words nobody said will be believed, and so will a program that types `yes` into a terminal. A program on the same computer that wants to lie can lie, or use your keys without mktg. The record then holds the words it claimed, so you can see them. Words that you wrote in the talk on Home are refused as a yes for a day, because the talk does not show what leaves. That stops an agent that takes them for one, and not an agent that puts them in other words.
 
 - A hash over everything that leaves decides whether a yes still holds. The record keeps short lines, and no email address of a recipient.
+- A yes counts only for what mktg has shown, and one that was refused stays refused: the command for the next one carries a code of what is shown now.
 - An approval in `marketing/growth.json` counts only on the computer where it was given. It carries a mark made with a key in `~/.mktg/yes/`, so a project from somebody else cannot bring its own.
 - A project's `.env.local` cannot set a standing yes, or say that a yes came from Studio.
 - A yes given in Studio goes along with the one command that Studio starts, and holds for no other.

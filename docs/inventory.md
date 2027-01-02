@@ -36,7 +36,7 @@ The file says which `platform` it is from. `--channel` is for a file that does n
 
 Instagram, TikTok, YouTube and LinkedIn use that same list. Their APIs are not in this version yet. Reposts of other people in an X archive or X API JSON are left out. Importing a post again keeps the files that were linked to it.
 
-`--from api` reads the connected X timeline, at most 500 posts. X charges for each post it reads ([X API pricing](https://docs.x.com/x-api/getting-started/pricing)), so it needs the person's yes: without one it answers `NEEDS_YES`, and `--yes-by` with `--said` passes it on. An export with `--file` costs nothing. `--dry-run` says the maximum as `mostPostsRead`, writes nothing and asks X nothing.
+`--from api` reads the connected X timeline, at most 500 posts. X charges for each post it reads ([X API pricing](https://docs.x.com/x-api/getting-started/pricing)), so it needs the person's yes: without one it answers `NEEDS_YES`, and the command in `error.yes.command` passes it on with their name and words. An export with `--file` costs nothing. `--dry-run` says the maximum as `mostPostsRead`, writes nothing and asks X nothing.
 
 ## Link and rank
 

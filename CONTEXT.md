@@ -23,7 +23,7 @@ mktg <command> [subcommand] [--json] [--dry-run] [--fields <dot.path>]
 | `--fields` | Dot-notation field filter (e.g. `brandSummary.populated,integrations`) |
 | `--input <json>` | Raw JSON payload for mutating commands. `--input -` reads stdin |
 | `--dry-run` / `--confirm` (cmd) | Preview without side effects / run what cannot be undone here |
-| `--yes-by` / `--said` (cmd) | Pass on the person's yes: their name / their own words |
+| `--yes-by` / `--said` / `--yes-to` (cmd) | Pass on the person's yes: their name / their own words / the code of what they saw, which `error.yes.command` has |
 | `--ndjson` (cmd) | Streaming newline-delimited JSON for list/batch commands |
 | `--verbose` / `--full` (cmd) | Expanded item shapes / full schema dump |
 | `--cwd <path>` | Override target project root (exits 2 if missing) |

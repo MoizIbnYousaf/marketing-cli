@@ -2,8 +2,6 @@
 /// exactly that request. The rules are [[core.tools]].
 namespace mktg.tool
 
-const YES: [str; 2] = ["--yes-by", "--said"]
-
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
 struct Shown { name: str, description: str, required_env: Vec<str>, env_status: std.json.Value, commands: std.json.Value }
@@ -85,13 +83,14 @@ pub fn asks_help(args: [str]) -> bool { args.len() > 1 && args.to_vec().any({ a 
 
 /// The yes is for mktg. No tool may take a name for an id.
 priv fn without_yes(args: Vec<str>) -> Vec<str> {
-    [args[i].clone() for i in 0..args.len() if !is_yes(args[i]) && !(i > 0 && YES.any({ y => y == args[i - 1] }))]
+    [args[i].clone() for i in 0..args.len() if !is_yes(args[i]) && !(i > 0 && core.gate.YES.any({ y => y == args[i - 1] }))]
 }
-priv fn is_yes(word: str) -> bool { YES.any({ y => word == y || word.starts_with("$y=") }) }
+priv fn is_yes(word: str) -> bool { core.gate.YES.any({ y => word == y || word.starts_with("$y=") }) }
 
 priv fn passed(args: Vec<str>) -> Option<core.gate.Passed> {
     if !args.view_of().any({ a => is_yes(a) }) { return .None }
-    .Some(.{ by: value(args, YES[0]), said: value(args, YES[1]) })
+    let to = value(args, "--yes-to")
+    .Some(.{ by: value(args, "--yes-by"), said: value(args, "--said"), to: if to == "" { .None } else { .Some(to) } })
 }
 priv fn value(args: Vec<str>, name: str) -> str {
     for i in 0..args.len() {
