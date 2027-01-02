@@ -107,11 +107,17 @@ priv fn helped(r: core.Refusal, t: mktg.call.Typed) -> core.Refusal needs { grou
     let out = r.clone()
     if r.fixes.is_empty() && t.command is .Some(name) && mktg.inside.command(mktg.inside.files(), name) is .Some(whole) {
         let part = if t.args.get_cloned(0) is .Some(word) { mktg.inside.subcommand(whole, word) } else { Option<std.json.Value>.None }
-        for e in core.shape.list(part ?? whole, "examples") { if out.fixes.is_empty() { out.fixes.push(core.shape.said(e, "args")) } }
+        for e in core.shape.list(part ?? whole, "examples") {
+            let example = core.shape.said(e, "args")
+            // What has just failed does not help.
+            if out.fixes.is_empty() && bare(example) != bare("mktg ${std.text.join(t.shared.argv, " ")}") { out.fixes.push(example) }
+        }
         out.fixes.push("mktg $name${if part is .Some(p) { " ${core.shape.said(p, "name")}" } else { "" }} --help")
     }
     out
 }
+
+priv fn bare(command: str) -> str { ground.text.trim(command.replace(" --json", "")) }
 
 priv fn answered(t: mktg.call.Typed) -> Next needs { mktg.studio.Computer, core.limits.Data } fails { core.Refusal } {
     if t.bad_format is .Some(name) {

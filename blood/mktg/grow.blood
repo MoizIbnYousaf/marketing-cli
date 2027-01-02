@@ -2,7 +2,7 @@
 /// step saves its answer and gives the step after it. The rules are [[core.growth]].
 namespace mktg.grow
 
-pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { server.table.Inside, mktg.shell.Here } fails { core.Refusal } {
     let root = c.shared.cwd
     let .Some(name) = c.words.get_view(0) else { return stands(c, root)? }
     let .Some(step) = core.growth.step_of(name) else {
@@ -24,7 +24,7 @@ pub fn around(root: str) -> core.growth.Around needs { ground.cmem.CMemory, mktg
     .{ home: mktg.place.home(), skills: mktg.skills.all(root)?.every_name(), blank: mktg.inside.blank(mktg.inside.files(), "learnings.md") }
 }
 
-priv fn stands(c: mktg.call.Call, root: str) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
+priv fn stands(c: mktg.call.Call, root: str) -> mktg.output.Done needs { server.table.Inside, mktg.shell.Here } fails { core.Refusal } {
     let today = core.days.today()
     let g = core.growth.load(root)?
     // The pages are copies of what was just read. Where they cannot be written, the answer is no less true.
@@ -32,10 +32,10 @@ priv fn stands(c: mktg.call.Call, root: str) -> mktg.output.Done needs { mktg.sh
     let view = g.view(today)
     let steps = core.areas.next_steps(root, mktg.place.home(), .Some("plan"))
     if steps.get_cloned(0) is .Some(top) && top.area != "plan" {
-        view.next = .{ step: top.area.clone(), who: if top.who == "person" { "owner" } else { "agent" }, say: top.ask.clone(), how: [top.why.clone()], skills: .Some([top.skill.clone()]), command: .Some(core.areas.to_type(top.how)) }
-        return .{ json: std.json.encode(view), help: [core.areas.to_type(top.how)], display: if c.shared.json { .None } else { .Some("${top.ask}\n${top.why}") } }
+        view.next = .{ step: top.area.clone(), who: if top.who == "person" { "owner" } else { "agent" }, say: top.ask.clone(), how: [top.why.clone()], skills: .Some([top.skill.clone()]), command: .Some(mktg.do.to_type(top.how)) }
+        return .{ json: std.json.encode(view), help: [mktg.do.to_type(top.how)], display: if c.shared.json { .None } else { .Some("${top.ask}\n${top.why}") } }
     }
-    let next: Vec<str> = if steps.get_cloned(0) is .Some(top) { [core.areas.to_type(top.how)] } else { [view.next.command.clone() ?? "mktg grow --json"] }
+    let next: Vec<str> = if steps.get_cloned(0) is .Some(top) { [mktg.do.to_type(top.how)] } else { [view.next.command.clone() ?? "mktg grow --json"] }
     if c.shared.json { .{ json: std.json.encode(view), help: next } } else { .{ json: std.json.encode(view), display: .Some(on_screen(g, today, c.shared)) } }
 }
 

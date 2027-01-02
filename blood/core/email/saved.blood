@@ -31,17 +31,23 @@ pub fn manifest(root: str, slug: str) -> Option<std.json.Value> needs { std.sys.
     .Some(m)
 }
 
+/// For whoever named one that is not there.
+pub fn there(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let some = core.disk.names("$root/$FOLDER") catch { core.Refusal { .. } => [] }
+    if some.any({ n => core.disk.is_folder("$root/$FOLDER/$n") }) { ["mktg email list --json shows the saved ones"] } else { ["No email is saved yet. Write one as HTML, then: mktg email new <name> --file <email.html> --json"] }
+}
+
 /// An HTML file, or a saved template: its latest version unless `version` names another.
 pub fn read(root: str, target: str, version: Option<str>) -> Email needs { ground.hash.CommonCrypto, std.sys.Fs } fails { core.Refusal } {
     let path = core.project.resolve(root, target)
     if core.disk.is_file(path) {
-        let html = core.disk.text(path)? ?? fail core.not_found("email file or template: $target", [])
+        let html = core.disk.text(path)? ?? fail core.not_found("email file or template: $target", there(root))
         return Email { sha256: sum(html), html, source: path, meta: nothing() }
     }
     let saved = if (try core.resource_id(target, "email template")) is .Ok(_) { manifest(root, target)? } else { Option<std.json.Value>.None }
-    let m = saved ?? fail core.not_found("email file or template: $target", [])
+    let m = saved ?? fail core.not_found("email file or template: $target", there(root))
     let all = core.shape.list(m, "versions")
-    let entry = (if version is .Some(v) { find(all, v) } else { last(all) }) ?? fail core.not_found("version ${version ?? "latest"} for template: $target", [])
+    let entry = (if version is .Some(v) { find(all, v) } else { last(all) }) ?? fail core.not_found("version ${version ?? "latest"} for template: $target", ["mktg email versions $target --json"])
     let n = number(entry) ?? 0
     let html = html_of(root, target, entry)?
     Email { sha256: core.shape.text(entry, "sha256") ?? sum(html), html, source: "$root/$FOLDER/$target/${core.shape.said(entry, "file")}", meta: meta_of(root, target, entry)?, slug: .Some(target.clone()), version: n }
@@ -100,7 +106,7 @@ pub fn diff(root: str, slug: str, m: std.json.Value, range: str) -> Diff needs {
         (.Some(a), .Some(b)) => .{
             slug: slug.clone(), from: number(a) ?? 0, to: number(b) ?? 0, diff: changed(html_of(root, slug, a)?, html_of(root, slug, b)?), sha_from: core.shape.said(a, "sha256"), sha_to: core.shape.said(b, "sha256")
         }
-        _ => fail core.not_found("versions ${ends[0]} or ${ends[1]} in template '$slug'", [])
+        _ => fail core.not_found("versions ${ends[0]} or ${ends[1]} in template '$slug'", ["mktg email versions $slug --json"])
     }
 }
 /// Line by line, without the lines at the start and at the end that stayed: one line more does not move all the others.

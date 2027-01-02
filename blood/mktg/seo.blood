@@ -11,7 +11,7 @@ const MOST_FILE: u64 = 20_000_000
 /// What a command needs to read a site or to ask a paid source. AI answers, the teardown and leads need the same.
 pub bundle Outside = { mktg.local.Near, core.sources.Asks, core.site.visit.Web, std.tasks.Tasks }
 
-pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.local.Near, core.calls.Calls, ground.db.Sqlite, core.tables.Steps, std.sys.Dns, std.tasks.Tasks } fails { core.Refusal } {
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { server.table.Inside, mktg.local.Near, core.calls.Calls, ground.db.Sqlite, core.tables.Steps, std.sys.Dns, std.tasks.Tasks } fails { core.Refusal } {
     let step = c.words.get_cloned(0) ?? "overview"
     if !NAMES.any({ n => n == step }) { fail core.invalid("Unknown seo subcommand: '$step'", ["Available: ${std.text.join(NAMES.to_vec(), ", ")}"]) }
     c.no_more_than(if WITH_WORD.any({ n => n == step }) { 2 } else { 1 })?
@@ -29,7 +29,7 @@ priv fn plainly(r: core.Refusal) -> core.Refusal {
     out
 }
 
-priv fn go(c: mktg.call.Call, step: str, word: Option<str>) -> mktg.output.Done needs { Outside, ground.db.Sqlite, core.tables.Steps, std.sys.Dns } fails { core.Refusal } {
+priv fn go(c: mktg.call.Call, step: str, word: Option<str>) -> mktg.output.Done needs { server.table.Inside, Outside, ground.db.Sqlite, core.tables.Steps, std.sys.Dns } fails { core.Refusal } {
     let (root, dry) = (c.shared.cwd.clone(), c.shared.dry)
     match step {
         "health" => health(c, word)?
@@ -215,7 +215,7 @@ priv fn links(c: mktg.call.Call, word: Option<str>) -> mktg.output.Done needs { 
 
 // --- What is there
 
-priv fn overview(root: str) -> mktg.output.Done needs { Outside, ground.db.Sqlite } fails { core.Refusal } {
+priv fn overview(root: str) -> mktg.output.Done needs { server.table.Inside, Outside, ground.db.Sqlite } fails { core.Refusal } {
     let prices = core.seo.prices(root)?
     let l = core.seo.look(root, prices)?
     let db_path = core.studio.file(root)
@@ -237,7 +237,7 @@ priv fn overview(root: str) -> mktg.output.Done needs { Outside, ground.db.Sqlit
     if k.ideas.len() > 0 { out.push("\nWorth going after\n${rows(["  ${i.words}  ${number(i.volume)}" for i in k.ideas])}") }
     let payload = l.json(prices)
     if steps.get_cloned(0) is .Some(top) { payload = core.shape.with(payload, "today", ground.js.of(top)) }
-    let help: Vec<str> = [core.areas.to_type(s.how) for s in steps]
+    let help: Vec<str> = [mktg.do.to_type(s.how) for s in steps]
     .{ json: ground.js.compact(payload), display: .Some(std.text.join(out, "\n")), help }
 }
 

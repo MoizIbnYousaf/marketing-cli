@@ -45,7 +45,7 @@ struct Answer {
     health: core.assess.Health
 }
 
-pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here, std.sys.Process } fails { core.Refusal } {
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { server.table.Inside, mktg.shell.Here, std.sys.Process } fails { core.Refusal } {
     let (root, home) = (c.shared.cwd.clone(), mktg.place.home())
     let r = core.skills.of_package(mktg.place.Package.root())?
     let p = core.assess.project(root)?
@@ -59,7 +59,7 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here, std.s
         brand_summary: Files { populated: p.count({ f => f.filled() }), template: p.count({ f => f.blank }), missing: p.count({ f => !f.exists }), stale: p.count({ f => f.freshness() == .Stale }) }
         integrations: Map.new(), integrations_summary: Keys {}, brand_attention: []
         content: content(core.assess.content(root)), recent_activity: ground.by_name.ByName.new(), recent_activity_count: runs.len()
-        next_actions: ["${s.ask} (${core.areas.to_type(s.how)})" for s in steps]
+        next_actions: ["${s.ask} (${mktg.do.to_type(s.how)})" for s in steps]
         growth, setup, health: p.health
     }
     for f in p.files {
@@ -78,7 +78,7 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here, std.s
         })
     }
     // JavaScript writes 20 for 20.0.
-    let help: Vec<str> = [core.areas.to_type(s.how) for s in steps]
+    let help: Vec<str> = [mktg.do.to_type(s.how) for s in steps]
     if help.is_empty() { help.push("mktg --json") }
     .{ json: ground.js.compact(ground.js.of(a)), display: .Some(shown(a, p, c.shared)), help }
 }
