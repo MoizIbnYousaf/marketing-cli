@@ -35,14 +35,15 @@ priv fn first_big(s: str) -> str {
     if cut == 0 { s.clone() } else { "${s[0..cut].upper()}${s[cut..s.len()]}" }
 }
 
-/// `Sat, Jan 31 at 4:00 AM`, in this computer's time zone.
+/// `Sat, Jan 31 at 4:00 AM`, in this computer's time zone. Another year than this one is said: `Sat, Jan 31, 2028 at 4:00 AM`.
 pub fn date_text(iso: str) -> str needs { std.sys.Clock } {
     let at = std.time.parse_rfc3339(iso) catch { std.Malformed { .. } => return iso.clone() }
     let t = std.time.local(at) catch { std.sys.IoError { .. } => std.time.utc(at) }
+    let year = std.time.format_civil(t, "%Y")
     let hour = std.num.parse_u64(std.time.format_civil(t, "%H")) ?? 0
     let twelve = if hour % 12 == 0 { 12 } else { hour % 12 }
     let day = std.num.parse_u64(std.time.format_civil(t, "%d")) ?? 0
-    "${std.time.format_civil(t, "%a, %b")} $day at $twelve:${std.time.format_civil(t, "%M")} ${if hour < 12 { "AM" } else { "PM" }}"
+    "${std.time.format_civil(t, "%a, %b")} $day${if core.days.today().starts_with(year) { "" } else { ", $year" }} at $twelve:${std.time.format_civil(t, "%M")} ${if hour < 12 { "AM" } else { "PM" }}"
 }
 
 pub fn in_the_past(iso: str) -> bool needs { std.sys.Clock } {
