@@ -8835,7 +8835,7 @@ For an approved website edit, verify the domain, organization and destination pa
 
 **Trigger:** "change a post that is planned", "do not send that post", "post it later", "move a post to another day"
 
-`post.move` gives a post another day, and `post.update` changes what it says. Where `canCancel` is true, they or you can leave a scheduled post out with `post.skip`, which cancels it in the outbox or on Postiz. On YouTube the post's `title` is the video's public title, so changing it after the yes needs a new yes.
+`post.move` gives a post another day, and `post.update` changes what it says. Where `canCancel` is true, they or you can leave a scheduled post out with `post.skip` (`why` keeps their reason, and the same words are not put forward again without it), which cancels it in the outbox or on Postiz. On YouTube the post's `title` is the video's public title, so changing it after the yes needs a new yes.
 
 **Hold it before you change it.** When they want something else in a post that is approved, take it back to work first, so the old words cannot leave while you write: `mktg studio do post.hold --as <you> --json '{"id":15,"why":"You asked for the new price"}'`. It is cancelled in the outbox or on Postiz, and they read `why` in the story of the post. Then `post.update` it and mark it ready: it needs a new yes. You may always hold a post, and only they let it go again.
 

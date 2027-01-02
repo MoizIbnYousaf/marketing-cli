@@ -26,7 +26,7 @@ One agent at a time is the CMO, from any app, and the work stays when the agent 
 4. **Keep listening** with `mktg cmo listen --as <you> --json`. Feedback on a post comes there, with the post in `about.post`. How to wait, and when to stop: `rules/talk.md`.
 5. **Act on it.** Read `GET /api/posts/:id`, change it with `post.words` or `post.update` and the `rev` you read, and `post.ready` again. A picture that mktg drew for it is drawn again with `mktg start week --input - --json` and `{"agent":"<you>","post":7,"picture":{"layout":"statement","text":"<few words>"}}`. `post.ready` is refused while nothing has changed since they asked: when the post should stay as it is, answer them why first. Then answer in one short sentence, with the `next` that `listen` gave you.
 6. **Learn.** In the post's `events`, an `edited` event from `you` has `change.before` and `change.after`: the clearest sign of how they want to sound. A word they took out goes to `mktg grow avoid`, the rule behind the change to `mktg brand append-learning`, the same change twice to `brand/voice-profile.md`.
-7. **Measure.** Studio reads likes, replies, reposts and views itself for a post this computer sent, for a week (`GET /api/post-results`). Days later, `result.add` with any other number you read yourself, such as sign-ups, and `result.learned` with what it taught and what you changed because of it. For which formats to make more of, tag the post and run `mktg scorecard --json`. Leave a number out when nobody counted it.
+7. **Measure.** Studio reads likes, replies, reposts and views itself for a post this computer sent, for a week (`GET /api/post-results`). Days later, `result.add` with any other number you read yourself, such as sign-ups, and `result.learned` with what it taught and what you changed because of it. That also puts it into `brand/learnings.md`, where the next writer looks. For which formats to make more of, tag the post and run `mktg scorecard --json`. Leave a number out when nobody counted it.
 
 ## Options
 
@@ -85,7 +85,7 @@ For an approved website edit, verify the domain, organization and destination pa
 
 **Trigger:** "change a post that is planned", "do not send that post", "post it later", "move a post to another day"
 
-`post.move` gives a post another day, and `post.update` changes what it says. Where `canCancel` is true, they or you can leave a scheduled post out with `post.skip`, which cancels it in the outbox or on Postiz. On YouTube the post's `title` is the video's public title, so changing it after the yes needs a new yes.
+`post.move` gives a post another day, and `post.update` changes what it says. Where `canCancel` is true, they or you can leave a scheduled post out with `post.skip` (`why` keeps their reason, and the same words are not put forward again without it), which cancels it in the outbox or on Postiz. On YouTube the post's `title` is the video's public title, so changing it after the yes needs a new yes.
 
 **Hold it before you change it.** When they want something else in a post that is approved, take it back to work first, so the old words cannot leave while you write: `mktg studio do post.hold --as <you> --json '{"id":15,"why":"You asked for the new price"}'`. It is cancelled in the outbox or on Postiz, and they read `why` in the story of the post. Then `post.update` it and mark it ready: it needs a new yes. You may always hold a post, and only they let it go again.
 

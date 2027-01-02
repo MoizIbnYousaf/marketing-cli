@@ -1,0 +1,34 @@
+/// What was left out, and why. Nobody brings it again in the same words as if it were new.
+namespace core.posts
+
+/// In the history, in front of their reason.
+const WHY: str = "wrote down why: "
+const OUT: str = "left it out and kept it as an idea"
+
+/// The reason, in their words, right after the post was left out.
+pub fn left_out_because(id: i64, why: str, ask: core.Ask) needs { core.World } fails { core.Refusal } {
+    let said = core.say.one_line(why, 600)
+    if ask.dry || said == "" { return }
+    core.change<(), core.Refusal>(false) { mut told => { let _ = tell_here(id, messenger(ask), "skipped", "$WHY$said", .None, core.now(), mut told)? } }?
+}
+
+/// They had said yes to these words before, or their rule had. Taking such a post back is no word against it.
+const HAD_A_YES: str = "EXISTS (SELECT 1 FROM post_events y WHERE y.post_id = e.post_id AND y.id < e.id AND (y.kind = 'approved' OR (y.kind = 'action' AND y.text LIKE 'scheduled it for % without asking,%')))"
+
+/// The refusal for words that lie with the ideas because somebody left them out, for one of the same places. The old post
+/// itself may come back: that is no second one, and its history says what they said.
+fn Saved.left_out_before(p: Saved) -> Option<core.Refusal> needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
+    for v in p.versions {
+        if v.has_left() || ground.text.trim(v.text) == "" { continue }
+        let found = core.sql.rows("SELECT e.post_id, e.created_at, (SELECT w.text FROM post_events w WHERE w.post_id = e.post_id AND w.id > e.id AND w.kind = 'skipped' AND w.text LIKE ? ORDER BY w.id DESC LIMIT 1) AS their_reason FROM post_events e JOIN posts p ON p.id = e.post_id AND p.status = 'idea' JOIN post_versions v ON v.post_id = p.id WHERE p.id != ? AND (their_reason IS NOT NULL OR NOT $HAD_A_YES) AND e.kind = 'skipped' AND e.text = ? AND v.platform = ? AND TRIM(v.text, char(9, 10, 13, 32)) = TRIM(?, char(9, 10, 13, 32)) ORDER BY e.id DESC LIMIT 1",
+            [.Text("$WHY%"), .Int(p.id), .Text(OUT.clone()), .Text(v.platform.clone()), .Text(v.text.clone())])?
+        if found.rows.is_empty() { continue }
+        let (old, because) = (found.int(0, "post_id"), found.maybe(0, "their_reason"))
+        let why = if because is .Some(w) { ", because \"${ground.text.without_start(w, WHY)}\"" } else { "" }
+        return .Some(core.invalid("The ${called(v.platform)} words are those of post $old, which was left out on ${core.areas.on_day(found.text(0, "created_at"))}$why", [
+            "Change what was wrong with it, then mark it ready again: mktg studio do --list post.update --json shows how"
+            "They want it after all? Then hand in the old one: mktg studio do post.ready --as <you> --json '{\"id\":$old}'"
+        ]))
+    }
+    .None
+}

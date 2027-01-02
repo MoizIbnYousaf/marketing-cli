@@ -187,7 +187,7 @@ priv fn Saved.leave_out(mut p: Saved, by: str, mut told: core.Told) -> Post need
     p.choices = []
     p.doing = .None
     p.set_undo(undo)
-    let _ = tell(p.id, by, "skipped", "left it out and kept it as an idea", .None, core.now(), mut told)?
+    let _ = tell(p.id, by, "skipped", OUT, .None, core.now(), mut told)?
     p.kept(mut told)?
 }
 
