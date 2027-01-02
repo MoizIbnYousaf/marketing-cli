@@ -58,7 +58,14 @@ pub fn followers(a: server.asked.Asked) -> http.Response needs { core.World } fa
     a.changed(200, std.json.encode(core.rules.followers(reading, agent, a.dry)?))?
 }
 
-pub fn learned(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+pub fn learned(a: server.asked.Asked) -> http.Response needs { core.World, ground.files.Turns, server.brand_start.Blanks } fails { core.Refusal } {
     let agent = a.agent()?
-    a.changed(201, std.json.encode(core.rules.learned(agent, a.must("headline"), a.texts("changes") ?? [], a.dry)?))?
+    let (headline, changes) = (a.must("headline"), a.texts("changes") ?? [])
+    let tried = core.rules.learned(agent, headline, changes, true)?
+    if a.dry { return a.changed(201, std.json.encode(tried))? }
+    // Where every writer looks. First, and a second try finds it there: the other way round, whoever is stopped in
+    // between has a lesson that nobody writes by.
+    let blank = server.brand_start.Blanks.of("learnings.md") ?? ""
+    core.brand.learn_once(core.Place.root(), core.rules.lesson(headline, changes), blank)?
+    a.changed(201, std.json.encode(core.rules.learned(agent, headline, changes, false)?))?
 }

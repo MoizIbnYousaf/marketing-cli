@@ -7,6 +7,7 @@ reads:
   - brand/voice-profile.md
   - brand/audience.md
   - brand/positioning.md
+  - brand/learnings.md
 writes:
   - marketing/emails/{sequence-name}/
   - marketing/newsletter/
@@ -22,7 +23,7 @@ A series of emails helps somebody through one change: from "I signed up" to "it 
 
 ## On Activation
 
-1. `mktg run email-sequences --with-context --json` gives the voice, the audience, the claim, and a `brief` when the series is a move the person agreed to.
+1. `mktg run email-sequences --with-context --json` gives the voice, the audience, the claim, what was learned here, and a `brief` when the series is a move the person agreed to.
 2. **Choose the mode:** automated trigger-based emails follow the Sequence workflow below; recurring editorial issues (Substack, beehiiv, Kit, Ghost, or own list) go straight to [Recurring Newsletter Mode](#recurring-newsletter-mode).
 3. **What do people get today?** Look in `marketing/emails/` (or `marketing/newsletter/`), then ask for the emails that go out already, also the ones their shop or app sends by itself. Two series that reach one person on the same day are the usual reason for complaints.
 4. Ask, in one message, what you cannot find: what starts it, what the reader should have done at the end, what holds people back, and which service sends their mail.
