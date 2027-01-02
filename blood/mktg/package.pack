@@ -16375,8 +16375,8 @@ Build high-converting paid ad creative packages for Meta, Google, LinkedIn, and 
 | Platform | Aspect / Size | Safe Zone & Rules |
 |---|---|---|
 | Meta Feed | `1080x1080` (1:1), `1080x1350` (4:5) | 4:5 wins vertical mobile real estate. Headline <= 40 chars, primary above fold <= 125 chars |
-| Reels | `1080x1920` (9:16) | Keep top 14%, bottom 35%, and right 15% free of critical text/CTAs. [Meta's Reels ads guide](https://www.facebook.com/gms_hub/share/reels_ads_guide_0823.pdf) reserves the bottom 35% |
-| Stories / TikTok | `1080x1920` (9:16) | Keep top 14%, bottom 20%, and right 15% free of critical text/CTAs |
+| Reels / Stories | `1080x1920` (9:16) | Keep top 14%, bottom 35%, and right 15% free of critical text/CTAs. Meta's ads guide for [Reels](https://www.facebook.com/business/ads-guide/update/video/instagram-reels) and [Stories](https://www.facebook.com/business/ads-guide/update/video/instagram-story) asks for the top and the bottom, and for 6% at each side (read 2027-01-01) |
+| TikTok | `1080x1920` (9:16) | Keep top 14%, bottom 20%, and right 15% free of critical text/CTAs |
 | LinkedIn Single Image | `1200x1200` (1:1), `1200x627` (1.91:1) | High-contrast B2B clarity, intro <= 150 chars above fold |
 | Google Display / PMax | `1200x628`, `1200x1200`, `960x1200` | Supply clean text-free images separately from headlines/logos |
 | Google Search RSAs | Text only | Defer to the `ads` skill (its RSA output spec) |
@@ -16542,7 +16542,7 @@ Direct founder-led, UGC-style, and AI-presenter video scripts and production spe
 
 1. **Write for the ear:** Short sentences (8 to 14 words), contractions, natural pauses (`...` or line breaks), and spell out tricky acronyms/product names phonetically for TTS.
 2. **Audio first:** Generate and approve voiceover audio in the brand's voice (`mktg voice say script.txt --out audio/vo.mp3`) before running lip-sync video generation so pacing and pronunciation are locked.
-3. **Framing:** Eye-level camera, natural soft key light, shoulders visible, uncluttered real background (avoid overly glossy neon offices). Keep the face, text and logos out of the bottom 35% for Reels, 20% for TikTok and Stories: the captions and buttons of the app stand there.
+3. **Framing:** Eye-level camera, natural soft key light, shoulders visible, uncluttered real background (avoid overly glossy neon offices). Keep the face, text and logos out of the bottom 35% for Reels and Stories, 20% for TikTok: the captions and buttons of the app stand there.
 4. **Captions:** Keep 1 to 2 lines, 4 to 6 words per phrase, high contrast, mobile-safe margins.
 
 ## Compliance & Disclosure
@@ -16602,7 +16602,7 @@ Build every image prompt with 6 concrete blocks:
 - [ ] Zero AI-slop tells (symmetry, neon soup, plastic texture, warped hands, garbled glyphs).
 - [ ] Original brand logo, fonts, and palette preserved with proper clear space.
 - [ ] Lighting, contact shadows, and reflections are physically consistent.
-- [ ] Platform safe zones respected (especially Reels bottom 35%, TikTok bottom 20%, and right 15% on both).
+- [ ] Platform safe zones respected (especially Reels and Stories bottom 35%, TikTok bottom 20%, and right 15% on both).
 - [ ] Claims and disclosures honest (`mktg brand claims` clean; `legalApproval: "not-claimed"`).
 
 === skills/direct-response-copy/SKILL.md
@@ -24571,7 +24571,7 @@ Best for paid social retargeting, founder updates, and newsletter embeds.
 - **Beat 3 (5 to 8s):** Single takeaway line explaining why the metric matters to the buyer.
 - **Beat 4 (8 to 10s):** Source footnote in readable size plus brand mark.
 
-Check contrast and safe margins on `1080x1920` mobile feeds (keep text out of the right 15% action rail and the caption zone at the bottom: 35% on Reels, as [Meta's guide for Reels ads](https://www.facebook.com/gms_hub/share/reels_ads_guide_0823.pdf) says, and 20% on TikTok and Stories. One file for all of them keeps to 35%).
+Check contrast and safe margins on `1080x1920` mobile feeds (keep text out of the right 15% action rail and the caption zone at the bottom: 35% on Reels and Stories, as [Meta's ads guide](https://www.facebook.com/business/ads-guide/update/video/instagram-reels) says, and 20% on TikTok. One file for all of them keeps to 35%).
 
 ## Archetype 3: Captioned Founder Clip (20s to 60s)
 
@@ -30172,7 +30172,7 @@ A reel sent through the API ([Meta's Reel specifications](https://developers.fac
 - 3 seconds to 15 minutes, at most 300 MB, variable bitrate up to 25 Mbps.
 - Cover: a JPEG in sRGB, at most 8 MB, 9:16 recommended. Any other shape is cropped to its middle 9:16, and a reel shared to the feed shows its middle square. Check the profile grid preview too, and keep the cover's text in the middle.
 
-For Reels ads, Meta says to keep the bottom 35% free of key elements, text and logos ([Meta Reels ads guide](https://www.facebook.com/gms_hub/share/reels_ads_guide_0823.pdf)). On 1080x1920 that is 672 pixels.
+For ads in [Reels](https://www.facebook.com/business/ads-guide/update/video/instagram-reels) and [Stories](https://www.facebook.com/business/ads-guide/update/video/instagram-story), Meta says to keep the top 14%, the bottom 35% and 6% on each side free of key elements, text and logos (read on 1 January 2027). On 1080x1920 that is 672 pixels.
 
 ## TikTok, reels and Shorts
 
