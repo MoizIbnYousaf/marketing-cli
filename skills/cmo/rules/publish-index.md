@@ -26,7 +26,7 @@ mktg catalog info postiz --json --fields configured,missing_envs,resolved_base
 | `postiz` | External social catalog (30+ providers) | `POSTIZ_API_KEY`, `POSTIZ_API_BASE` | Drafts over raw HTTP (AGPL firewall); `metadata.publish_at` (`now`, `next-free-slot`, ISO 8601) schedules instead, and `--cancel <remoteId>` takes a scheduled post back. Retries `/api` for self-host roots. |
 | `typefully` | X/threads specialist | `TYPEFULLY_API_KEY` (+ `TYPEFULLY_SOCIAL_SET_ID`) | API v2 drafts; `metadata.publish_at` (`now`, `next-free-slot`, ISO 8601) requests schedule/publish; status follows Typefully's response. |
 | `resend` | Email send | `RESEND_API_KEY` | One email per item, each with its own key. A second run skips what went out, and after an unclear answer it repeats the same call, which Resend sends once. Run `mktg email qa` first. |
-| `file` | Safe local export | None | Writes publish artifacts to `.mktg/published/`. |
+| `file` | Safe local export | None | Writes each text to `.mktg/published/<campaign>-<place>-<number>.txt`, or to `metadata.filename`. `detail` says where, and when a `filename` replaces other words. |
 
 ## Per-Item Status Truth
 
