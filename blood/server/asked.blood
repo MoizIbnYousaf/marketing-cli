@@ -120,8 +120,8 @@ pub fn Asked.by_its_body(a: Asked) -> Asked {
 pub fn Asked.without_yes(a: Asked) -> Asked {
     let out = a.clone()
     if a.body.get_view("yesBy") is .None && a.body.get_view("said") is .None { return out }
-    out.typed = .Some(core.gate.Passed { by: a.must("yesBy"), said: a.must("said") })
-    let rest: Vec<str> = [n.clone() for n in core.shape.names(a.body) if n != "yesBy" && n != "said"]
+    out.typed = .Some(core.gate.Passed { by: a.must("yesBy"), said: a.must("said"), to: a.maybe("yesTo") })
+    let rest: Vec<str> = [n.clone() for n in core.shape.names(a.body) if n != "yesBy" && n != "said" && n != "yesTo"]
     out.body = core.shape.picked(a.body, rest)
     out
 }

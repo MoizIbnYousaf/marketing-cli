@@ -11,6 +11,7 @@
 /// verifier and the DPoP key, which never leave here.
 namespace core.bluesky
 
+/// Both are pages of the website. No release goes out while one is missing: scripts/check-sign-in-pages.mjs reads them here.
 const CLIENT_ID: str = "https://www.marketing-cli.com/sign-in/bluesky-client.json"
 const RETURN_PAGE: str = "https://www.marketing-cli.com/sign-in/bluesky"
 /// Its public reader. It knows every account, also on other servers.
@@ -142,7 +143,7 @@ pub fn open(values: Map<str, str>, back: str, state: str) -> core.signins.Page n
     let came = core.dpop.go(mut nonces, key, core.calls.Ask { url: there.push.clone(), send: .Fields { fields } }, "")
     let .Reply { reply } = came else { return .Shut { detail: "$NAME: ${core.calls.reason(came)}", down: true, asks: .None } }
     // The website cannot be read, or does not say who this program is. Nobody can sign in then, and it is nobody's fault here.
-    if core.shape.said(reply.json, "error").starts_with("invalid_client") { return core.signins.shut("$NAME cannot check who I am right now.") }
+    if core.shape.said(reply.json, "error").starts_with("invalid_client") { return core.signins.shut("$NAME cannot check who I am right now. $OTHER_WAY") }
     let ticket = if came.done() is .Some(r) { core.shape.said(r.json, "request_uri") } else { "" }
     if ticket == "" { return core.signins.shut("$NAME did not open a sign-in: ${core.calls.reason(came)} $OTHER_WAY") }
     if (reply.header("dpop-nonce") ?? "") == "" { return core.signins.shut("The server ${host(there.issuer)} leaves out a protection that $NAME sign-ins need, so nothing was opened. $OTHER_WAY") }

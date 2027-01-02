@@ -102,6 +102,8 @@ pub fn Registry.near(r: Registry, typed: str) -> Vec<str> needs { ground.text.Ic
     for far in 0..=3 {
         let same: Vec<str> = []
         for n in r.names { if (if n.contains(q) { 0 } else { core.words.distance(q, n) }) == far { same.push(n.clone()) } }
+        // An old name with a slip in it: "copywritng".
+        for (old, now) in r.redirects { if q.len() > 4 && far > 0 && core.words.distance(q, old) == far && !same.contains(now) && !out.contains(now) { same.push(now.clone()) } }
         ground.text.sort_names(mut same)
         for n in same { if out.len() < 3 { out.push(n.clone()) } }
     }
@@ -116,10 +118,12 @@ pub struct Finder { folders: Vec<str>, plugins: Vec<core.plugins.Plugin>, packag
 pub struct Found { pub installed: bool, pub path: str }
 
 /// Looks each app up once, for every skill that is asked for.
-pub fn finder(home: str, package: str) -> Finder needs { std.sys.Env, std.sys.Fs } {
+pub fn finder(home: str, package: str) -> Finder needs { std.sys.Env, std.sys.Fs } { finder_in(home, package, "") }
+/// The same in a project, which can have a plugin of its own.
+pub fn finder_in(home: str, package: str, project: str) -> Finder needs { std.sys.Env, std.sys.Fs } {
     let folders: Vec<str> = []
     for a in core.plugins.apps() { if !folders.contains("$home/${a.copies}") { folders.push("$home/${a.copies}") } }
-    Finder { folders, plugins: core.plugins.on(home), package: package.clone() }
+    Finder { folders, plugins: core.plugins.on(home, project), package: package.clone() }
 }
 
 pub fn Finder.find(f: Finder, name: str) -> Found needs { std.sys.Fs } {

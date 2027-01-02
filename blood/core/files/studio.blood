@@ -24,6 +24,33 @@ pub fn ask(root: str, questions: [str]) -> Option<Vec<ground.db.Rows>> needs { g
     } catch { e => fail core.sql.refusal(e) }
 }
 
+/// A post with the person's yes that is in no outbox and with no service yet, so only Studio can hand it over.
+/// `cut_off`: one stopped in the middle of that. `again`: it did not go out before, and is tried again at once.
+pub struct Left { pub post: i64, pub title: str, pub platform: str, pub due: str, pub cut_off: bool, pub again: bool }
+
+/// Those, the next first, when no Studio of this project is open to take them.
+pub fn left(home: str, root: str) -> Vec<Left> needs { ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Refusal } {
+    let .Some(all) = ask(root, ["SELECT p.id, p.title, p.due_at, v.platform, v.delivery_at, v.delivery_adapter, v.delivery_needs FROM post_versions v JOIN posts p ON p.id = v.post_id WHERE v.delivery_state = 'waiting' ORDER BY p.due_at IS NULL, p.due_at, p.id, v.position"])? else { return [] }
+    let r = all[0].clone()
+    if r.rows.len() == 0 || is_open(home, root) { return [] }
+    [Left {
+        post: r.int(i, "id"), title: r.text(i, "title"), platform: r.text(i, "platform"), due: r.text(i, "due_at"), cut_off: r.text(i, "delivery_at") != ""
+        again: r.text(i, "delivery_needs") == "retry" && r.text(i, "delivery_adapter") == "direct"
+    } for i in 0..r.rows.len()]
+}
+
+@derive(Copy, std.Json)
+priv struct Runs { pid: u64 }
+/// Where an open Studio of this project writes down that it runs: see [[server.place]], which goes by the same file.
+pub fn place(folder: str, project: str, ending: str) -> str needs { ground.hash.CommonCrypto, std.sys.Fs } { std.path.join(folder, "studio-${core.mark(project)}.$ending") }
+pub fn places(home: str) -> str needs { std.sys.Env } { std.sys.Env.var_non_empty("MKTG_STUDIO_TOKEN_DIR") ?? std.path.join(home, ".mktg/.runtime") }
+/// One that was killed left its file there, and does not run. Its number may be another program's after a restart.
+priv fn is_open(home: str, root: str) -> bool needs { ground.hash.CommonCrypto, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let file = place(places(home), ground.files.real(root), "json")
+    if (try std.sys.Fs.stat(file)) is .Ok(written) && ground.lock.is_before_start(written) { return false }
+    ground.js.decoded<Runs>(core.disk.text_or_none(file) ?? "") is .Some(there) && ground.lock.is_alive(there.pid)
+}
+
 /// Whoever has a damaged file of posts had posts.
 pub fn has_posts(root: str) -> bool needs { ground.cmem.CMemory, ground.db.Sqlite, std.sys.Env, std.sys.Fs } {
     let there = ask(root, ["SELECT id FROM posts LIMIT 1"]) catch { core.Refusal { .. } => return true }

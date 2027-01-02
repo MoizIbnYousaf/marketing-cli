@@ -1,7 +1,6 @@
 // Downloads on npm and stars on GitHub, by month.
 
-import { writeFileSync } from 'node:fs';
-import { posInt, toCsv } from './rows.mjs';
+import { posInt, saveCsv } from './rows.mjs';
 import { getJson } from './web.mjs';
 
 // npm caps one range request at 18 months, so the window is split into chunks of at most 365 days.
@@ -107,7 +106,7 @@ export async function cmdAdoption(opts) {
     for (const r of out.npm?.monthly || []) (rows[r.month] ??= { month: r.month }).npm_downloads = r.partial ? '' : r.downloads;
     for (const r of out.pypi?.monthly || []) (rows[r.month] ??= { month: r.month }).pypi_downloads = r.partial ? '' : r.downloads;
     for (const r of out.github?.history || []) (rows[r.month] ??= { month: r.month }).github_stars = r.stars ?? '';
-    writeFileSync(opts.out, toCsv(Object.values(rows).sort((a, b) => a.month.localeCompare(b.month)).map(r => ({ month: r.month, npm_downloads: r.npm_downloads ?? '', pypi_downloads: r.pypi_downloads ?? '', github_stars: r.github_stars ?? '' }))));
+    saveCsv(opts.out, Object.values(rows).sort((a, b) => a.month.localeCompare(b.month)).map(r => ({ month: r.month, npm_downloads: r.npm_downloads ?? '', pypi_downloads: r.pypi_downloads ?? '', github_stars: r.github_stars ?? '' })));
   }
   out.note = 'Downloads count installs, including CI and bots, so read the trend, not the level. Partial months are flagged and left blank in --out. Monthly downloads from one registry can stand in for visits in traffic.csv for developer tools: keep to one source for the whole series.';
   return out;

@@ -33,7 +33,6 @@ pub fn settings_page(s: Studio, mut v: ui.View<Msg>, room: f32) {
             unread_of(s, mut v, .Keys, false)
             v.col( "all", ui.Box { w: .Fill, h: .Hug }) { mut v => for service in SERVICES { a_service(s, mut v, service, column) } }
         }
-        cloud_relay_card(s, mut v, look, column)
         let open = Act { key: "sources", name: "Open Sources", msg: .Go { to: "/sources" } }
         block_beside(mut v, look, "money", "Search numbers and leads", "Where they come from, and what they may cost in a month.", .Some(6.0), { mut v => button(mut v, look, open) }) { mut _v => () }
     }
@@ -91,21 +90,6 @@ priv fn a_service(s: Studio, mut v: ui.View<Msg>, service: Service, room: f32) {
             }
             do_button(s, mut v, "take-out", "Take the key out", false, .Key { env: service.env.clone(), value: "" })
         } else if is == .Some("unset") { key_entry(s, mut v, .{ name: service.name.clone(), env: service.env.clone(), hint: "Your ${service.name} key", from: service.from.clone() }) }
-    }
-}
-
-priv fn cloud_relay_card(s: Studio, mut v: ui.View<Msg>, look: Look, _room: f32) {
-    let relay_set = if s.keys is .Some(all) { all.lookup("MKTG_CLOUD_URL") == .Some("set") } else { false }
-    block(mut v, look, "cloud-relay", "mktg-cloud Relay & Mobile Approval PWA", "Keep scheduled posts publishing while your Mac sleeps, and approve drafts from your phone with WebAuthn or TOTP.") { mut v =>
-        let shape = v.style(ui.Style { bg: .Some(look.soft), border: .Some(look.line), border_w: 1.0, radius: 12.0 })
-        v.col("relay-card", ui.Box { style: shape, w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets.all(14.0) }) { mut v =>
-            v.row("status", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                dot(mut v, look, if relay_set { .Good } else { .Off })
-                words(mut v, "state", if relay_set { "Relay connected" } else { "Local workstation only" }, STRONG, 13.5, look.ink)
-            }
-            small(mut v, "pwa", "Mobile Approval PWA: hardware-backed WebAuthn passkey or TOTP stamps approval_seal v2 without weakening localhost security.", look.ink_3)
-            small(mut v, "r2", "Media pipeline: Cloudflare R2 ranged 206 streaming with SHA-256 verification.", look.ink_3)
-        }
     }
 }
 

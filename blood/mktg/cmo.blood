@@ -55,8 +55,25 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { Computer } fails { cor
         if c.words[0] == "doubt" && (["--as", "--post", "--file", "--move", "--why"].any({ f => c.has(f) }) || (c.words.len() == 2 && c.words[1].contains(" "))) { return doubt(c)? }
         if c.words[0] == "sure" && (c.has("--as") || (c.words.len() == 2 && number(c.words.get_cloned(1)) is .Some(_))) { return sure(c)? }
     }
+    if !FOR_A_PROGRAM.any({ f => c.has(f) }) && slip(c.words) is .Some(r) { fail r }
     for flag in OF_THE_ROLE { if c.has(flag) { fail core.invalid("$flag goes with the words take, listen, leave, doubt and sure", ["mktg cmo take --as <name>"]) } }
     prompt(c)?
+}
+
+const WORDS: [str; 7] = ["brief", "who", "take", "leave", "listen", "doubt", "sure"]
+
+/// A prompt starts an agent program, and that uses up what the person pays for. One plain word, or one of ours with a word
+/// behind it, is a slip and no prompt.
+priv fn slip(words: [str]) -> Option<core.Refusal> {
+    let some = [w.clone() for w in words if w != ""]
+    if some.len() == 0 || some.len() > 2 || !some.view_of().all({ w => ground.rx.of("^[A-Za-z0-9-]{1,20}$", "").test(w) }) { return .None }
+    let first = some[0]
+    let is_ours = WORDS.any({ w => w == first })
+    if some.len() == 2 && !is_ours { return .None }
+    let all = std.text.join(some, " ")
+    let fixes: Vec<str> = if is_ours { ["mktg cmo $first --help"] } else if core.words.meant(std.text.lower(first), WORDS) is .Some(near) { ["Did you mean mktg cmo $near?"] } else { ["mktg cmo brief --json says where the marketing stands"] }
+    fixes.push("Is it a prompt for an agent program? mktg cmo \"/cmo $all\" sends it")
+    .Some(core.invalid("mktg cmo does not know '$all', and no agent was started", fixes))
 }
 
 @derive(std.Json)
@@ -112,9 +129,9 @@ priv fn leave(c: mktg.call.Call) -> mktg.output.Done needs { mktg.local.Near } f
     if c.shared.dry { return .{ json: ground.js.compact(answer) } }
     let words = read(answer)?.shown(c.shared, be_my_cmo(mktg.place.home()))
     // The role is given up all the same when the outbox cannot be read, and `mktg outbox` says why it cannot.
-    if (core.sending.stays_behind(mktg.place.home(), c.shared.cwd) catch { core.Refusal { .. } => .None }) is .Some(waits) {
-        let notes: Vec<str> = [waits.clone()]
-        return .{ json: ground.js.compact(core.shape.with(answer, "notes", ground.js.of(notes))), display: .Some("$words\n  $waits") }
+    let notes = core.sending.stays_behind(mktg.place.home(), c.shared.cwd) catch { core.Refusal { .. } => [] }
+    if notes.len() > 0 {
+        return .{ json: ground.js.compact(core.shape.with(answer, "notes", ground.js.of(notes))), display: .Some("$words\n  ${std.text.join(notes, "\n  ")}") }
     }
     .{ json: ground.js.compact(answer), display: .Some(words) }
 }

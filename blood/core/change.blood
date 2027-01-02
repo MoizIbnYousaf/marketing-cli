@@ -75,7 +75,15 @@ pub enum Who { Person, Agent { name: Option<str> }, PassedOn { agent: str, who: 
 @derive(std.Show)
 pub struct Ask { pub who: Who, pub dry: bool = false }
 /// A yes that an agent passes on, as the history tells it after the agent's name.
-fn Ask.in_their_words(a: Ask) -> Option<str> { if a.who is .PassedOn { who, said, .. } { .Some("passed on a yes from $who: \"$said\"") } else { .None } }
+fn Ask.in_their_words(a: Ask) -> Option<str> { if a.who is .PassedOn { who, said, .. } { .Some("$PASSED_ON$who: \"$said\"") } else { .None } }
+const PASSED_ON: str = "passed on a yes from "
+/// Who said yes, out of such a line.
+fn named_in(line: str) -> Option<str> {
+    if !line.starts_with(PASSED_ON) { return .None }
+    let rest = line[PASSED_ON.len()..line.len()].clone()
+    let name = rest.split(": \"")[0].clone()
+    if name == "" { .None } else { .Some(name) }
+}
 /// What an agent does with something that is the person's, once they have said yes to it.
 pub fn pass_on(action: str) -> str { "When they said yes to you, pass it on: mktg studio do $action says what to show them first" }
 

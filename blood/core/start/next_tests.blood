@@ -30,6 +30,17 @@ priv fn step_of(root: str, words: str, account: str) -> core.start.StepId
     core.start.step(root, root).id
 }
 
+test "a folder named brand with files of their own is no project that has begun, and one file of ours is" {
+    provide { std.os.Libc, std.sys.Host, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("begun")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        for file in ["logo.svg", "guidelines.md", "fonts/harbor.woff2"] { ground.files.write_whole("${tmp.path()}/brand/$file", "theirs")? }
+        assert !core.start.step(tmp.path(), tmp.path()).begun
+        ground.files.write_whole("${tmp.path()}/brand/learnings.md", "")?
+        assert core.start.step(tmp.path(), tmp.path()).begun
+    }
+}
+
 test "a yes covers the words and the account they saw, and no other" {
     provide { std.os.Libc, std.sys.Host, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu } {
         let tmp = std.r#test.TempDir.with_prefix("start")?

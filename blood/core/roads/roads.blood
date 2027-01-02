@@ -15,7 +15,8 @@ pub enum Status { Sent, DraftExternal, QueuedLocal, Yours, WrittenFile, Failed, 
 pub struct Item { pub content: str, pub metadata: std.json.Value }
 /// A name in the item's metadata with something in it.
 pub fn Item.text(i: Item, name: str) -> Option<str> { match core.shape.text(i.metadata, name) { .Some(t) if t != "" => .Some(t.clone()), _ => .None } }
-pub struct Run { pub root: str, pub campaign: str, pub items: Vec<Item>, pub confirm: bool }
+/// `by_rule`: its yes is a rule of the person in Studio, which the outbox asks again right before it sends.
+pub struct Run { pub root: str, pub campaign: str, pub items: Vec<Item>, pub confirm: bool, pub by_rule: bool = false }
 
 /// `went_before`: the service took it on an earlier run, so nothing leaves now and nobody is asked for a yes. `detail` is
 /// for people and never decides anything: the words of an item can stand in it.

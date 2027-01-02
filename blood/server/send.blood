@@ -20,7 +20,7 @@ pub const ASK: u64 = 60_000
 priv fn hand_over(job: core.Job) -> core.Answer needs { ground.text.Icu, server.command.Mktg, std.sys.Clock } {
     // The old one is let go of first, so there are never two.
     if job.replaces is .Some(old) && server.direct.in_the_way(old) is .Some(answer) { return answer }
-    let said = server.command.Mktg.run(["publish", "--adapter", job.adapter.clone(), "--confirm", "--input", manifest(job.campaign, [item(job, job.due_at)])], .Did(job.yes.clone()), GIVE_UP)
+    let said = server.command.Mktg.run(["publish", "--adapter", job.adapter.clone(), "--confirm", "--input", manifest(job.campaign, [item(job, job.due_at)])], .By { words: job.yes.clone(), by: job.by.clone() }, GIVE_UP)
     if job.adapter == "direct" { server.direct.answer(job, said) } else { of_a_service(job.adapter, said) }
 }
 

@@ -392,7 +392,7 @@ priv fn how_counted(run: Run, score: Score, asked: [AskedThrough], apart: Option
     out.push("Only questions that name nobody are counted.${if aside > 0 { " ${core.say.count(aside, "question names", "questions name")} you or a competitor and ${if aside == 1 { "is" } else { "are" }} kept apart." } else { "" }}")
     out.push("Each question counts once for each engine. Repeats are shown with the question.")
     let old = run.answered().count({ r => !r.answer.is_counted_now() })
-    if old > 0 { out.push("In ${of_all(old, score.answered)} answers names were counted in an older way, which misses other spellings, such as \"and\" for \"&\". Their words are not on this computer to count them again.") }
+    if old > 0 { out.push("In ${of_all(old, score.answered)} answers names were counted in an older way, which misses other spellings, such as \"and\" for \"&\", or takes an everyday word in small letters for a name. Their words are not on this computer to count them again.") }
     if score.all_read { out.push("\"Most likely between\" says where the true share is, 19 times out of 20. Few answers make it wide.") }
     if score.all_read && !score.untracked.is_empty() { out.push("Names that nobody follows are counted in every answer that was read, repeats too.") }
     out.push("One check is one day. It is not a trend.")

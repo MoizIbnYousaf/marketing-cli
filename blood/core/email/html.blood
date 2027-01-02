@@ -141,8 +141,35 @@ pub struct Promise { pub pass: bool, pub unmatched_numbers: Vec<str> }
 @std.Json(rename_all: "camelCase")
 pub struct Checks {
     pub layout_note: str, pub img_count: u64, pub missing_alt: u64, pub embedded_vs_external_images: Pictures, pub empty_href: u64, pub placeholder_href: u64, pub em_dashes: u64
-    pub unresolved_tokens: Vec<str>, pub external_script_blocked: u64, pub inline_event_handlers: u64, pub subject_length: u64, pub missing_preheader: bool
+    pub unresolved_tokens: Vec<str>, pub service_fields: Vec<str>, pub external_script_blocked: u64, pub inline_event_handlers: u64, pub subject_length: u64, pub missing_preheader: bool
     pub preheader_duplicates_subject: bool, pub missing_unsubscribe_or_footer: bool, pub cta_count: u64, pub promise_integrity: Promise, pub ok: bool
+}
+
+/// What stands there for something that comes later: `[NEED a price]`, `{{first_name}}`, `{{{contact.email}}}`, and
+/// `*|FNAME|*` as Mailchimp writes it.
+const SLOT: str = r"\[(?:TO FILL OUT|NEED[^\]]*)\]|\{\{\{[^{}]+\}\}\}|\{\{[^}]+\}\}|\*\|[A-Z][A-Z0-9_:]*\|\*"
+/// Names that are a mail service's own, as Resend, Kit, beehiiv, Klaviyo, Buttondown and Listmonk write them.
+const SERVICE_FIELD: str = r"^(?:(?:\.?subscriber|contact|person|organization)\.[\w.]+|(?:subscriber|publication|rp|current_date)_\w+|(?:first|last)[ _]?name|(?:resend_)?unsubscribe(?:[ _]?(?:url|link))?|manage_subscription_url|message_content)$"
+/// The reader's or the sender's, and as easily a gap that somebody left. They count beside the service's own link out.
+const MAYBE_A_FIELD: str = r"^(?:email|address)$"
+const SERVICE_WAY_OUT: str = r"\{\{\s*unsubscribe(?:_url|_link)?\s*\}\}"
+
+const WAY_OUT: str = r"unsubscribe|manage preferences|opt out|\*\|UNSUB\|\*"
+const FOOTER: str = r"physical address|<footer\b|<address\b"
+/// A postal address: a street with its number in either order, a post box, or a postcode beside its town.
+const POSTAL: str = r"\b\d+[a-zA-Z]?,?\s(?:\p{Lu}[\p{L}.'’-]*\s){1,4}(?:Street|St|Road|Rd|Avenue|Ave|Lane|Ln|Drive|Dr|Boulevard|Blvd|Square|Sq|Court|Ct|Place|Quay|Row|Terrace|Highway|Hwy|Parkway|Way)\b|\b\d+[a-zA-Z]?,?\s(?:[Rr]ue|[Aa]venue|[Bb]oulevard|[Pp]lace)\s\p{L}|(?:[Ss]tra(?:ß|ss)e|[Ss]tr\.|[Ww]eg|[Pp]latz|[Gg]asse|[Aa]llee|[Ss]traat|[Ll]aan|[Pp]lein|[Gg]racht)\s\d+|\b(?:Calle|Via|Piazza|Plaza)\s\p{L}[\p{L}\s.'’-]{1,40},?\s\d+|\bP\.?\s?O\.?\sBox\s\d|\b[A-Z]{2}\s\d{5}(?:-\d{4})?\b|\b[A-Z]{1,2}\d[A-Z\d]?\s\d[A-Z]{2}\b|\b[A-Z]\d[A-Z]\s?\d[A-Z]\d\b"
+
+/// The name between the braces, and whether something stands there for a reader who has none: `contact.first_name` of
+/// `{{{contact.first_name|there}}}`. Nobody writes that for a gap they still want to fill.
+priv fn field(token: str) -> (str, bool) {
+    let .Some(f) = ground.rx.of(r"^\{+\s*([^{}|]+?)\s*(\|[^{}|]*\w[^{}]*)?\}+$", "").first(token, 0) else { return ("", false) }
+    (f.text(token, 1), f.text(token, 2) != "")
+}
+/// A mail service puts it into each reader's own copy.
+priv fn is_service_field(token: str, html: str) -> bool {
+    if token.starts_with("*|") { return true }
+    let (name, has_stand_in) = field(token)
+    name != "" && (has_stand_in || ground.rx.of(SERVICE_FIELD, "i").test(name) || (ground.rx.of(MAYBE_A_FIELD, "i").test(name) && ground.rx.of(SERVICE_WAY_OUT, "i").test(html)))
 }
 
 /// The subject that was given, or the title of the page.
@@ -155,7 +182,7 @@ pub fn subject(html: str, given: Option<str>) -> str {
 /// `given`: the subject, when it is known.
 pub fn check(html: str, given: Option<str>, preheader: str) -> Checks needs { ground.text.Icu } {
     let c = Checks {
-        layout_note: NOTE, img_count: 0, missing_alt: 0, embedded_vs_external_images: .{ embedded_data: 0, external_http: 0 }, empty_href: 0, placeholder_href: 0, em_dashes: 0, unresolved_tokens: []
+        layout_note: NOTE, img_count: 0, missing_alt: 0, embedded_vs_external_images: .{ embedded_data: 0, external_http: 0 }, empty_href: 0, placeholder_href: 0, em_dashes: 0, unresolved_tokens: [], service_fields: []
         external_script_blocked: 0, inline_event_handlers: 0, subject_length: 0, missing_preheader: preheader == "", preheader_duplicates_subject: false, missing_unsubscribe_or_footer: false, cta_count: 0
         promise_integrity: .{ pass: true, unmatched_numbers: [] }, ok: false
     }
@@ -182,18 +209,31 @@ pub fn check(html: str, given: Option<str>, preheader: str) -> Checks needs { gr
         for a in t.attrs { if is_handler(a.name) { c.inline_event_handlers += 1 } }
     }
     c.em_dashes = ground.rx.of(r"\u2014|&mdash;|&#8212;|&#x2014;", "gi").all(html).len()
-    for m in ground.rx.of(r"\[(?:TO FILL OUT|NEED[^\]]*)\]|\{\{[^}]+\}\}", "gi").all(html) {
+    for m in ground.rx.of(SLOT, "gi").all(html) {
         let token = m.text(html, 0)
-        if !c.unresolved_tokens.contains(token) { c.unresolved_tokens.push(token) }
+        if c.unresolved_tokens.contains(token) || c.service_fields.contains(token) { continue }
+        if is_service_field(token, html) { c.service_fields.push(token) } else { c.unresolved_tokens.push(token) }
     }
     let subject = subject(html, given)
     c.subject_length = ground.text.units(subject)
     c.preheader_duplicates_subject = subject != "" && preheader != "" && ground.text.lower(ground.text.trim(subject)) == ground.text.lower(ground.text.trim(preheader))
-    c.missing_unsubscribe_or_footer = !ground.rx.of(r"unsubscribe|manage preferences|physical address|opt out|<footer\b", "i").test(html)
-    let missing = not_kept("$subject $preheader", plain(html))
+    let words = plain(html)
+    // A notice to one customer says who writes, and that is enough. What a service sends to a list needs a way out too.
+    let says_who = c.service_fields.is_empty() && (ground.rx.of(FOOTER, "i").test(html) || ground.rx.of(POSTAL, "u").test(words))
+    c.missing_unsubscribe_or_footer = !says_who && !ground.rx.of(WAY_OUT, "i").test(html)
+    let missing = not_kept("$subject $preheader", words)
     c.promise_integrity = .{ pass: missing.is_empty(), unmatched_numbers: missing }
-    c.ok = c.missing_alt + c.empty_href + c.placeholder_href + c.em_dashes + c.unresolved_tokens.len() + c.external_script_blocked + c.inline_event_handlers == 0 && c.promise_integrity.pass
+    c.ok = c.holds()
     c
+}
+priv fn Checks.holds(c: Checks) -> bool { c.missing_alt + c.empty_href + c.placeholder_href + c.em_dashes + c.unresolved_tokens.len() + c.external_script_blocked + c.inline_event_handlers == 0 && c.promise_integrity.pass }
+
+/// `names`: what the person's mail service fills in beside its usual fields, such as the variables of a Resend template.
+pub fn Checks.filled_in(mut c: Checks, names: [str]) {
+    let left: Vec<str> = []
+    for token in c.unresolved_tokens { if names.any({ n => n != "" && n == field(token).0 }) { c.service_fields.push(token.clone()) } else { left.push(token.clone()) } }
+    c.unresolved_tokens = left
+    c.ok = c.holds()
 }
 
 /// Prices, shares and "3x" that the subject or the line below it names and the email itself does not. $20 is not in $200.
@@ -214,16 +254,21 @@ pub fn Checks.errors(c: Checks) -> Vec<str> {
     if c.empty_href > 0 { out.push("${c.empty_href} empty href(s)") }
     if c.placeholder_href > 0 { out.push("${c.placeholder_href} placeholder/unsafe href(s)") }
     if c.em_dashes > 0 { out.push("${c.em_dashes} literal em dash(es)") }
-    if !c.unresolved_tokens.is_empty() { out.push("Unresolved tokens: ${std.text.join(c.unresolved_tokens, ", ")}") }
+    if !c.unresolved_tokens.is_empty() {
+        let names: Vec<str> = [field(t).0.clone() for t in c.unresolved_tokens if field(t).0 != ""]
+        let own = if names.is_empty() { "" } else { ". Write what belongs there. If your mail service fills it in, name it: --service-fields \"${std.text.join(names, ",")}\"" }
+        out.push("Unresolved tokens: ${std.text.join(c.unresolved_tokens, ", ")}$own")
+    }
     if !c.promise_integrity.pass { out.push("Promise integrity mismatch: ${std.text.join(c.promise_integrity.unmatched_numbers, ", ")} in subject/preheader not found in body") }
     out
 }
 /// What the person should know before it is.
 pub fn Checks.warnings(c: Checks) -> Vec<str> {
     let out: Vec<str> = []
+    if !c.service_fields.is_empty() { out.push("Only a mail service fills these in, when it sends to its own list: ${std.text.join(c.service_fields, ", ")}. In a single email they stay as they are") }
     if c.missing_preheader { out.push("Missing preheader text") }
     if c.preheader_duplicates_subject { out.push("Preheader duplicates subject") }
-    if c.missing_unsubscribe_or_footer { out.push("Missing unsubscribe or footer marker") }
+    if c.missing_unsubscribe_or_footer { out.push("No unsubscribe link, and no postal address of the sender. News and offers need both, and a notice such as a receipt needs the address") }
     out
 }
 

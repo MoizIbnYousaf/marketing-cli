@@ -2,6 +2,97 @@
 /// --fields name` answers the list with that field only. A name that is nowhere is refused.
 namespace mktg.fields
 
+/// The commands that change nothing. Any other one may have sent, written or paid for something before a wrong name is
+/// seen, so its answer is given whole.
+const READS: str = """
+accounts health
+accounts limits
+accounts list
+accounts ways
+aeo answers
+aeo compare
+aeo sources
+brand claims
+brand evidence
+brand export
+brand freshness
+brand kit
+browser check-update
+browser doctor
+catalog info
+catalog list
+catalog status
+cmo brief
+cmo who
+community check
+community list
+compete list
+email get
+email list
+email versions
+index status
+inventory show
+leads list
+leads show
+lint campaign
+lint copy
+lint media
+list
+media check
+media probe
+outbox list
+rights check
+rights list
+route
+schedule list
+schedule verify
+schema
+seo status
+skill check
+skill evaluate
+skill graph
+skill history
+skill info
+skill validate
+status
+studio read
+voice list
+"""
+
+/// Whether the call changes nothing. Where the description names all that the answer has (`whole`), a wrong name is
+/// refused here, before anything was done.
+pub fn checked(command: std.json.Value, args: [str], s: mktg.call.Shared) -> bool fails { core.Refusal } {
+    let name = core.shape.said(command, "name")
+    let sub: Option<std.json.Value> = if args.len() > 0 { mktg.inside.subcommand(command, args[0]) } else { .None }
+    let part = sub ?? command
+    if core.shape.yes(part, "whole") {
+        let missing = [f.clone() for f in s.fields if !is_named(part, f)]
+        if missing.len() > 0 { fail unknown(missing, described(part)) }
+    }
+    s.dry || READS.split("\n").any({ r => r == if sub is .Some(x) { "$name ${core.shape.said(x, "name")}" } else { name } })
+}
+
+/// The names that stand at the top of what a command answers.
+pub fn described(part: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for key in core.shape.names(core.shape.child(part, "output")) {
+        let top = ground.text.without_end(key.split(".")[0], "?")
+        if top != "*" && !out.contains(top) { out.push(top) }
+    }
+    out
+}
+
+/// Whether the description of an answer speaks of this field: as a name of its own, or in the kind of another one, such
+/// as `{site, name}[]`.
+pub fn is_named(part: std.json.Value, field: str) -> bool {
+    let first = field.split(".")[0].clone()
+    let word = ground.rx.of(r"[\w$]+", "g")
+    let output = core.shape.child(part, "output")
+    first == "help" || core.shape.names(output).any({ key =>
+        word.all("$key ${core.shape.said(output, key)}").any({ f => f.text("$key ${core.shape.said(output, key)}", 0) == first })
+    })
+}
+
 struct Picked { data: std.json.Value, missing: Vec<str> }
 /// `gap`: nothing was there.
 struct Got { value: std.json.Value, gap: bool }

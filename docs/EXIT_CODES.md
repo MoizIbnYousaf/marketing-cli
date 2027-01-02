@@ -26,6 +26,8 @@ Some commands report a *finding* that an agent must act on, but which is not a p
 | `mktg compete` (bare) | tracked watch list | `urls[]`, `total`, `help[]` (offline; `mktg compete scan --json` performs the network scan) |
 | `mktg lint media` | banned or retired wording on a picture or a film | Full report as data: `ok:false`, `issues[]` with `phrase`, `replacement` and `timestamp`. Exit 4. `mktg lint copy` answers with the error `LINT_FAILED` and exit 1 instead |
 | `mktg brand truth check` | site or copy disagrees with `brand/product-truth.md`, says a phrase retired in `brand/claims.md`, or the outbox cannot be read | `ok:false`, `mismatches[]` (exit 0). `--strict` exits 4 with the same report |
+| `mktg lint campaign` | posts of a calendar that are twice in it, name the wrong account or day, or miss a file | Full report as data: `ok:false`, `errorCount`, `issues[]` with `row` and `rule` (exit 0). `--strict` answers with the error `CAMPAIGN_REVIEW_FAILED` and exit 4 |
+| `mktg media check` | a file that the place would refuse or spoil | Full report as data: `ok:false`, `errorCount`, `checks[]` (exit 0) |
 | `mktg community check` | a draft breaks a seeded community rule | Full report as data: `ok:false`, `issues[]` with `source` and `verified`. Exit 4. Warnings alone stay exit 0 |
 | `mktg schedule verify` / `recheck` | dishonest states, drifted files, copy or rights faults | `ok:false`, `issues[]`. Exit 0 unless `--strict`, then exit 4 |
 
@@ -38,7 +40,8 @@ Some commands report a *finding* that an agent must act on, but which is not a p
 | `leaves` | All that would leave, as a list of `{what, parts}`: words, pictures, platforms, accounts, recipients, time, price. Show the person all of it |
 | `say` | The question to ask them |
 | `changed` | What is not as it was when they were last asked, for example `item 0 (typefully): text`. Empty the first time |
-| `command` | The same command with room for their yes: `--yes-by "<their name>" --said "<their words>"` |
+| `command` | The same command with room for their yes: `--yes-by "<their name>" --said "<their words>" --yes-to <code>` |
+| `code` | What `--yes-to` in that command carries: it stands for exactly this, shown now. The yes to it counts, and a yes that was refused never does, however often the same command is run again |
 
 `error.message` says why there is no yes yet. When `error.yes` is missing, the run cannot be asked about right now, and the message says what to do: another run is doing the same, or the record of earlier yeses cannot be read or written.
 

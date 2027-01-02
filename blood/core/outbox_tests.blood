@@ -1,5 +1,5 @@
 /// Walks every order of what can happen to an approved post, up to a set number of steps: the yes, a
-/// change, an undo, the hand-over with each of its ends, a crash in the middle of it, what the outbox
+/// change, an undo, the hand-over with each of its ends, also by a Studio that closes, a crash in the middle of it, what the outbox
 /// does by itself, and every answer of the person.
 ///
 /// The walk keeps its own small idea of what the person said yes to, and of what is out there. At every
@@ -34,8 +34,8 @@ priv fn Node.says(mut n: Node, yes: Option<str>, fresh: bool) {
     n.fresh = fresh
 }
 
-const MOVES: [str; 26] = [
-    "approve", "edit", "agent-edit", "reply", "hold", "undo", "skip", "skip-looked", "wait", "days", "claim", "kept", "out", "not-sent", "unsure", "unsure-lost", "crash"
+const MOVES: [str; 27] = [
+    "approve", "edit", "agent-edit", "reply", "hold", "undo", "skip", "skip-looked", "wait", "days", "claim", "closes", "kept", "out", "not-sent", "unsure", "unsure-lost", "crash"
     "crash-arrived", "follow", "goes", "fails", "unclear", "cancelled", "retry", "retry-looked", "written-past"
 ]
 
@@ -144,8 +144,9 @@ priv fn walk(from: Node, move_: str) -> Option<Node> needs { core.Asks, core.Str
         }
         "wait" => std.sys.Clock.TestControl.advance(std.time.seconds(11))
         "days" => { if from.now > 86_400_000_000_000 { return .None }; std.sys.Clock.TestControl.advance(std.time.seconds(3 * 86_400)) }
-        "claim" => {
-            let c = claim(core.now())?
+        "claim" | "closes" => {
+            let closes = move_ == "closes"
+            let c = if closes { claim_at_the_end(core.now())? } else { claim(core.now())? }
             if from.flight is .Some(_) {
                 std.test.assert_eq("only one hands it over${n.path}", c is .None, true)
                 return .None
@@ -153,7 +154,10 @@ priv fn walk(from: Node, move_: str) -> Option<Node> needs { core.Asks, core.Str
             n.flight = c
             if n.flight is .Some(c) {
                 std.test.assert_eq("a yes to these words${n.path}", from.yes, .Some(c.job.text.clone()))
-                std.test.assert_eq("the time to undo is over${n.path}", (from.post.leaves_at ?? "") <= c.at, true)
+                // A Studio that closes does not wait for it: it goes with the post.
+                std.test.assert_eq("the time to undo is over${n.path}", (from.post.leaves_at ?? "") <= (if closes { c.job.due_at.clone() } else { c.at.clone() }), true)
+                std.test.assert_eq("never before its own time${n.path}", (from.post.due_at ?? "") <= c.job.due_at, true)
+                if closes { std.test.assert_eq("a service gets nothing early${n.path}", c.job.adapter, "direct") }
                 std.test.assert_eq("nothing left under this yes${n.path}", from.fresh, true)
                 std.test.assert_eq("nothing else can go out${n.path}", from.may_go_out(c.job.replaces), false)
                 n.fresh = false
@@ -177,6 +181,8 @@ priv fn walk(from: Node, move_: str) -> Option<Node> needs { core.Asks, core.Str
             let gone: Vec<str> = if from.flight is .Some(_) { [] } else { claims()? }
             cut_off(gone)?
             follow(Listed { posts: from.outside.posts.clone(), since: core.THE_END, gone })?
+            // Somebody cancelled it out there, so it is left out. It is gone from there, and an undo lets it go again.
+            if from.post.approved_at is .Some(_) && core.posts.load(1)?.status == .Idea { n.says(.None, false); n.before_fresh = true }
         }
         "goes" | "fails" | "unclear" | "cancelled" => {
             // The outbox by itself, or somebody in a terminal.

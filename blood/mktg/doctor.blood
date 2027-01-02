@@ -182,10 +182,10 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here, std.s
     let setup = core.start.setup(s.cwd, mktg.place.home())
     let (is_open, missing) = (setup.step.open, setup.missing.clone())
     let help: Vec<str> = if !s.json { [] }
-        else if summary.failed > 0 { ["mktg doctor --fix --json", "mktg doctor --configure --json", "mktg doctor --fields checks.name,checks.status,checks.fix --json"] }
+        else if summary.failed > 0 { [if by_hand(checks, c.has("--fix")) is .Some(way) { way } else { "mktg doctor --fix --json" }, "mktg doctor --configure --json", "mktg doctor --fields checks.name,checks.status,checks.fix --json"] }
         else if is_open { ["mktg start --json", "mktg status --json", "mktg plan --json"] }
         else { ["mktg status --json", "mktg plan --json"] }
-    let display = page(s, sections, fixes ?? [], ending(checks, is_open, missing), c.has("--all"))
+    let display = page(s, sections, fixes ?? [], ending(checks, is_open, missing, c.has("--fix")), c.has("--all"))
     .{ json: std.json.encode(Answer { passed: summary.failed == 0, line: summary.line(), checks, summary, fixes }), display: .Some(display), help }
 }
 
@@ -219,10 +219,22 @@ priv fn page(s: mktg.call.Shared, sections: [core.doctor.Section], fixes: Vec<co
     "${std.text.join(lines, "\n")}\n  ${s.bold(end)}\n"
 }
 
-/// The one line below it: failures first, then real warnings, then setup status, else calm ready.
-priv fn ending(checks: [core.doctor.Check], is_open: bool, missing: Option<str>) -> str {
+/// `--fix` only helps where it can repair something, and only once. Otherwise the way of the first fault is next.
+priv fn by_hand(checks: [core.doctor.Check], fixed: bool) -> Option<str> {
+    let broken = [c.clone() for c in checks if c.status == .Fail]
+    if !fixed && broken.view_of().any({ c => c.is_repaired_here() || c.fix is .None }) { return .None }
+    for c in broken { if c.fix is .Some(way) { return .Some(way.clone()) } }
+    .None
+}
+
+/// The one line below it: failures first, then real warnings, then setup status, else calm ready. `fixed`: that was
+/// `--fix`, so what is still broken needs another command.
+priv fn ending(checks: [core.doctor.Check], is_open: bool, missing: Option<str>, fixed: bool) -> str {
     let counts = core.doctor.summary(checks)
-    if counts.failed > 0 { return "${if counts.failed == 1 { "1 issue has" } else { "${counts.failed} issues have" }} to be repaired, marked \u{2717} above. Run: mktg doctor --fix" }
+    if counts.failed > 0 {
+        let next = if by_hand(checks, fixed) is .Some(way) { "Next: $way" } else { "Run: mktg doctor --fix" }
+        return "${if counts.failed == 1 { "1 issue has" } else { "${counts.failed} issues have" }} to be repaired, marked \u{2717} above. $next"
+    }
     if is_open { return "${if missing is .Some(what) { "$what. " } else { "" }}${mktg.init.TELL_YOUR_AGENT}" }
     if counts.warned > 0 {
         "${if counts.warned == 1 { "1 warning" } else { "${counts.warned} warnings" }} to review, marked ! above."
@@ -233,14 +245,20 @@ test "the last line names what is broken, then the set-up, then real warnings vs
     let one: fn(str, core.doctor.Status) -> core.doctor.Check = { name, status => core.doctor.Check { name: name.clone(), status, detail: "" } }
     let good = one("skills", .Pass)
     let what: Option<str> = .Some("I do not know yet what you sell")
-    assert ending([good.clone()], false, .None) == "Ready. 0 issues to fix."
-    assert ending([good.clone(), one("catalog-postiz", .Optional), one("integration-resend", .Optional)], false, .None) == "Ready. 0 issues to fix."
-    assert ending([good.clone(), one("catalog-postiz", .Warn), one("integration-resend", .Warn)], false, .None) == "Ready. 0 issues to fix."
-    assert ending([good.clone(), one("old-files", .Warn)], false, .None) == "1 warning to review, marked ! above."
-    assert ending([one("old-files", .Warn)], true, what) == "I do not know yet what you sell. Tell your agent: set up the marketing."
-    assert ending([one("old-files", .Warn)], true, .None) == "Tell your agent: set up the marketing."
-    assert ending([one("skills", .Fail)], true, what) == "1 issue has to be repaired, marked \u{2717} above. Run: mktg doctor --fix"
-    assert ending([one("skills", .Fail), one("catalog-postiz", .Fail)], true, what).starts_with("2 issues have to be repaired")
+    assert ending([good.clone()], false, .None, false) == "Ready. 0 issues to fix."
+    assert ending([good.clone(), one("catalog-postiz", .Optional), one("integration-resend", .Optional)], false, .None, false) == "Ready. 0 issues to fix."
+    assert ending([good.clone(), one("catalog-postiz", .Warn), one("integration-resend", .Warn)], false, .None, false) == "Ready. 0 issues to fix."
+    assert ending([good.clone(), one("old-files", .Warn)], false, .None, false) == "1 warning to review, marked ! above."
+    assert ending([one("old-files", .Warn)], true, what, false) == "I do not know yet what you sell. Tell your agent: set up the marketing."
+    assert ending([one("old-files", .Warn)], true, .None, false) == "Tell your agent: set up the marketing."
+    assert ending([one("skills", .Fail)], true, what, false) == "1 issue has to be repaired, marked \u{2717} above. Run: mktg doctor --fix"
+    assert ending([one("skills", .Fail), one("catalog-postiz", .Fail)], true, what, false).starts_with("2 issues have to be repaired")
+    // What only a person can repair names its own way, before and after `--fix`. What `--fix` repairs is not asked for twice.
+    let app = core.doctor.Check { name: "skills", status: .Fail, detail: "", fix: .Some("claude plugin install x") }
+    let files = core.doctor.Check { name: "brand-append", status: .Fail, detail: "", fix: .Some("mktg init") }
+    for fixed in [false, true] { assert ending([app.clone()], true, what, fixed).ends_with("above. Next: claude plugin install x") }
+    assert ending([app.clone(), files.clone()], false, .None, false).ends_with("Run: mktg doctor --fix")
+    assert ending([files], false, .None, true).ends_with("Next: mktg init")
 }
 
 test "doctor TTY page uses accessible distinct glyphs and collapses optional items unless --all" {
@@ -317,7 +335,7 @@ test "runtime_mode_check flags pre-existing runtime directory looser than 0700" 
 test "blood_browser_check stays calm optional when missing, passes on pinned version, and warns on version mismatch" {
     let missing = blood_browser_check_from(.{ ok: false, health: .Missing, path: "/tmp/bb", target: .Some("macos-arm64"), pinned_version: "0.1.14", installed_version: .None, say: "missing" })
     assert missing.status == .Optional && missing.is_for_later() && missing.fix == .Some("mktg browser install")
-    assert ending([core.doctor.Check { name: "skills", status: .Pass, detail: "" }, missing], false, .None) == "Ready. 0 issues to fix."
+    assert ending([core.doctor.Check { name: "skills", status: .Pass, detail: "" }, missing], false, .None, false) == "Ready. 0 issues to fix."
 
     let ready = blood_browser_check_from(.{ ok: true, health: .Ready, path: "/tmp/bb", target: .Some("macos-arm64"), pinned_version: "0.1.14", installed_version: .Some("0.1.14"), say: "ready" })
     assert ready.status == .Pass && !ready.is_for_later() && ready.detail.contains("v0.1.14")

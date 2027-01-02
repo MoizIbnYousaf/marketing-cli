@@ -1,6 +1,6 @@
 # Platform Setup Checklists
 
-Complete setup checklists for major ad platforms.
+Complete setup checklists for major ad platforms. The audiences of Google and LinkedIn were checked on 1 January 2027. Platforms rename and remove things: when a switch is not there, look in the platform's own help and go on without it.
 
 ## Contents
 - Google Ads Setup (Account Foundation, Conversion Tracking, Analytics Integration, Audience Setup, Campaign Readiness, Ad Extensions, Brand Protection)
@@ -43,12 +43,13 @@ Complete setup checklists for major ad platforms.
   - Key page visitors (pricing, demo, features)
   - Converters (for exclusion)
 - [ ] Customer match lists uploaded
-- [ ] Similar audiences enabled
+- [ ] Optimized targeting looked at (Display, Demand Gen, and Video for sales, leads or traffic). [It is on by itself](https://support.google.com/google-ads/answer/10537509), and goes beyond the audiences you chose. Turn it off in the ad group where only those should see the ad. Similar audiences are gone: [Google stopped making them on 1 May 2023](https://support.google.com/sa360/answer/13388565)
 
 ### Campaign Readiness
 
 - [ ] Negative keyword lists created:
-  - Universal negatives (free, jobs, careers, reviews, complaints)
+  - New campaign: the starter list in [google-search-playbook.md](google-search-playbook.md), without the words the business sells
+  - Account that runs: what its search terms report shows
   - Competitor negatives (if needed)
   - Irrelevant industry terms
 - [ ] Location targeting set (include/exclude)
@@ -163,7 +164,7 @@ Complete setup checklists for major ad platforms.
   - Website retargeting audiences
   - Company list uploaded (for ABM)
   - Contact list uploaded
-- [ ] Lookalike audiences created
+- [ ] Predictive audience created, from a contact or company list, conversions, a Lead Gen Form or retargeting. Lookalike audiences are gone: [since 29 February 2024 no new ones can be made](https://www.linkedin.com/help/lms/answer/a423698)
 - [ ] Saved audiences for common targeting
 
 ### Lead Gen Forms (if using)

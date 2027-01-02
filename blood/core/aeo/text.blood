@@ -156,15 +156,23 @@ priv fn with_marks(spelling: str) -> str {
 }
 
 struct Place { name: str, at: u64, end: u64 }
-struct Sought { name: str, own: Option<ground.rx.Pattern>, elsewhere: Vec<str> }
+/// `capitals`: the spellings that are one everyday word without their capital, in small letters.
+struct Sought { name: str, own: Option<ground.rx.Pattern>, elsewhere: Vec<str>, capitals: Vec<str> }
 /// Finds these brands in any number of texts.
-pub struct Finder { priv all: Vec<Sought>, priv not_prose: ground.rx.Pattern, priv sentence: ground.rx.Pattern, priv reads: Reading }
+///
+/// "Sing it with gusto" does not name Gusto: one word counts in small letters only when somebody typed the name or an alias
+/// that way. One with a capital inside, such as HubSpot, is no everyday word and counts in any letters.
+pub struct Finder { priv all: Vec<Sought>, priv not_prose: ground.rx.Pattern, priv sentence: ground.rx.Pattern, priv reads: Reading, priv capital: ground.rx.Pattern }
 pub fn finder(brands: Vec<Brand>) -> Finder needs { ground.text.Icu } {
     let (all, word, reads): (Vec<Sought>, ground.rx.Pattern, Reading) = ([], ground.rx.of(r"[\p{L}\p{N}]{2}", "u"), reading())
+    let (one_word, has_capital) = (ground.rx.of(r"^(?:\p{Lu}[\p{Ll}\p{M}]+|[\p{Lu}\p{M}]+|[\p{Ll}\p{M}]+)$", "u"), ground.rx.of(r"\p{Lu}", "u"))
     for b in brands {
-        let ways: Vec<str> = []
+        let (ways, capitals, small): (Vec<str>, Vec<str>, Vec<str>) = ([], [], [])
         for s in b.spellings() {
             let one = ground.text.trim(reads.fold(s).text)
+            // The "acme" of acme.com is ours. Nobody typed it in small letters.
+            let is_typed = ground.text.trim(b.name) == s || b.aliases.any({ a => ground.text.trim(a) == s })
+            if one_word.test(one) { if is_typed && !has_capital.test(one) { small.push(one.clone()) } else { capitals.push(reads.flat(one)) } }
             ways.push(in_signs(one, false))
             // "B and C" are two letters, and no "B&C".
             if word.test(one) && reads.signs.test(one) { ways.push(in_signs(one, true)) }
@@ -176,10 +184,15 @@ pub fn finder(brands: Vec<Brand>) -> Finder needs { ground.text.Icu } {
             name: b.name.clone()
             own: if ways.is_empty() { .None } else { .Some(ground.rx.of("(?<![$joined])(?<![\\p{L}\\p{N}]\\.)$own(?![\\p{M}$joined])(?!\\.\\p{L})", "giu")) }
             elsewhere: [reads.one(s) for s in b.not_confused_with]
+            capitals: [c.clone() for c in capitals if !small.contains(c)]
         })
     }
-    .{ all, not_prose: ground.rx.of(NOT_PROSE, "giu"), sentence: ground.rx.of(SENTENCE, "g"), reads }
+    .{ all, not_prose: ground.rx.of(NOT_PROSE, "giu"), sentence: ground.rx.of(SENTENCE, "g"), reads, capital: has_capital }
 }
+/// For what a person typed, such as a question: there people write names in small letters.
+pub fn Finder.typed(f: Finder) -> Finder { .{ all: [Sought { capitals: [], ..s.clone() } for s in f.all], ..f.clone() } }
+/// A name here is only told from an everyday word by its capital.
+fn Finder.needs_capitals(f: Finder) -> bool { f.all.any({ s => !s.capitals.is_empty() }) }
 
 priv fn Sought.is_elsewhere(s: Sought, flat: str) -> bool { s.elsewhere.any({ other => flat.contains(other) }) }
 
@@ -191,7 +204,11 @@ priv fn Finder.places(b: Finder, s: Sought, f: Folded, flat: str) -> Vec<Place> 
         b.sentence.replace_all(f.text, { m => let one = m.text(f.text, 0); if s.is_elsewhere(b.reads.flat(one)) { blank(one.len()) } else { one } })
     }
     let out: Vec<Place> = []
-    for m in own.all(text) { if m.at(0) is .Some(span) { out.push(.{ name: s.name.clone(), at: f.place(span.lo), end: f.place(span.hi) }) } }
+    for m in own.all(text) {
+        let words = m.text(text, 0)
+        if !s.capitals.is_empty() && !b.capital.test(words) && s.capitals.contains(words) { continue }
+        if m.at(0) is .Some(span) { out.push(.{ name: s.name.clone(), at: f.place(span.lo), end: f.place(span.hi) }) }
+    }
     out
 }
 

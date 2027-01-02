@@ -23,7 +23,7 @@ mktg <command> [subcommand] [--json] [--dry-run] [--fields <dot.path>]
 | `--fields` | Dot-notation field filter (e.g. `brandSummary.populated,integrations`) |
 | `--input <json>` | Raw JSON payload for mutating commands. `--input -` reads stdin |
 | `--dry-run` / `--confirm` (cmd) | Preview without side effects / run what cannot be undone here |
-| `--yes-by` / `--said` (cmd) | Pass on the person's yes: their name / their own words |
+| `--yes-by` / `--said` / `--yes-to` (cmd) | Pass on the person's yes: their name / their own words / the code of what they saw, which `error.yes.command` has |
 | `--ndjson` (cmd) | Streaming newline-delimited JSON for list/batch commands |
 | `--verbose` / `--full` (cmd) | Expanded item shapes / full schema dump |
 | `--cwd <path>` | Override target project root (exits 2 if missing) |
@@ -173,7 +173,7 @@ mktg voice list --find "british calm" --json                          # voices w
 mktg voice use <voice id> --json                                      # save it once in brand/spoken-voice.json
 mktg voice say script.txt --out audio/vo.mp3 --captions --dry-run --json
 ```
-More than 5,000 characters, or more than are left, needs the person's yes. An existing file needs `--confirm`.
+Every new recording needs the person's yes, however short: it uses their characters. The same text in the same voice again costs nothing and asks nothing. An existing file needs `--confirm`.
 
 ### Visual Ad Packs
 ```bash
@@ -211,7 +211,7 @@ A ledger row is `scheduled` only with an external id, and `published` only with 
 Status enum (definitions in `skills/cmo/rules/publish-index.md`): `queued-local` (native queue, NOT sent) | `yours` (direct hand-off, the person posts it) | `draft-external` (external draft, NOT scheduled) | `sent` (confirmed sent/scheduled) | `written-file` | `failed` (check provider if Unconfirmed) | `skipped`. `published` counts `sent` only. Any `failed` item exits `4`.
 
 ### Their Yes
-Nothing goes public, is sent to people, changes an account or costs money without a yes that covers exactly that. `publish`, `outbox`, `tool`, `teardown run`, `voice say`, `transcribe --with elevenlabs` and `release` then exit 2 with `NEEDS_YES` and do nothing. Show the person all of `error.yes.leaves`, ask `error.yes.say`, and run `error.yes.command` with their name and their own words. Never make up a yes. It is good for one go: when anything changed, the answer says what, and you ask again. `marketing/yes.json` keeps what was agreed.
+Nothing goes public, is sent to people, changes an account or costs money without a yes that covers exactly that. `publish`, `outbox`, `tool`, `teardown run`, `voice say`, `transcribe --with elevenlabs` and `release` then exit 2 with `NEEDS_YES` and do nothing. Show the person all of `error.yes.leaves`, ask `error.yes.say`, and run `error.yes.command` with their name and their own words. Never make up a yes. It is good for one go: when anything changed, the answer says what, and you ask again. Run a refused command again and it is refused again: only the new `error.yes.command` takes their new yes. `marketing/yes.json` keeps what was agreed.
 
 `mktg seo`, `mktg aeo` and `mktg leads` spend only inside the monthly limit that the person sets in Studio.
 
@@ -220,6 +220,7 @@ Nothing goes public, is sent to people, changes an account or costs money withou
 mktg catalog list --json
 mktg seo overview --json                    # is it getting better, what comes next, everything measured, what a source costs. Free
 mktg seo set --site example.com --follow "coffee beans" --beside other.com --json
+mktg seo set --no-search-console --json     # they have no Search Console: its numbers are not asked for again for 90 days
 mktg seo health --json                      # each fault of the site with its pages, why and the fix. Free, no key
 mktg seo fixes --json                       # what to do about search, the first one first, each as a move for mktg grow propose. Free
 mktg seo found --file <zip> --json          # the Search Console export, free. Without --file: an estimate, which costs

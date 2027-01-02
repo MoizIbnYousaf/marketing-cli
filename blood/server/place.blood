@@ -8,7 +8,7 @@ bundle Folder = { ground.hash.CommonCrypto, std.sys.Fs, std.sys.FsSys }
 pub struct At { pub port: u16, pub pid: u64 }
 
 /// Where the token is kept too, so that only its owner can read it.
-pub fn folder(home: str) -> str needs { std.sys.Env } { std.sys.Env.var_non_empty("MKTG_STUDIO_TOKEN_DIR") ?? std.path.join(home, ".mktg/.runtime") }
+pub fn folder(home: str) -> str needs { std.sys.Env } { core.studio.places(home) }
 
 /// The socket and token share a private directory. Create it before any lock
 /// file can populate it with the default directory permissions.
@@ -84,7 +84,7 @@ priv fn read(folder: str, project: str) -> Option<At> needs { Folder } {
 }
 
 priv fn file(folder: str, project: str, ending: str) -> str needs { Folder } {
-    std.path.join(folder, "studio-${core.mark(real(project))}.$ending")
+    core.studio.place(folder, real(project), ending)
 }
 
 /// The same folder without a link in its path, or the path as it is when it cannot be read.

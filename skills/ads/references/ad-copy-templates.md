@@ -92,14 +92,16 @@ Detailed formulas and templates for writing high-converting ad copy.
 
 ### For Search Ads
 
+At most 30 characters each, spaces included. The count stands behind each example. Your own numbers must be true.
+
 | Formula | Example |
 |---------|---------|
-| [Keyword] + [Benefit] | "Project Management That Teams Actually Use" |
-| [Action] + [Outcome] | "Automate Reports \| Save 10 Hours Weekly" |
-| [Question] | "Tired of Manual Data Entry?" |
-| [Number] + [Benefit] | "500+ Teams Trust [Product] for [Outcome]" |
-| [Keyword] + [Differentiator] | "CRM Built for Small Teams" |
-| [Price/Offer] + [Keyword] | "Free Project Management \| No Credit Card" |
+| [Keyword] + [Benefit] | "Project Tool Teams Really Use" (29) |
+| [Action] + [Outcome] | "Automate Reports, Save 10 Hrs" (29) |
+| [Question] | "Tired of Manual Data Entry?" (27) |
+| [Number] + [Benefit] | "500+ Teams Plan Work Here" (25) |
+| [Keyword] + [Differentiator] | "CRM Built for Small Teams" (25) |
+| [Price/Offer] + [Keyword] | "Free Project Tool, No Card" (26) |
 
 ### For Social Ads
 
@@ -181,7 +183,6 @@ Best for: Active voice, clear next step
 - Front-load the hook (first line matters most)
 - Emojis can work but test
 - Questions perform well
-- Keep image text under 20%
 
 ### LinkedIn Ads
 

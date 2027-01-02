@@ -1,0 +1,121 @@
+/// Posts that only a rule said yes to: the person lets some go out at a place by themselves, and nobody looked at
+/// these. Such a post goes out while that rule still lets it, and not a moment longer. So the rule is asked again when
+/// it changes, before a post is handed over, and by the outbox right before it sends. A doubt of the CMO about its words
+/// holds it back too ([[core.doubts.against]]), and so does a word that they ruled out since ([[Look]]).
+///
+/// Which yes a post has stands in its history, where an agent cannot write a yes: the newest line that gave one.
+namespace core.posts
+
+/// The line that [[mark_ready]] writes when a rule lets a post go.
+fn by_itself(when: str, allowed: Vec<str>) -> str { "scheduled it for $when without asking, as you allow on ${std.text.join(allowed, ", ")}" }
+/// It, in SQL.
+const BY_A_RULE: str = "(kind = 'action' AND text LIKE 'scheduled it for % without asking,%')"
+/// The id of that line when it is the newest yes to the post `p`, and NULL when the person gave that one.
+const RULE_LINE: str = "(SELECT CASE WHEN kind = 'approved' THEN NULL ELSE id END FROM post_events WHERE post_id = p.id AND (kind = 'approved' OR $BY_A_RULE) ORDER BY id DESC LIMIT 1)"
+/// The person gave it this time with their own hand, so it takes no place of its day from the others.
+const MOVED_BY_THEM: str = "EXISTS (SELECT 1 FROM post_events m WHERE m.post_id = p.id AND m.kind = 'moved' AND m.who = '$YOU' AND m.id > $RULE_LINE)"
+
+/// Nobody has looked at it: its yes is the one of a rule.
+pub fn is_by_rule(id: i64) -> bool needs { ground.db.Db } fails { core.Refusal } {
+    core.sql.rows("SELECT 1 FROM posts p WHERE p.id = ? AND $RULE_LINE IS NOT NULL", [.Int(id)])?.rows.len() > 0
+}
+
+pub fn is_known(id: i64) -> bool needs { ground.db.Db } fails { core.Refusal } { core.sql.rows("SELECT 1 FROM posts WHERE id = ?", [.Int(id)])?.rows.len() > 0 }
+
+const SHALL_IT: str = "Shall it go out?"
+
+/// Why no rule lets this post go out any more, in words for the person. `.None`: one still does, everywhere it has not
+/// gone yet, and nobody doubts its words. It reads the rules as they stand in the table: that they are from this computer was made sure of when the
+/// post was let go, and here they can only hold one back.
+pub fn held_by_rule(id: i64) -> Option<str> needs { ground.db.Db } fails { core.Refusal } {
+    let r = core.sql.rows("SELECT v.platform AS platform, p.due_at AS due_at, $MOVED_BY_THEM AS moved, (SELECT per_day FROM post_rules WHERE platform = v.platform) AS per_day FROM posts p JOIN post_versions v ON v.post_id = p.id WHERE p.id = ? AND v.delivery_state <> 'sent' ORDER BY v.position", [.Int(id)])?
+    for i in 0..r.rows.len() {
+        let platform = r.text(i, "platform")
+        let most = r.maybe_int(i, "per_day") ?? 0
+        if most <= 0 { return .Some("Posts on ${called(platform)} ask you first now, and nobody has asked you about this one. $SHALL_IT") }
+        if r.int(i, "moved") != 0 { continue }
+        let .Some(due) = r.maybe(i, "due_at") else { continue }
+        if before_it(platform, id, due)? >= most {
+            return .Some("Now up to $most a day go out on ${called(platform)} without asking, and that day has as many before this one. $SHALL_IT")
+        }
+    }
+    asks_for(core.doubts.against(load(id)?)?)
+}
+/// The question to the person, when there is something to ask about.
+pub fn asks_for(found: [str]) -> Option<str> { if found.len() == 0 { .None } else { .Some("${first_big(in_a_line(found))}. $SHALL_IT") } }
+
+/// How many that a rule let go come before this one on its day, at this place. One that is out or was deleted keeps its
+/// place, and so does an earlier one.
+priv fn before_it(platform: str, id: i64, due: str) -> i64 needs { ground.db.Db } fails { core.Refusal } {
+    core.sql.rows("SELECT COUNT(*) AS n FROM post_rule_uses u LEFT JOIN posts p ON p.id = u.post_id LEFT JOIN post_versions v ON v.post_id = u.post_id AND v.platform = u.platform WHERE u.platform = ? AND u.post_id <> ? AND date(COALESCE(p.due_at, u.due_at), 'localtime') = date(?, 'localtime') AND (p.id IS NULL OR (p.approved_at IS NOT NULL AND $RULE_LINE IS NOT NULL AND NOT $MOVED_BY_THEM AND (v.delivery_state = 'sent' OR p.due_at < ? OR (p.due_at = ? AND p.id < ?))))",
+        [.Text(platform.clone()), .Int(id), .Text(due.clone()), .Text(due.clone()), .Text(due.clone()), .Int(id)])?.int(0, "n")
+}
+
+/// The same for the store, which also knows whether a rule was set on this computer.
+fn why_not_by_rule(id: i64) -> Option<str> needs { ground.db.Db, core.Seal } fails { core.Refusal } {
+    if !is_by_rule(id)? { return .None }
+    let r = core.sql.rows("SELECT platform FROM post_versions WHERE post_id = ? AND delivery_state <> 'sent' ORDER BY position", [.Int(id)])?
+    for i in 0..r.rows.len() {
+        let platform = r.text(i, "platform")
+        if core.rules.standing(platform)?.mode == .Ask { return .Some("Posts on ${called(platform)} ask you first now, and nobody has asked you about this one. $SHALL_IT") }
+    }
+    held_by_rule(id)?
+}
+
+// --- After a rule changed
+
+/// What is on its way with the yes of a rule, the earliest first. One that the person sends by hand waits for them anyway.
+priv fn on_their_way() -> Vec<i64> needs { ground.db.Db } fails { core.Refusal } {
+    let r = core.sql.rows("SELECT p.id AS id FROM posts p WHERE p.approved_at IS NOT NULL AND $RULE_LINE IS NOT NULL AND EXISTS (SELECT 1 FROM post_versions v WHERE v.post_id = p.id AND (v.delivery_state = 'waiting' OR (v.delivery_state = 'handed_over' AND v.delivery_needs IS NOT 'post'))) ORDER BY p.due_at, p.id", [])?
+    [r.int(i, "id") for i in 0..r.rows.len()]
+}
+/// Those of them that no rule lets go any more.
+priv fn let_go_no_more() -> Vec<i64> needs { ground.db.Db, core.Seal } fails { core.Refusal } { [id for id in on_their_way()? if why_not_by_rule(id)? is .Some(_)] }
+
+/// A rule is stricter now, or the CMO doubts a post. What still waits here is back with the person at once, in the same change. What the outbox
+/// or a service has follows in a moment, see [[bring_back_ruled]], and until then the outbox asks the rule itself.
+/// Answers all of them.
+fn after_a_rule(mut told: core.Told) -> Vec<i64> needs { ground.db.Db, core.Seal, std.sys.Clock } fails { core.Refusal } {
+    let all = let_go_no_more()?
+    for id in all {
+        let p = load(id)?
+        if p.any_left() { continue }
+        if why_not_by_rule(id)? is .Some(why) { core.outbox.back_to_person(p, why, [], mut told)? }
+    }
+    all
+}
+
+/// Those of them that [[bring_back_ruled]] is for now, each with a question when it is about its words. One that is
+/// leaving in this moment comes a moment later, and one that could not be stopped has said so and is not asked for twice.
+pub fn to_bring_back() -> Vec<(i64, Option<str>)> needs { core.World } fails { core.Refusal } {
+    let all = on_their_way()?
+    let out: Vec<(i64, Option<str>)> = []
+    if all.len() == 0 { return out }
+    let look = look_at(core.Place.root())
+    for id in all {
+        let p = load(id)?
+        if p.versions.any({ v => v.is_leaving() }) || was_told(id)? { continue }
+        let about = asks_for(p.finds_all(look))
+        if about is .Some(_) || why_not_by_rule(id)? is .Some(_) { out.push((id, about)) }
+    }
+    out
+}
+
+/// Takes one back from the outbox or a service. They are asked first, and the post says that it waits for the person
+/// only once nothing more of it can go out. `about`: the question about its words.
+pub fn bring_back_ruled(id: i64, about: Option<str>) needs { core.Asks } fails { core.Refusal } {
+    let before = load(id)?
+    let answers: Vec<Answered> = []
+    for h in before.held_there(core.now()) { answers.push(take_back_there(h, "$STUDIO $HELD_BACK the post, because no rule lets it go any more", false)) }
+    core.change<(), core.Refusal>(false) { mut told =>
+        let _ = bring_back(id, before, answers, mut told)?
+        let p = load(id)?
+        // They may have said yes to it, or changed it, in the meantime.
+        let why = if about is .Some(_) && p.rev == before.rev && is_by_rule(id)? { about.clone() } else { why_not_by_rule(id)? }
+        if !p.all_left() && why is .Some(question) { core.outbox.back_to_person(p, question, [], mut told)? }
+    }?
+}
+/// Since the rule let it go: nobody could stop it.
+priv fn was_told(id: i64) -> bool needs { ground.db.Db } fails { core.Refusal } {
+    core.sql.rows("SELECT 1 FROM posts p JOIN post_events e ON e.post_id = p.id WHERE p.id = ? AND e.who = '$STUDIO' AND e.kind = 'error' AND e.text LIKE 'could not stop the %' AND e.id > $RULE_LINE LIMIT 1", [.Int(id)])?.rows.len() > 0
+}

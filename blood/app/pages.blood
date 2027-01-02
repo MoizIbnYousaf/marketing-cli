@@ -114,7 +114,8 @@ priv fn Studio.wants(s: Studio) -> Vec<Ask> {
             if s.in_setup() { out.push(.Accounts) }
             out
         }
-        .Posts { .. } => if s.open_post() is .Some(post) { [.Story { post: post.id }] } else { [] }
+        // One that this computer sends says whether it goes out while Studio is closed.
+        .Posts { .. } => if s.open_post() is .Some(post) { if post.leaves_from_here() { [.Story { post: post.id }, .Accounts] } else { [.Story { post: post.id }] } } else { [] }
         .Review => if s.review_active_post() is .Some(post) { [.Story { post: post.id }] } else { [] }
         .Results => [.Results]
         .Rules => [.Sources]

@@ -368,10 +368,10 @@ Loops are grouped by function. Naming follows the "The X loop" convention.
 - **Skills used**: `competitive-intel`, `seo-content`, `positioning-angles`
 - **Loop body**:
   1. `mktg compete scan --json` reads every followed page and says which changed. Not followed yet? `mktg compete watch <url>` for the home page, the price page and the changelog of three to five competitors.
-  2. `mktg compete diff <url> --json` for each one that changed. Without `mktg`, keep the text of each page and compare.
+  2. `mktg compete diff <url> --json` for each one that changed: it shows the page before the change and now. Without `mktg`, keep the text of each page and compare.
   3. Summarize meaningful changes; flag anything needing a response (comparison-page update, counter-messaging).
 - **Self-check**: Substantive vs. cosmetic? Don't raise a copy tweak as a strategic shift.
-- **State / idempotency**: `mktg compete` keeps the last text of each page. Without it, store one snapshot per page, and don't re-flag a known change.
+- **State / idempotency**: `mktg compete` keeps and compares the title, the description, the headings and the prices of each page, not the rest of the text. Read a page yourself when its wording matters. Without it, store one snapshot per page, and don't re-flag a known change.
 - **Stop / bail-out**: No meaningful diffs → log "no change."
 - **Output**: A change digest + recommended responses.
 
@@ -921,7 +921,7 @@ These five work on the table of `lead-generation` (`mktg leads`). None of them s
 - **Loop body**:
   1. Pull posts, replies, and threads about the launch across X (Grok can search it directly), LinkedIn, Reddit, Hacker News, and Product Hunt.
   2. Group reactions: praise, confusion, objections, bugs, pricing pushback.
-  3. Draft replies and messaging fixes (a clearer headline, an FAQ entry) for the top themes; route bugs to the product team.
+  3. Draft replies and messaging fixes (a clearer headline, an FAQ entry) for the top themes; route bugs to the product team. No drafts for Hacker News, which bans AI-written comments: give the person the question and the facts for an answer.
 - **Self-check**: Is a theme a pattern, or one loud thread? Weight by count and by who's saying it.
 - **State / idempotency**: One run log per launch; track threads already answered.
 - **Stop / bail-out**: Stops after 24 hours, then hands off to the campaign-postmortem loop. Escalate a crisis or a security report to a human immediately.

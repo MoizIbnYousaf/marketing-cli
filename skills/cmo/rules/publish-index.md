@@ -9,9 +9,8 @@ mktg accounts --json        # what this computer can post to by itself
 mktg accounts limits --json # sourced caps, verification, scheduling by surface
 mktg accounts ready <place> --json  # can I post or schedule this now?
 mktg outbox --json          # what waits, what went out, needsYou[], timer
-mktg schedule list --json   # one ledger across every platform: planned, scheduled, sent, published, failed, held
-mktg schedule recheck --json # lint and rights on everything not yet published
-mktg publish --adapter mktg-native --list-integrations --json
+mktg schedule list --json   # the ledger across every platform, and in notInLedger[] what waits in the outbox alone
+mktg schedule recheck --json # lint and rights on everything not yet out, in the ledger or only in the outbox
 mktg publish --adapter postiz --list-integrations --json
 mktg publish --adapter postiz --diagnose --json
 mktg catalog info postiz --json --fields configured,missing_envs,resolved_base
@@ -21,12 +20,12 @@ mktg catalog info postiz --json --fields configured,missing_envs,resolved_base
 
 | Adapter | Role | Credentials | Reality |
 |---|---|---|---|
-| `direct` | Posts from this computer, no service in between | None to begin with | The first choice for every platform it covers. `metadata.publish_at` is required (`now` or a time with its zone). Goes into the outbox, and leaves when its time comes. |
+| `direct` | Posts from this computer, no service in between | None to begin with | The first choice for every platform it covers, unless the person posts with Typefully, Postiz or another service already: then that one stays. `metadata.publish_at` is required (`now` or a time with its zone). Goes into the outbox, and leaves when its time comes. |
 | `mktg-native` | Local queue | None | Keeps manual profiles (`x`, `tiktok`, `instagram`, `reddit`, `linkedin`, `youtube`) and drafts in `.mktg/native-publish/`. Registration grants no posting access. Check `mktg accounts ways` for delivery. |
 | `postiz` | External social catalog (30+ providers) | `POSTIZ_API_KEY`, `POSTIZ_API_BASE` | Drafts over raw HTTP (AGPL firewall); `metadata.publish_at` (`now`, `next-free-slot`, ISO 8601) schedules instead, and `--cancel <remoteId>` takes a scheduled post back. Retries `/api` for self-host roots. |
 | `typefully` | X/threads specialist | `TYPEFULLY_API_KEY` (+ `TYPEFULLY_SOCIAL_SET_ID`) | API v2 drafts; `metadata.publish_at` (`now`, `next-free-slot`, ISO 8601) requests schedule/publish; status follows Typefully's response. |
 | `resend` | Email send | `RESEND_API_KEY` | One email per item, each with its own key. A second run skips what went out, and after an unclear answer it repeats the same call, which Resend sends once. Run `mktg email qa` first. |
-| `file` | Safe local export | None | Writes publish artifacts to `.mktg/published/`. |
+| `file` | Safe local export | None | Writes each text to `.mktg/published/<campaign>-<place>-<number>.txt`, or to `metadata.filename`. `detail` says where, and when a `filename` replaces other words. |
 
 ## Per-Item Status Truth
 
@@ -100,9 +99,9 @@ Check the exact linked profile before uploading. For a new single-platform item 
 
 - `error.yes.leaves`: all that would leave. Show the person all of it, word for word, with pictures, accounts, time and price.
 - `error.yes.say`: the question to ask them.
-- `error.yes.command`: what to run when they say yes. Fill in their name and their own words, for example `--yes-by "Ana" --said "Yes, send it"`.
+- `error.yes.command`: what to run when they say yes. Fill in their name and their own words, for example `--yes-by "Ana" --said "Yes, send it"`, and leave the code after `--yes-to` as it is: it says what they saw.
 
-A yes is good for one go and for exactly this. When a word, a picture, an account or the time changed, the answer says what, and you ask again. Never write a yes they did not give: their words stand in `marketing/yes.json`, which they can read. What they approved in Studio, or with `mktg grow approve` on this computer, is a yes already.
+A yes is good for one go and for exactly this. It counts only for what a command has shown, so run the command once without a yes first. When a word, a picture, an account or the time changed, the answer says what, and you ask again. Running a refused command again never helps. Never write a yes they did not give: their words stand in `marketing/yes.json`, which they can read. What they approved in Studio, or with `mktg grow approve` on this computer, is a yes already.
 
 On a Grok Bot, show that exact copy in the chat and wait for the person's own words. An Auto Review card is not this yes. Follow `grok-bot.md`.
 

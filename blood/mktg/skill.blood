@@ -18,7 +18,7 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fail
         "register" => register(c, root)?
         "evaluate" => {
             let text = core.skill_file.read(file(c, "evaluate")?)?
-            .{ json: std.json.encode(core.skill_fit.of(text, mktg.skills.all(root)?) ?? fail core.invalid("No valid frontmatter found", ["Check the SKILL.md frontmatter format"])) }
+            .{ json: std.json.encode(core.skill_fit.of(text, mktg.skills.all(root)?) ?? fail core.invalid(core.skill_file.why_none(text), ["Check the SKILL.md frontmatter format"])) }
         }
         "unregister" => unregister(c, root, name)?
         "add" => add(c, root)?
@@ -45,7 +45,8 @@ priv fn given(c: mktg.call.Call, step: str) -> str fails { core.Refusal } {
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
 struct Info {
-    name: str, description: str, category: std.json.Value, layer: std.json.Value, tier: std.json.Value, source: std.json.Value, reads: Vec<str>, writes: Vec<str>
+    /// `folder`: where its references, scripts and templates are.
+    name: str, folder: str, description: str, category: std.json.Value, layer: std.json.Value, tier: std.json.Value, source: std.json.Value, reads: Vec<str>, writes: Vec<str>
     depends_on: Vec<str>, depended_on_by: Vec<str>, triggers: Vec<str>, installed: bool, review_interval_days: std.json.Value
 }
 
@@ -53,7 +54,7 @@ priv fn info(root: str, asked: str) -> mktg.output.Done needs { mktg.shell.Here 
     if asked == "" { fail core.invalid("Missing skill name", ["Usage: mktg skill info <name>"]) }
     let r = mktg.skills.all(root)?
     let (name, e) = r.get(asked) ?? fail mktg.skills.unknown(r, asked)
-    let found = core.skills.finder(mktg.place.home(), mktg.place.Package.root()).found_in(root, name, e)
+    let found = core.skills.finder_in(mktg.place.home(), mktg.place.Package.root(), root).found_in(root, name, e)
     let head = core.skill_file.head(core.disk.text("${found.path}/SKILL.md")? ?? "")
     let help: Vec<str> = ["mktg run $name --json", "mktg skill check $name --json"]
     if !found.installed { help.push("mktg update --json") }
@@ -61,7 +62,7 @@ priv fn info(root: str, asked: str) -> mktg.output.Done needs { mktg.shell.Here 
         description: if head is .Some(h) { h.description.clone() } else { "" }, category: core.shape.child(e, "category"), layer: core.shape.child(e, "layer")
         tier: core.shape.child(e, "tier"), source: core.shape.child(e, "source"), reads: core.shape.texts(e, "reads"), writes: core.shape.texts(e, "writes")
         depends_on: core.shape.texts(e, "depends_on"), depended_on_by: r.with("depends_on", name), triggers: core.shape.texts(e, "triggers")
-        installed: found.installed, review_interval_days: core.shape.child(e, "review_interval_days"), name
+        installed: found.installed, review_interval_days: core.shape.child(e, "review_interval_days"), folder: found.path, name
     }) }
 }
 
@@ -123,7 +124,7 @@ priv fn add(c: mktg.call.Call, root: str) -> mktg.output.Done needs { mktg.shell
         "Skill not found in ~/.claude/skills/ or ~/.claude/plugins/", "Install the skill first, then run mktg skill add <name>", "Or provide a full path: mktg skill add /path/to/skill"
     ])
     let text = core.disk.text_or_none("$dir/SKILL.md") ?? fail core.not_found("SKILL.md at '$dir/SKILL.md'", ["The skill directory exists but SKILL.md is missing or unreadable"])
-    let head = core.skill_file.head(text) ?? fail core.invalid("No valid frontmatter in external SKILL.md", ["The SKILL.md must have --- delimited YAML frontmatter with name and description"])
+    let head = core.skill_file.head(text) ?? fail core.invalid("$source: ${core.skill_file.why_none(text)}", ["The SKILL.md must have --- delimited YAML frontmatter with name and description"])
     let conflicts = core.skill_fit.conflicts(head.triggers ?? [], mktg.skills.all(root)?)
     let added = core.own_skills.chain(root, dir, head, c.shared.dry)?
     .{ json: std.json.encode(Chained { name: head.name.clone(), mode: "chain", source_path: dir, action: if added == .Before { "exists" } else if c.shared.dry { "dry-run" } else { "added" }, conflicts }) }

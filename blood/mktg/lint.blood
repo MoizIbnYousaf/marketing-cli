@@ -143,9 +143,11 @@ priv fn read(cwd: str, file: str) -> str needs { std.sys.Fs } fails { core.Refus
 }
 priv fn at(cwd: str, file: str) -> str needs { std.sys.Fs } fails { core.Refusal } {
     core.say.refuse_control(file, "file")?
-    if file.starts_with("/") { std.path.normalize(file) } else {
+    let path = if file.starts_with("/") { std.path.normalize(file) } else {
         ground.inside.path(cwd, file) catch { ground.inside.Outside { why } => fail core.invalid("Invalid path '$file': $why", []) }
     }
+    if core.disk.is_folder(path) { fail core.invalid("'$file' is a folder. Give the files in it, not the folder", ["All of one kind: ${ground.text.without_end(file, "/")}/*.md"]) }
+    path
 }
 
 const LARGEST_CALENDAR: u64 = 65_536

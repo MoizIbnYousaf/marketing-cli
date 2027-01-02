@@ -62,7 +62,7 @@ Do not check by hand what it covers: titles, descriptions, headings, dead links,
 | Keyword cannibalization | `mktg seo cannibal --json` (multi-URL GSC queries and oscillating rank snapshots) |
 | Search click drop/win alerts | `mktg seo alerts --json` (2-day hysteresis state machine over daily clicks) |
 | Local Maps rankings | `mktg seo local status --json` / `mktg seo local grid` (3x3, 5x5, 7x7 spherical geo-grid) |
-| Instant Bing/Yandex/Yep ping | `mktg seo indexnow setup\|check\|submit --confirm --json` |
+| Instant Bing/Yandex/Yep ping | `mktg seo indexnow setup\|check\|submit --json`, and submit asks for a yes |
 | Client-ready HTML report | `mktg seo report --json` (writes strict-CSP self-contained HTML into `made/` for Studio) |
 | Field CWV for real users | [PageSpeed Insights](https://pagespeed.web.dev): LCP under 2.5 s, INP under 200 ms, CLS under 0.1 |
 | Rich results eligibility | [Rich Results Test](https://search.google.com/test/rich-results) |

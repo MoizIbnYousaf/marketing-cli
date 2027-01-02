@@ -108,12 +108,21 @@ pub fn lines_of(text: str) -> Lines {
         if headed && i == 0 { continue }
         let cells = rows[i].clone()
         let first = cells.get_cloned(0) ?? ""
+        let (contact, email) = who_and_where(cell_at(cells, known, CONTACT), cell_at(cells, known, EMAIL))
         out.lines.push(Line {
             name: if headed { cell_at(cells, known, NAME) } else { first.clone() }, site: if headed { cell_at(cells, known, SITE) } else { first }, what: cell_at(cells, known, WHAT), industry: cell_at(cells, known, INDUSTRY)
-            people: cell_at(cells, known, PEOPLE_THERE), place: cell_at(cells, known, PLACE_THERE), url: cell_at(cells, known, URL), contact: cell_at(cells, known, CONTACT), role: cell_at(cells, known, ROLE_THERE), email: cell_at(cells, known, EMAIL), cells
+            people: cell_at(cells, known, PEOPLE_THERE), place: cell_at(cells, known, PLACE_THERE), url: cell_at(cells, known, URL), contact, role: cell_at(cells, known, ROLE_THERE), email, cells
         })
     }
     out
+}
+/// "hello@harbor.example" in the column of the person is where to write to, and nobody's name. So is the one in
+/// "Ana Bell <ana@harbor.example>", and the rest of it is the name.
+priv fn who_and_where(contact: str, email: str) -> (str, str) {
+    if email != "" || !contact.contains("@") { return (contact.clone(), email.clone()) }
+    let .Some(f) = ground.rx.of(r#"[^\s@<>()\[\],;:"]+@[^\s@<>()\[\],;:"]+"#, "").first(contact, 0) else { return (contact.clone(), "") }
+    let address = f.text(contact, 0)
+    (ground.rx.of(r#"^[\s<>()\[\],;:"-]+|[\s<>()\[\],;:"-]+$"#, "g").replace_all(contact.replace(address, " "), { _ => "" }), address)
 }
 priv fn first_of(known: [str], names: [str]) -> Option<u64> {
     for i in 0..known.len() { if names.any({ n => n == known[i] }) { return .Some(i) } }

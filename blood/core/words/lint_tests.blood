@@ -30,6 +30,23 @@ test "a claim needs its source on the line, and a price, a limit and a target ar
     }
 }
 
+test "what only the person can let stand is an error of the lint too, and nothing else is" {
+    provide { core.Stock.None, ground.text.Icu } {
+        let (r, book) = (rules(), core.brand_claims.parse("## Banned\n| Phrase | Why | Say instead |\n|---|---|---|\n| cheap | poor | fair |\n\n## Required\n| Phrase | Why | Say instead | When |\n|---|---|---|---|\n| Results differ | law | Results differ | saved |\n"))
+        let forbidden = forbid(["best coffee"], ["today"]).with_brand(book)
+        for text in [
+            "The best coffee, today.", "A cheap cup\nsaved my day", "Trusted by 5,000 cafes", "Saves cafes 30% on beans\nhttps://harbor.example", "Saves cafes 30% (https://harbor.example)", "Results differ, and it saved me"
+            "Let me explain \u{2014} [TO FILL OUT]", "Two teas", ""
+        ] {
+            let asks = [Rule.name(h.rule) for h in r.for_the_person(text, forbidden)]
+            let lint = [Rule.name(i.rule) for i in r.check("a.md", text, forbidden, Options {}) if i.severity == .Error && i.rule != .EmDash]
+            asks.sort()
+            lint.sort()
+            std.test.assert_eq(text, std.text.join(asks, " "), std.text.join(lint, " "))
+        }
+    }
+}
+
 test "each rule says where and why" {
     provide { core.Stock.None, ground.text.Icu } {
         let page = "status: final\n# [Draft] Harbor Coffee\n\nWe open early \u{2014} and we roast today. TBD\n\nWe roast every single bean in our own small shop. We roast every single bean in our own small shop!\nLet me explain. The BEST coffee.\r\n"

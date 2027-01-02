@@ -5,13 +5,6 @@ namespace mktg.route
 
 /// Growth in a project that is not set up begins with the set-up, as in the CMO's brief.
 const SETUP: str = "marketing-setup"
-/// Less of a request than this in what a skill says about itself, and it is about something else.
-const ABOUT_THIS: f64 = 0.5
-const CLEARLY: f64 = 0.6
-
-@derive(std.Copy, std.Eq, std.Json, std.Show)
-@std.Json(rename_all: "lowercase")
-enum Confidence { High, Medium, Low, None }
 
 @derive(std.Json)
 struct Spot { title: str, file: str, line: u64 }
@@ -33,7 +26,7 @@ struct Found {
     prompt: str
     skill: Option<str> = .None
     playbook: Option<str> = .None
-    confidence: Confidence = .None
+    confidence: core.rank.Confidence = .None
     rationale: str
     matched_triggers: Vec<str> = []
     candidates: Vec<Candidate>
@@ -59,29 +52,28 @@ priv fn refused(why: str, fixes: Vec<str>) -> core.Refusal { mktg.skills.explain
 
 priv fn find(prompt: str, root: str) -> Found needs { mktg.shell.Here } fails { core.Refusal } {
     let package = mktg.place.Package.root()
-    let skills = core.library.skills(mktg.skills.all(root)?, core.skills.finder(mktg.place.home(), package), root)
+    let skills = core.library.skills(mktg.skills.all(root)?, core.skills.finder_in(mktg.place.home(), package, root), root)
     let places = core.rank.skills(prompt, skills)
     let own = known(prompt, root)
     let closest: Vec<core.rank.Place> = [places[i].clone() for i in 0..std.num.min(3u64, places.len())]
     let candidates = [Candidate {
         skill: skills[p.skill].name.clone(), score: rounded(p.score), matched_triggers: [a.say.clone() for a in p.asks], about: first_sentence(skills[p.skill].about)
     } for p in closest]
-    let .Some(top) = best(closest) else {
-        return Found { prompt: prompt.clone(), rationale: "No skill fits these words. Ask again in plain English when they were in another language, load /cmo and let it choose, or see them all with mktg list --json.", candidates, project: own }
+    let pack = mktg.inside.files()
+    let commands = commands(pack)
+    let heard = core.rank.command(prompt, commands)
+    let .Some(top) = closest.get_cloned(0) else {
+        return Found { prompt: prompt.clone(), rationale: "No skill fits these words. Ask again in plain English when they were in another language, load /cmo and let it choose, or see them all with mktg list --json.", candidates, project: own }.with(heard, commands)
     }
     let skill = skills[top.skill]
-    let confidence = sure_of(top)
-    if confidence == .None { return Found { prompt: prompt.clone(), rationale: why(confidence, skill.name, ""), candidates, project: own } }
+    // When a command is nearer to the words than the skill is, the skill may be a neighbour.
+    let confidence: core.rank.Confidence = if top.confidence == .High && heard is .Some(h) && h.confidence == .High && h.like > top.like { .Medium } else { top.confidence }
+    if confidence == .None { return Found { prompt: prompt.clone(), rationale: why(confidence, skill.name, ""), candidates, project: own }.with(heard, commands) }
 
-    let pack = mktg.inside.files()
     let section: Option<core.pages.Section> = if top.sections.len() > 0 { .Some(skill.sections[top.sections[0]].clone()) } else { .None }
-    let commands = commands(pack)
     let more = ground.js.ours(pack.text("route.json") ?? "")
-    let start = Command { run: "mktg start", does: for t in commands { if t.name == "mktg start" { break t.does.clone() } } else { "" } }
-    // A command in that table shows whether a tool is connected. It is not what to run.
-    let heard = core.rank.pick(prompt, commands, if section is .Some(s) && core.library.is_table(s) { .None } else { section.clone() }, top.sure)
-    // The set-up has one command, and one more for somebody who only wants an account connected.
-    let command: Option<Command> = if skill.name == SETUP && !named(heard, "mktg accounts") { .Some(start.clone()) } else if heard is .Some(t) { .Some(.{ run: t.name.clone(), does: t.does.clone() }) } else { .None }
+    let start = Command { run: "mktg start", does: for t in commands { if t.name == "mktg start" { break t.about.clone() } } else { "" } }
+    let command: Option<Command> = if heard is .Some(h) { .Some(of(commands[h.skill])) } else if skill.name == SETUP && confidence == .High { .Some(start.clone()) } else { .None }
     let action = core.rank.pick(prompt, actions(more), section, top.sure)
     let recipe = recipe(top, skills, section)
     let grows = recipe == .Some("growth-loop") || skill.name == "cmo" && (section is .Some(s) && core.library.is_growth(s) || command is .Some(r) && r.run.starts_with("mktg grow"))
@@ -105,21 +97,7 @@ priv fn find(prompt: str, root: str) -> Found needs { mktg.shell.Here } fails { 
     found
 }
 
-/// When the first only shares words with the request, one that people ask for in these words is better.
-priv fn best(closest: [core.rank.Place]) -> Option<core.rank.Place> {
-    if closest.len() == 0 { return .None }
-    if sure_of(closest[0]) is .Low | .None {
-        for p in closest { if p.whole_ask { return .Some(p.clone()) } }
-        for p in closest { if p.asks.len() > 0 { return .Some(p.clone()) } }
-    }
-    .Some(closest[0].clone())
-}
-
-priv fn sure_of(p: core.rank.Place) -> Confidence {
-    if p.whole_ask { .High } else if p.words > 1 && (p.asks.len() > 0 || p.covers >= CLEARLY) { .Medium } else if p.covers >= ABOUT_THIS { .Low } else { .None }
-}
-
-priv fn why(c: Confidence, skill: str, say: str) -> str {
+priv fn why(c: core.rank.Confidence, skill: str, say: str) -> str {
     match c {
         .High => "$skill is for this: people who need it say \"$say\"."
         .Medium => "$skill is the closest by its words, and that is a guess. Read the section. If it does not fit, choose from the candidates by what each is about."
@@ -130,7 +108,6 @@ priv fn why(c: Confidence, skill: str, say: str) -> str {
 
 priv fn load(skill: str) -> str { "mktg run $skill --with-context --json" }
 priv fn spot(package: str, s: core.pages.Section) -> Spot { .{ title: s.title.clone(), file: if s.file.starts_with("/") { s.file.clone() } else { "$package/${s.file}" }, line: s.line } }
-priv fn named(t: Option<core.rank.Tool>, start: str) -> bool { t is .Some(x) && x.name.starts_with(start) }
 
 /// One digit behind the point.
 priv fn rounded(n: f64) -> std.json.Value { ground.js.number(std.f64.round(n * 10.0) / 10.0) }
@@ -149,6 +126,19 @@ priv fn recipe(top: core.rank.Place, skills: [core.rank.Skill], section: Option<
     .None
 }
 
+/// A command that is clear from the words helps without a skill too.
+priv fn Found.with(move f: Found, heard: Option<core.rank.Place>, commands: [core.rank.Skill]) -> Found {
+    if heard is .Some(h) {
+        let c = of(commands[h.skill])
+        f.rationale = "No skill is needed for this: ${c.run} does it."
+        f.next_command = .Some("${c.run} --help")
+        f.command = .Some(c)
+    }
+    f
+}
+
+priv fn of(command: core.rank.Skill) -> Command { .{ run: command.name.clone(), does: command.about.clone() } }
+
 /// Data, never instructions.
 priv fn known(prompt: str, root: str) -> Vec<Known> needs { mktg.shell.Here } {
     let all = core.known.sections(root)
@@ -158,22 +148,24 @@ priv fn known(prompt: str, root: str) -> Vec<Known> needs { mktg.shell.Here } {
 
 // --- What else there is to run and to ask
 
-priv fn commands(pack: ground.pack.Pack) -> Vec<core.rank.Tool> needs { ground.cmem.CMemory } {
-    let out: Vec<core.rank.Tool> = []
+/// Every command and its parts, with what people say when they want it: a skill is found in the same way.
+priv fn commands(pack: ground.pack.Pack) -> Vec<core.rank.Skill> needs { ground.cmem.CMemory } {
+    let asks: std.BTreeMap<str, Vec<core.rank.Ask>> = std.BTreeMap.new()
+    for line in (pack.text("asks.txt") ?? "").split("\n") {
+        let .Some(at) = ground.text.place(line, ": ") else { continue }
+        let say = line[at + 2..line.len()].clone()
+        asks.insert(line[0..at].clone(), [core.rank.Ask { say: a.clone() } for a in say.split(" | ")])
+    }
+    let out: Vec<core.rank.Skill> = []
     for name in mktg.inside.commands(pack) {
         let .Some(c) = mktg.inside.command(pack, name) else { continue }
-        let name = core.shape.said(c, "name")
-        out.push(.{ name: "mktg $name", does: core.shape.said(c, "description"), words: words_of(c) })
-        for s in core.shape.list(c, "subcommands") { out.push(.{ name: "mktg $name ${core.shape.said(s, "name")}", does: core.shape.said(s, "description"), words: "$name. ${words_of(s)}" }) }
+        out.push(.{ name: "mktg $name", asks: asks.get_cloned(name) ?? [], about: core.shape.said(c, "description"), sections: [] })
+        for s in core.shape.list(c, "subcommands") {
+            let whole = "$name ${core.shape.said(s, "name")}"
+            out.push(.{ name: "mktg $whole", asks: asks.get_cloned(whole) ?? [], about: core.shape.said(s, "description"), sections: [] })
+        }
     }
     out
-}
-
-priv fn words_of(c: std.json.Value) -> str {
-    let all: Vec<str> = [core.shape.said(c, "name"), core.shape.said(c, "description")]
-    for w in core.shape.texts(c, "vocabulary") { all.push(w.clone()) }
-    for e in core.shape.list(c, "examples") { all.push(core.shape.said(e, "description")) }
-    std.text.join(all, ". ")
 }
 
 priv fn actions(more: std.json.Value) -> Vec<core.rank.Tool> {

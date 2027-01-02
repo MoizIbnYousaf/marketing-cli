@@ -1,6 +1,6 @@
 ---
 name: churn-prevention
-description: "Keep paying customers: diagnose why users leave, build fair cancel flows, fix failed-payment dunning, and run win-back campaigns. Answers: how do we cut churn? For pricing changes, see pricing-strategy."
+description: "Keep paying customers: find out why they leave, build fair cancel flows, fix failed payments, and win back those who left. Answers: how do we cut churn? For pricing changes, see pricing-strategy. For emails to people who never bought, see email-sequences."
 allowed-tools: []
 ---
 

@@ -7,6 +7,9 @@
 /// `core.Sender.send`, `answered`. Outside a transaction it only ever holds a claimed job, so a stop at any
 /// point loses nothing and repeats nothing.
 ///
+/// A Studio that closes does not wait for the time to take a yes back. What this computer sends goes into the outbox at
+/// once, with the end of that time as its own: see [[claim_at_the_end]].
+///
 /// Several Studios of one project share the queue. Each holds a file for the time of its claim
 /// ([[server.claims]]), so the others know which claims have nobody any more: only those are cut off.
 namespace core.outbox
@@ -21,8 +24,10 @@ const GONE: str = "It is no longer in the outbox, so it may be out. Look there b
 
 priv struct Next { post: i64, platform: str, leaves_at: Option<str> }
 
-priv fn next_in_queue() -> Option<Next> needs { ground.db.Db } fails { core.Refusal } {
-    let r = core.sql.rows("SELECT v.post_id AS post, v.platform AS platform, p.leaves_at AS leaves_at FROM post_versions v JOIN posts p ON p.id = v.post_id WHERE v.delivery_state = 'waiting' AND v.delivery_at IS NULL AND ${core.posts.KNOWN} ORDER BY p.leaves_at IS NOT NULL, p.leaves_at, p.id, v.position LIMIT 1", [])?
+/// `ours`: only what this computer sends.
+priv fn next_in_queue(ours: bool) -> Option<Next> needs { ground.db.Db } fails { core.Refusal } {
+    let which = if ours { " AND v.delivery_adapter = 'direct'" } else { "" }
+    let r = core.sql.rows("SELECT v.post_id AS post, v.platform AS platform, p.leaves_at AS leaves_at FROM post_versions v JOIN posts p ON p.id = v.post_id WHERE v.delivery_state = 'waiting' AND v.delivery_at IS NULL$which AND ${core.posts.KNOWN} ORDER BY p.leaves_at IS NOT NULL, p.leaves_at, p.id, v.position LIMIT 1", [])?
     if r.rows.len() == 0 { return .None }
     .Some(Next { post: r.int(0, "post"), platform: r.text(0, "platform"), leaves_at: r.maybe(0, "leaves_at") })
 }
@@ -34,14 +39,14 @@ priv fn leaves(at: Option<str>) -> Option<std.time.Timestamp> {
 
 /// When the next one may leave: its undo time is over then. `.None` when nothing waits.
 pub fn next() -> Option<std.time.Timestamp> needs { core.World } fails { core.Refusal } {
-    let .Some(n) = next_in_queue()? else { return .None }
+    let .Some(n) = next_in_queue(false)? else { return .None }
     .Some(leaves(n.leaves_at) ?? std.sys.Clock.wall())
 }
 
 /// No time to undo is that long, so the clock went back since the yes. It starts again, but not past the time of the
 /// post. False when the next one waits as it should.
 pub fn starts_again() -> bool needs { core.World } fails { core.Refusal } {
-    let .Some(n) = next_in_queue()? else { return false }
+    let .Some(n) = next_in_queue(false)? else { return false }
     let end = core.posts.window_end()?
     if (n.leaves_at ?? "") <= end { return false }
     core.change<bool, core.Refusal>(false) { mut told => window_again(n.post, end, mut told)? }?
@@ -60,25 +65,41 @@ priv fn window_again(id: i64, end: str, mut told: core.Told) -> bool needs { cor
 /// back to the person. `.None` when nothing is left to take. `at`: the time of the claim, and its name.
 pub fn claim(at: str) -> Option<Claimed> needs { core.World } fails { core.Refusal } {
     loop {
-        let .Some(n) = next_in_queue()? else { return .None }
+        let .Some(n) = next_in_queue(false)? else { return .None }
         if leaves(n.leaves_at) is .Some(end) && end.ns > std.sys.Clock.wall().ns { return .None }
-        let (looked, claimed) = core.change<(bool, Option<Claimed>), core.Refusal>(false) { mut told => take(n, at, mut told)? }?
+        let (looked, claimed) = core.change<(bool, Option<Claimed>), core.Refusal>(false) { mut told => take(n, at, false, mut told)? }?
         if claimed is .Some(_) || !looked { return claimed }
     }
 }
 
-/// `false`: nothing was there to look at, because somebody else was faster.
-priv fn take(n: Next, at: str, mut told: core.Told) -> (bool, Option<Claimed>) needs { core.World } fails { core.Refusal } {
+/// Whether [[claim_at_the_end]] has something to take.
+pub fn waits_for_us() -> bool needs { core.World } fails { core.Refusal } { next_in_queue(true)? is .Some(_) }
+
+/// For a Studio that closes: the same for what this computer sends, also while the yes can still be taken back. The
+/// outbox keeps that time, so nothing goes out before its end. What a service sends stays here: once it is there, nobody
+/// can say that it waits as long. `.None` when nothing is left to take.
+pub fn claim_at_the_end(at: str) -> Option<Claimed> needs { core.World } fails { core.Refusal } {
+    loop {
+        let .Some(n) = next_in_queue(true)? else { return .None }
+        let (looked, claimed) = core.change<(bool, Option<Claimed>), core.Refusal>(false) { mut told => take(n, at, true, mut told)? }?
+        if claimed is .Some(_) || !looked { return claimed }
+    }
+}
+
+/// `false`: nothing was there to look at, because somebody else was faster. `early`: the time to take it back goes with it.
+priv fn take(n: Next, at: str, early: bool, mut told: core.Told) -> (bool, Option<Claimed>) needs { core.World } fails { core.Refusal } {
     let id = n.post
     let platform = n.platform.clone()
     let p = core.posts.load(id) catch { core.Refusal { code: "NOT_FOUND", .. } => return (false, .None), r => fail r.clone() }
     let .Some(i) = p.at(platform) else { return (false, .None) }
     let v = p.versions[i].clone()
     if v.delivery.state != .Waiting || v.is_leaving() { return (false, .None) }
-    if leaves(p.leaves_at) is .Some(end) && end.ns > std.sys.Clock.wall().ns { return (false, .None) }
+    let undo_ends = leaves(p.leaves_at)
+    if !early && undo_ends is .Some(end) && end.ns > std.sys.Clock.wall().ns { return (false, .None) }
 
     if core.posts.media_problem(p.media) is .Some(why) { end_here(p, i, .Failed, .Some("The picture or video cannot be used: $why."), mut told)?; return (true, .None) }
     if p.status != .Scheduled || !p.holds() { back_to_person(p, CANNOT_MATCH, [], mut told)?; return (true, .None) }
+    if core.posts.why_not_by_rule(id)? is .Some(why) { back_to_person(p, why, [], mut told)?; return (true, .None) }
     // It did not go out before, and the person said to try again. Then its time may have passed.
     let again = v.delivery.needs == .Some(.Retry) && v.delivery.adapter == .Some("direct")
     let due = p.due_at ?? ""
@@ -105,13 +126,19 @@ priv fn take(n: Next, at: str, mut told: core.Told) -> (bool, Option<Claimed>) n
     p.leaves_at = .None
     p.undo = .None
     p.keep(mut told)?
-    let earliest = ground.dates.iso(std.time.Timestamp { ns: std.sys.Clock.wall().ns + LEAD_MS * 1_000_000 })
+    let soonest = std.sys.Clock.wall().ns + LEAD_MS * 1_000_000
+    if early && undo_ends is .Some(end) {
+        // No time to undo is longer than one that starts now. After the clock went back the end lies too far away.
+        let most = leaves(.Some(core.posts.window_end()?)) ?? end
+        soonest = std.num.max(soonest, std.num.min(end.ns, most.ns))
+    }
+    let earliest = ground.dates.iso(std.time.Timestamp { ns: soonest })
     let when = if adapter == "direct" && due < earliest { earliest } else { due.clone() }
     (true, .Some(Claimed { post: id, at: at.clone(), job: p.job(v, adapter, when, account)? }))
 }
 
 /// Puts everything that has not left back in front of the person. Without choices, the answer is a new yes.
-priv fn back_to_person(p: core.posts.Saved, why: str, choices: Vec<str>, mut told: core.Told) needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
+fn back_to_person(p: core.posts.Saved, why: str, choices: Vec<str>, mut told: core.Told) needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
     let q = p.clone()
     q.back_to_person()
     q.say = .Some(why.clone())
@@ -232,9 +259,26 @@ priv fn follow_one(mut p: core.posts.Saved, i: u64, all: Listed, mut told: core.
     }
     let .Some(reference) = d.reference else { return false }
     if (d.state != .HandedOver && d.state != .Failed) || (d.at ?? "") >= all.since { return false }
-    for w in all.posts { if w.id == reference { return p.bring_in_line(i, w, mut told)? } }
+    for w in all.posts {
+        if w.id != reference { continue }
+        // The outbox kept it back, because no rule lets it go any more: see [[core.sending]].
+        if w.state == .Late && core.posts.is_by_rule(p.id)? {
+            let why = core.posts.why_not_by_rule(p.id)?
+            if why is .None && w.kept_back { why = w.detail.clone() }
+            if why is .Some(question) { return not_by_rule(mut p, i, reference, question, mut told)? }
+        }
+        return p.bring_in_line(i, w, mut told)?
+    }
     if d.state == .Failed && (d.needs == .Some(.Retry) || d.detail == .Some(GONE)) { return false }
     p.record(i, core.posts.Became { state: .Failed, needs: .Some(.Look), reference: .Some(reference.clone()), detail: GONE }, .Some("direct"), core.now(), mut told)?
+    true
+}
+
+/// It waits for the person, and the one in the outbox is let go of before the next one goes there.
+priv fn not_by_rule(mut p: core.posts.Saved, i: u64, reference: str, why: str, mut told: core.Told) -> bool needs { core.World } fails { core.Refusal } {
+    p.versions[i].delivery = core.posts.SavedDelivery { needs: .Some(.Retry), reference: .Some(reference.clone()), ..core.posts.NOT_SENT.clone() }
+    back_to_person(p, why, [], mut told)?
+    p = core.posts.load(p.id)?
     true
 }
 

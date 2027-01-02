@@ -15,11 +15,20 @@ pub struct Ask {
     pub place: core.yes.Place, pub subject: str, pub kind: Kind, pub say: str, pub about: Vec<str>
     pub command: Option<str> = .None, pub talk_counts: bool = false
 }
-/// What an agent adds to a command to pass the yes on.
+/// What an agent adds to a command to pass the yes on. The code of what was shown comes after it: [[core.yes.code]].
 pub const WITH_YES: str = "--yes-by \"<their name>\" --said \"<their words>\""
 
 /// All that would leave now, and which yes from beforehand can hold for it. Nothing leaves: nobody is asked.
 pub struct Seen { pub leaves: Vec<core.yes.Leaving>, pub standing: Standing = .Never, pub before: Option<Before> = .None }
+
+/// The part that says what only the person can let stand in it, such as a word that they ruled out. No yes from beforehand
+/// holds for one that has it, and the question begins with it.
+pub const CAREFUL: str = "careful"
+priv fn care(leaves: [core.yes.Leaving]) -> str {
+    let out: Vec<str> = []
+    for l in leaves { if l.parts.lookup(CAREFUL) is .Some(why) && !out.contains(why) { out.push(why) } }
+    if out.len() == 0 { "" } else { "${std.text.join(out, ". ")}. " }
+}
 
 /// Where a yes for so many a day can hold: `places` are all that this goes to, `words` all that must name no price.
 pub enum Standing { Never, Where { places: Vec<str>, words: Vec<str> } }
@@ -27,16 +36,16 @@ pub enum Standing { Never, Where { places: Vec<str>, words: Vec<str> } }
 /// The approval of a move, which covers its files, or in words why it does not hold.
 pub enum Before { Yes { who: str, said: str }, No { why: str } }
 
-/// What was typed. `by` and `said`: the yes that an agent passes on, when it gave one. `argv`: all of it, without the
+/// What was typed. `by` and `said`: the yes that an agent passes on, when it gave one, and `to` the code of what they saw. `argv`: all of it, without the
 /// program's name. `input`: what came in through a pipe. `dry`: the answer is the one that the real call gets, and nothing
 /// is written down.
 pub struct Typed { pub argv: Vec<str>, pub input: Option<str>, pub is_json: bool, pub passed: Option<Passed>, pub dry: bool = false }
 @derive(std.Eq, std.Show)
-pub struct Passed { pub by: str, pub said: str }
+pub struct Passed { pub by: str, pub said: str, pub to: Option<str> = .None }
 
-/// What an agent has to show the person, and the command that goes on.
+/// What an agent has to show the person, and the command that goes on. `code`: of exactly this. The command carries it.
 @derive(std.Eq, std.Json, std.Show)
-pub struct Needed { pub say: str, pub leaves: Vec<core.yes.Leaving>, pub changed: Vec<str>, pub command: str }
+pub struct Needed { pub say: str, pub leaves: Vec<core.yes.Leaving>, pub changed: Vec<str>, pub command: str, pub code: str = "" }
 
 /// For a screen. What a terminal would act on is shown, not acted on.
 pub fn Needed.shown(n: Needed) -> str {
@@ -56,6 +65,9 @@ pub linear struct Yes { priv place: core.yes.Place, priv given: Option<core.yes.
 /// Who said it, and how. `.None`: there was nothing to ask about.
 pub fn Yes.words(y: Yes) -> Option<Passed> { if y.given is .Some(g) { .Some(Passed { by: g.who.clone(), said: g.said.clone() }) } else { .None } }
 
+/// A rule of the person in Studio let it go, and nobody looked at it. It only holds while the rule says so.
+pub fn Yes.is_by_rule(y: Yes) -> bool { y.given is .Some(g) && g.how == core.yes.How.ByRule.words() }
+
 /// What was done stays done, also when this line cannot be written. Without it the record says that it started and never
 /// said how it ended, which is true.
 pub fn Yes.came(move y: Yes, outcome: str) needs { ground.files.Turns, std.sys.Stdio } {
@@ -71,7 +83,13 @@ pub fn Ask.granted(a: Ask, t: Typed, look: || -> Result<Seen, core.Refusal> from
     if in_studio(t) is .Some(handed) {
         let .Some(said) = handed.said else { return Yes { place: a.place.clone(), given: .None, turn: .None } }
         let cover = ground.hash.sha256(std.bytes.of_str(ground.js.compact(ground.js.of(t.argv.clone()))))
-        return Yes { place: a.place.clone(), given: .Some(a.written(New { who: "the person in Studio", how: .InStudio, said }, [cover])?), turn: .None }
+        // Who said it, and how it got here, as Studio knows it: not every yes there is a press of the person.
+        let (who, how): (str, core.yes.How) = match handed.by ?? "" {
+            b if b == PASSED_ON => (handed.who ?? "", .PassedOn)
+            b if b == BY_RULE => ("the person's rule in Studio", .ByRule)
+            _ => ("the person in Studio", .InStudio)
+        }
+        return Yes { place: a.place.clone(), given: .Some(a.written(New { who, how, said }, [cover])?), turn: .None }
     }
     if t.dry { return Yes { place: a.place.clone(), given: a.found(t, look)?, turn: .None, dry: true } }
     let turn = core.yes.hold_subject(a.place, a.subject) catch { _ => fail a.stopped("Another run is doing this right now, or this folder cannot be written.") }
@@ -88,29 +106,36 @@ priv fn Ask.found(a: Ask, t: Typed, look: || -> Result<Seen, core.Refusal> from 
     let covers = covers_of(marks)
     let before = core.yes.all(a.place) catch { r => fail a.stopped(r.message) }
     let shown = core.yes.shown(a.place, a.subject)
-    let changed: Vec<str> = if shown is .Some(was) { core.yes.changed_since(was, marks) } else { [] }
+    let changed: Vec<str> = if shown is .Some(was) { core.yes.changed_since(was.marks, marks) } else { [] }
     let used = used_for(before, covers)
+    let now = Now {
+        code: core.yes.code(a.place, a.subject, covers, before.count({ g => g.covers.any({ c => covers.contains(c) }) }))
+        strict: shown is .Some(was) && (was.strict || covers_of(was.marks) != covers), is_shown: shown is .Some(_), changed, leaves: seen.leaves.clone(), marks: marks.clone()
+    }
 
     if t.passed is .Some(p) {
-        let trouble = a.trouble(p, changed, if shown is .None { used } else { .None })
-        if trouble != "" { fail a.needed(t, seen, marks, changed, trouble) }
+        let wrong = a.trouble(p)
+        if wrong != "" { now.strict = now.strict || !now.is_shown; fail a.needed(t, now, wrong) }
+        // That they see it now, beside a refusal, makes no yes of the one that was refused.
+        if a.not_to_this(p, now, used) is .Some(why) { now.strict = true; fail a.needed(t, now, why) }
         let new = New { who: p.by.clone(), how: .PassedOn, said: core.person.flat(p.said) }
         return .Some(a.goes(t, new, covers)?)
     }
+    let careful = care(seen.leaves)
     // A yes that was given beforehand covers a thing once. After that somebody has to look.
-    if seen.before is .Some(.Yes { who, said }) && used is .None { return .Some(a.goes(t, New { who: who.clone(), how: .Move, said: said.clone() }, covers)?) }
+    if seen.before is .Some(.Yes { who, said }) && used is .None && careful == "" { return .Some(a.goes(t, New { who: who.clone(), how: .Move, said: said.clone() }, covers)?) }
     let standing = seen.standing.holds(marks.len(), before)
-    if standing is .Some(.Yes { who, said }) && used is .None {
+    if standing is .Some(.Yes { who, said }) && used is .None && careful == "" {
         // The turn is for this subject, and other subjects use up the same number.
         let new = New { who: who.clone(), how: .Standing, said: said.clone() }
         if t.dry { return .Some(a.line(new, covers).given()) }
         match a.wrote(new, covers, { now => if seen.standing.holds(marks.len(), now) is .Some(.No { why }) { .Some(why) } else { .None } })? {
             .Down { given } => { core.yes.clear_shown(a.place, a.subject); return .Some(given.clone()) }
-            .No { why } => fail a.needed(t, seen, marks, changed, why)
+            .No { why } => fail a.needed(t, now, why)
         }
     }
     if !t.dry && is_here(t) {
-        let said = typed(Needed { say: a.say.clone(), leaves: seen.leaves.clone(), changed: [], command: "" })
+        let said = typed(Needed { say: "$careful${a.say}", leaves: seen.leaves.clone(), changed: [], command: "" })
         if std.text.ascii_lower_str(said) != "yes" { fail a.stopped("You did not type yes.") }
         if covers_of(core.yes.marks_of(look()?.leaves)) != covers { fail a.stopped("It changed while you were reading. Run it again.") }
         let who = if std.sys.Env.var_non_empty("USER") is .Some(n) { "$n, at this terminal" } else { "the person at this terminal" }
@@ -118,11 +143,13 @@ priv fn Ask.found(a: Ask, t: Typed, look: || -> Result<Seen, core.Refusal> from 
     }
     let ready: Vec<Before> = []
     for b in [seen.before.clone(), standing] { if b is .Some(found) { ready.push(found.clone()) } }
-    if used is .Some(u) && ready.any({ b => b is .Yes { .. } }) { fail a.needed(t, seen, marks, changed, used_up(u)) }
-    let why = "This needs a yes from the person."
+    if used is .Some(u) && ready.any({ b => b is .Yes { .. } }) { fail a.needed(t, now, used_up(u)) }
+    let why = if careful != "" && ready.any({ b => b is .Yes { .. } }) { "No yes from before holds for this. It needs one from the person." } else { "This needs a yes from the person." }
     for b in ready { if b is .No { why: more } { why.push(" $more") } }
-    fail a.needed(t, seen, marks, changed, why)
+    fail a.needed(t, now, why)
 }
+/// What would leave now, and how it stands to what was shown last.
+struct Now { code: str, strict: bool, is_shown: bool, changed: Vec<str>, leaves: Vec<core.yes.Leaving>, marks: Vec<core.yes.Marks> }
 priv fn covers_of(marks: [core.yes.Marks]) -> Vec<str> { [m.cover.clone() for m in marks] }
 priv fn used_for(before: [core.yes.Given], covers: Vec<str>) -> Option<core.yes.Given> {
     for g in before { if g.covers.any({ c => covers.contains(c) }) { return .Some(g.clone()) } }
@@ -131,13 +158,14 @@ priv fn used_for(before: [core.yes.Given], covers: Vec<str>) -> Option<core.yes.
 priv fn used_up(u: core.yes.Given) -> str { "They said yes to this on ${u.when}, and a yes is good for one go. What came of it: ${ground.text.without_end(u.outcome, ".")}." }
 
 /// What the person has to see, and the command that goes on after their yes.
-priv fn Ask.needed(a: Ask, t: Typed, seen: Seen, marks: Vec<core.yes.Marks>, changed: Vec<str>, why: str) -> core.Refusal needs { Asking } {
+priv fn Ask.needed(a: Ask, t: Typed, now: Now, why: str) -> core.Refusal needs { Asking } {
     // Without what was shown the next yes cannot be held against it, so that has to be written too.
-    if !t.dry { core.yes.keep_shown(a.place, a.subject, marks) catch { r => return a.stopped("What you show them could not be written down: ${r.message}.") } }
-    let command = a.command.clone() ?? "mktg ${again(t)} $WITH_YES"
+    if !t.dry { core.yes.keep_shown(a.place, a.subject, core.yes.Shown { marks: now.marks.clone(), strict: now.strict }) catch { r => return a.stopped("What you show them could not be written down: ${r.message}.") } }
+    let command = "${a.command.clone() ?? "mktg ${again(t)} $WITH_YES"} --yes-to ${now.code}"
+    let say = "${care(now.leaves)}${a.say}"
     core.Refusal {
-        code: "NEEDS_YES", exit: 2, fixes: [command.clone()], yes: .Some(Needed { say: a.say.clone(), leaves: seen.leaves.clone(), changed: changed.clone(), command })
-        message: "${a.kind.not_yet()} $why Show the person all of ${if t.is_json { "error.yes.leaves" } else { "the above" }} and ask: \"${a.say}\" When they say yes, pass it on with their name and their words."
+        code: "NEEDS_YES", exit: 2, fixes: [command.clone()], yes: .Some(Needed { say: say.clone(), leaves: now.leaves.clone(), changed: now.changed.clone(), command, code: now.code.clone() })
+        message: "${a.kind.not_yet()} $why Show the person all of ${if t.is_json { "error.yes.leaves" } else { "the above" }} and ask: \"$say\" When they say yes, pass it on with their name and their words."
     }
 }
 
@@ -177,17 +205,27 @@ pub fn Passed.faults(p: Passed) -> Vec<str> needs { ground.text.Icu } {
     wrong
 }
 
-/// Why this is no yes to it, or "".
-priv fn Ask.trouble(a: Ask, p: Passed, changed: Vec<str>, used: Option<core.yes.Given>) -> str needs { Asking } {
+/// Why this is no yes, or "".
+priv fn Ask.trouble(a: Ask, p: Passed) -> str needs { Asking } {
     let wrong = p.faults()
     if wrong.len() > 0 { return "${std.text.join(wrong, "; ")}." }
     if !a.talk_counts && a.place is .Project { root } && in_the_talk(root, p.said) {
         let there = if a.command is .None { "let them run the command themselves" } else { "open the page for them with screen.open and let them do it there" }
         return "\"${p.said}\" is from the talk in Studio, which does not show them what leaves. Ask them where you two talk, or $there."
     }
-    if changed.len() > 0 { return "This is not what they were asked about any more. Changed: ${std.text.join(changed, ", ")}." }
-    if used is .Some(u) { return used_up(u) }
     ""
+}
+/// Why it is a yes to something else. The code of what was shown says what it is to. Without one it can only be to what
+/// was shown last, and only where nothing else came between: no other words, and no yes that was refused.
+priv fn Ask.not_to_this(a: Ask, p: Passed, now: Now, used: Option<core.yes.Given>) -> Option<str> {
+    if p.to is .Some(code) && code == now.code { return .None }
+    if now.changed.len() > 0 { return .Some("This is not what they were asked about any more. Changed: ${std.text.join(now.changed, ", ")}.") }
+    if used is .Some(u) && (!now.is_shown || now.strict || p.to is .Some(_)) { return .Some(used_up(u)) }
+    // Such an answer sends, spends and deletes nothing, and the question stood where they talk.
+    if a.talk_counts && !now.strict && p.to is .None { return .None }
+    if !now.is_shown { return .Some("They were not shown this yet, so there was nothing to say yes to.") }
+    if now.strict || p.to is .Some(_) { return .Some("This yes is from before, or was refused already, and a refused yes does not count when it comes again. The command for their new yes carries the code of what they see now: run it as it stands.") }
+    .None
 }
 
 /// What was shown is answered by it.
@@ -214,25 +252,31 @@ priv fn again(t: Typed) -> str {
     let out: Vec<str> = []
     for i in 0..t.argv.len() {
         let (word, last) = (t.argv[i].clone(), if i > 0 { t.argv[i - 1].clone() } else { "" })
-        if is_yes(word) || is_yes(last) || word.starts_with("--yes-by=") || word.starts_with("--said=") { continue }
+        if is_yes(word) || is_yes(last) || YES.any({ y => word.starts_with("$y=") }) { continue }
         if word == "-" && last == "--input" && t.input is .Some(piped) { out.push(core.say.shell_word(piped)) } else { out.push(core.say.shell_word(word)) }
     }
     std.text.join(out, " ")
 }
-priv fn is_yes(word: str) -> bool { word == "--yes-by" || word == "--said" }
+priv fn is_yes(word: str) -> bool { YES.any({ y => word == y }) }
+/// The flags of a yes that is passed on.
+pub const YES: [str; 3] = ["--yes-by", "--said", "--yes-to"]
 
 // --- Studio's
 
+/// `by`: [[PASSED_ON]], and `who` then, or [[BY_RULE]]. Without it the person pressed it there.
 @derive(std.Json)
-struct HandedOver { said: Option<str>, mark: str }
+struct HandedOver { said: Option<str>, mark: str, by: Option<str> = .None, who: Option<str> = .None }
 const STUDIO: str = "MKTG_STUDIO_YES"
+pub const PASSED_ON: str = "passed-on"
+pub const BY_RULE: str = "rule"
 
 /// What the person did in Studio, when that is what started exactly this command. Without `said`: an agent passed on their
 /// yes to Studio, where it is written down already.
 priv fn in_studio(t: Typed) -> Option<HandedOver> needs { ground.hash.CommonCrypto, std.sys.Env, std.sys.Fs } {
     let h = ground.js.decoded<HandedOver>(std.sys.Env.var(STUDIO) ?? return .None) ?? return .None
-    let parts = ground.js.list([ground.js.of(STUDIO), ground.js.of(h.said.clone()), ground.js.of(t.argv.clone())])
-    if core.yes.is_marked_here(std.sys.Env.var("HOME") ?? "", h.mark, parts) { .Some(h) } else { .None }
+    let parts: Vec<std.json.Value> = [ground.js.of(STUDIO), ground.js.of(h.said.clone()), ground.js.of(t.argv.clone())]
+    if h.by is .Some(_) { parts.push(ground.js.of(h.by.clone())); parts.push(ground.js.of(h.who.clone())) }
+    if core.yes.is_marked_here(std.sys.Env.var("HOME") ?? "", h.mark, ground.js.list(parts)) { .Some(h) } else { .None }
 }
 
 /// The words of the person, when Studio handed them over with this very command: they pressed it there. "" when it wrote

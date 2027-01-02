@@ -39,6 +39,8 @@ pub enum Yes {
     None
     /// What the person did in Studio, in words. The command writes it down.
     Did(str)
+    /// The same under a yes that somebody else brought: an agent for the person, or a rule of theirs.
+    By { words: str, by: core.By }
     /// An agent passed on their yes, and Studio has written it down already.
     Written
 }
@@ -125,19 +127,23 @@ pub fn settings() -> Vec<str> needs { std.sys.Env } {
 }
 priv fn environment(argv: Vec<str>, yes: Yes) -> Vec<str> needs { core.Place, ground.files.Turns, server.settings.Shell } fails { std.sys.IoError } {
     let out = server.settings.Shell.all()
-    match yes { .None => {}, .Did(words) => out.push("$YES=${signed(.Some(words.clone()), argv, key()?)}"), .Written => out.push("$YES=${signed(.None, argv, key()?)}") }
+    let handed: Option<(Option<str>, core.By)> = match yes { .None => .None, .Did(words) => .Some((.Some(words.clone()), .Person)), .By { words, by } => .Some((.Some(words.clone()), by.clone())), .Written => .Some((.None, .Person)) }
+    if handed is .Some((words, by)) { out.push("$YES=${signed(words, by, argv, key()?)}") }
     out
 }
 
 const YES: str = "MKTG_STUDIO_YES"
 
 @derive(std.Json)
-struct Signed { said: Option<str>, mark: str }
+struct Signed { said: Option<str>, mark: str, @std.Json(omit_empty) by: Option<str> = .None, @std.Json(omit_empty) who: Option<str> = .None }
 
-/// `{said, mark}`: only this computer can make the mark, and only for these words and this command.
-priv fn signed(words: Option<str>, argv: Vec<str>, key: str) -> str needs { ground.hash.CommonCrypto } {
-    let parts = "[${std.json.encode(YES)},${std.json.encode(words)},${std.json.encode(argv)}]"
-    std.json.encode(Signed { said: words.clone(), mark: ground.hash.hmac_sha256(std.bytes.of_str(key), std.bytes.of_str(parts)) })
+/// `{said, mark}`: only this computer can make the mark, and only for these words and this command. `by` and `who` are
+/// there when it is not the person's own, and then the mark is for them too: see [[core.gate]].
+priv fn signed(words: Option<str>, by: core.By, argv: Vec<str>, key: str) -> str needs { ground.hash.CommonCrypto } {
+    let (how, who): (Option<str>, Option<str>) = match by { .Person => (.None, .None), .PassedOn { who } => (.Some(core.gate.PASSED_ON.clone()), .Some(who.clone())), .Rule => (.Some(core.gate.BY_RULE.clone()), .None) }
+    let brought = if how is .Some(_) { ",${std.json.encode(how)},${std.json.encode(who)}" } else { "" }
+    let parts = "[${std.json.encode(YES)},${std.json.encode(words)},${std.json.encode(argv)}$brought]"
+    std.json.encode(Signed { said: words.clone(), mark: ground.hash.hmac_sha256(std.bytes.of_str(key), std.bytes.of_str(parts)), by: how, who })
 }
 
 /// The one key of this computer for a yes, made when there is none. The command reads the same file.

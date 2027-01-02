@@ -51,6 +51,7 @@ priv fn seen_as(name: str, text: str, brands: Vec<Brand>) -> Option<Seen> needs 
     for b in brands { if b.name == called { one = b.clone(); break } }
     // A reader says that these words are the name, so they are, also in small letters.
     one.aliases.push(name.clone())
+    one.aliases.push(ground.text.lower(name))
     names_in(text, [one]).get_cloned(0)
 }
 

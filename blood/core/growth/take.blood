@@ -49,7 +49,7 @@ pub fn take(root: str, from: Around, step: Step, id: Option<str>, input: std.jso
         if !dry {
             // First what a second try finds and does not write again. The other way round, whoever is stopped between the
             // two has the result and has lost what it taught.
-            if done.row is .Some(row) { learn_once(root, row, from.blank)? }
+            if done.row is .Some(row) { core.brand.learn_once(root, row, from.blank)? }
             g.save(root, today)?
             if done.run is .Some(run) { core.runs.add(root, run)? }
         }
@@ -77,11 +77,11 @@ priv fn Growth.apply(mut g: Growth, root: str, from: Around, step: Step, id: Opt
     needs { ground.cmem.CMemory, core.Stock, ground.hash.CommonCrypto, ground.text.Icu, std.sys.Clock, std.sys.Fs } fails { core.Refusal, NotNow }
 {
     match step {
-        .Goal => { g.set_goal(input, today)?; return .{ saved: "The goal is saved" } }
+        .Goal => { return .{ saved: if g.set_goal(input, today)? { "The goal is saved" } else { "Saved. The goal stays as it is" } } }
         .Numbers => { g.add_reading(input, today)?; return .{ saved: "The numbers are saved" } }
         .Avoid => { g.avoid(input)?; return .{ saved: "Those words are ruled out" } }
         .Focus => { g.set_focus(input, today)?; return .{ saved: "The focus is saved" } }
-        .Drop => { g.drop_move(id, input)?; return .{ saved: "The move is dropped" } }
+        .Drop => { g.drop_move(id, input, today)?; return .{ saved: "The move is dropped" } }
         .Move => { g.add_move(id, input, today, from.skills)?; return .{ saved: "The move is proposed" } }
         .Plan | .Propose | .Answer => { return .{ saved: g.take_plan(root, step, id, input, today)? } }
         .Message | .Agree | .Made | .Approve | .Live | .Progress | .Measure => {}
@@ -165,13 +165,6 @@ priv fn Move.learned(m: Move, r: Result, today: str) -> std.json.Value {
     ]
     for (name, text) in cells { cell.insert(name.clone(), flat.replace_all(text, { _ => " " }).replace("|", "/")) }
     ground.js.of(cell)
-}
-
-priv fn learn_once(root: str, row: std.json.Value, blank: str) needs { ground.files.Turns } fails { core.Refusal } {
-    let line = core.brand.learn(root, row, blank, true)?
-    let there = core.project.read_text(root, "brand/learnings.md")? ?? ""
-    for one in there.split("\n") { if ground.text.trim(one) == line { return } }
-    let _ = core.brand.learn(root, row, blank, false)?
 }
 
 /// What an approval mark covers: this move, who said yes, when, and these files.

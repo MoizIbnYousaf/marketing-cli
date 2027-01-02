@@ -55,6 +55,9 @@ pub enum State { Empty, Good, Work, NeedsPerson, Old, Broken }
 /// `why`: their words, or "" when they pressed a button. `since`: the day they said it.
 @derive(std.Json)
 pub struct NotForUs { pub why: str, pub since: str }
+/// `why`: their words, or "" when they pressed a button. `until`: the day to ask again.
+@derive(std.Json)
+pub struct Later { pub why: str, pub until: str }
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
@@ -72,6 +75,8 @@ pub struct Area {
     pub skill: str
     /// The person said that this part is not for them. No reader fills this in.
     @std.Json(omit_empty) pub not_for_us: Option<NotForUs> = .None
+    /// The person put this part off, and the day has not come. No reader fills this in.
+    @std.Json(omit_empty) pub later: Option<Later> = .None
 }
 
 /// "December 22" of a moment, on this computer.
@@ -94,12 +99,16 @@ priv fn refused(root: str, area: str) -> Option<NotForUs> needs { std.sys.Fs } {
 }
 
 /// A part the person said no to still says where it stands, and suggests nothing new. A no is to new work, never to
-/// hearing that something of theirs went wrong.
-fn Area.as_answered(a: Area, root: str) -> Area needs { std.sys.Fs } {
-    let .Some(no) = refused(root, a.area) else { return a.clone() }
+/// hearing that something of theirs went wrong. "Later" is the same until its day, and what was begun with them goes on.
+fn Area.as_answered(a: Area, root: str, put_off: ground.by_name.ByName<Later>) -> Area needs { std.sys.Fs } {
+    let (no, later) = (refused(root, a.area), put_off.lookup(a.area))
+    if no is .None && later is .None { return a.clone() }
     let next: Vec<AreaStep> = []
-    for i in 0..a.next.len() { if a.next[i].mends == .Some(true) || (a.state == .Broken && i == 0) { next.push(a.next[i].clone()) } }
-    Area { next, not_for_us: .Some(no), ..a.clone() }
+    for i in 0..a.next.len() {
+        let s = a.next[i]
+        if s.mends == .Some(true) || (a.state == .Broken && i == 0) || (no is .None && s.begun == .Some(true)) { next.push(s.clone()) }
+    }
+    Area { next, later: if no is .None { later } else { .None }, not_for_us: no, ..a.clone() }
 }
 
 /// One that fails says so itself, and hides none of the others.
@@ -125,5 +134,6 @@ pub fn measured(root: str, home: str) -> Vec<Area> needs { Reads } {
         results(root, home) catch { r => broken("results", r) }
         accounts(root, home) catch { r => broken("accounts", r) }
     ]
-    [a.as_answered(root) for a in all]
+    let put_off = core.notebook.put_off(root)
+    [a.as_answered(root, put_off) for a in all]
 }

@@ -11,7 +11,7 @@ const MOST_FILE: u64 = 20_000_000
 /// What a command needs to read a site or to ask a paid source. AI answers, the teardown and leads need the same.
 pub bundle Outside = { mktg.local.Near, core.sources.Asks, core.site.visit.Web, std.tasks.Tasks }
 
-pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.local.Near, core.calls.Calls, ground.db.Sqlite, core.tables.Steps, std.sys.Dns, std.tasks.Tasks } fails { core.Refusal } {
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { server.table.Inside, mktg.local.Near, core.calls.Calls, ground.db.Sqlite, core.tables.Steps, std.sys.Dns, std.tasks.Tasks } fails { core.Refusal } {
     let step = c.words.get_cloned(0) ?? "overview"
     if !NAMES.any({ n => n == step }) { fail core.invalid("Unknown seo subcommand: '$step'", ["Available: ${std.text.join(NAMES.to_vec(), ", ")}"]) }
     c.no_more_than(if WITH_WORD.any({ n => n == step }) { 2 } else { 1 })?
@@ -29,7 +29,7 @@ priv fn plainly(r: core.Refusal) -> core.Refusal {
     out
 }
 
-priv fn go(c: mktg.call.Call, step: str, word: Option<str>) -> mktg.output.Done needs { Outside, ground.db.Sqlite, core.tables.Steps, std.sys.Dns } fails { core.Refusal } {
+priv fn go(c: mktg.call.Call, step: str, word: Option<str>) -> mktg.output.Done needs { server.table.Inside, Outside, ground.db.Sqlite, core.tables.Steps, std.sys.Dns } fails { core.Refusal } {
     let (root, dry) = (c.shared.cwd.clone(), c.shared.dry)
     match step {
         "health" => health(c, word)?
@@ -162,11 +162,29 @@ priv fn indexnow(c: mktg.call.Call, word: Option<str>) -> mktg.output.Done needs
         }
         "submit" => {
             let urls = each(c, "--urls")
-            let r = core.seo.indexnow_submit(root, urls, .{ sure: c.has("--confirm"), dry })?
-            if !dry && r.submitted {
+            let asks = c.yes()
+            let sure = c.has("--confirm") || asks.passed is .Some(_)
+            let goes = sure && !dry
+            let r = core.seo.indexnow_submit(root, urls, .{ sure: sure && dry, dry })?
+            if goes {
+                // The same yes as in Studio: for these addresses, and for the services that hear about them.
+                let parts: Map<str, str> = Map.new()
+                parts.insert("pages", std.text.join(r.urls, "\n"))
+                parts.insert("key file", r.key_location.clone())
+                parts.insert("goes to", "Bing, Yandex or Yep, which tell each other")
+                let yes = core.gate.Ask {
+                    place: .Project { root: root.clone() }, subject: "seo indexnow submit", kind: .Sends
+                    say: "Shall I tell the search engines Bing, Yandex and Yep that ${if r.urls.len() == 1 { "this page" } else { "these ${r.urls.len()} pages" }} changed? It is free."
+                    about: ["${r.urls.len()} changed page${if r.urls.len() == 1 { "" } else { "s" }} of ${r.host}, for IndexNow"]
+                }.granted(asks, { => .Ok(core.gate.Seen { leaves: [.{ what: "changed pages of ${r.host}", parts: parts.clone() }] }) })?
+                let sent = try core.seo.indexnow_submit(root, urls, .{ sure: true })
+                yes.came(match sent { .Ok(s) => s.message.clone(), .Err(no) => no.message.clone() })
+                r = sent?
+            }
+            if r.submitted {
                 let _v = (try core.seo.save_indexnow_verified(root, .{ host: r.host.clone(), key_location: r.key_location.clone(), status: "found", message: r.message.clone() })).ok()
             }
-            .{ json: json(r), display: .Some(r.message.clone()), help: if r.needs_confirm is .Some(_) { ["mktg seo indexnow submit --urls ... --confirm --json"] } else { [] } }
+            .{ json: json(r), display: .Some(r.message.clone()), help: if r.needs_confirm is .Some(_) { ["mktg seo indexnow submit --urls ... ${core.gate.WITH_YES} --json"] } else { [] } }
         }
         _ => fail core.invalid("Unknown indexnow action: '$action'", ["Use one of: setup, check, submit"])
     }
@@ -215,7 +233,7 @@ priv fn links(c: mktg.call.Call, word: Option<str>) -> mktg.output.Done needs { 
 
 // --- What is there
 
-priv fn overview(root: str) -> mktg.output.Done needs { Outside, ground.db.Sqlite } fails { core.Refusal } {
+priv fn overview(root: str) -> mktg.output.Done needs { server.table.Inside, Outside, ground.db.Sqlite } fails { core.Refusal } {
     let prices = core.seo.prices(root)?
     let l = core.seo.look(root, prices)?
     let db_path = core.studio.file(root)
@@ -225,16 +243,20 @@ priv fn overview(root: str) -> mktg.output.Done needs { Outside, ground.db.Sqlit
     let steps = core.areas.next_steps(root, mktg.place.home(), .Some("seo"))
     let k = l.kept
     let out: Vec<str> = [k.site.clone() ?? "No site yet", if k.better.why == "" { k.better.say.clone() } else { "${k.better.say}. ${k.better.why}" }]
+    out.append_cloned(k.missed)
     if k.regressions.len() > 0 { out.push("\nRegressions\n${rows(["  [${r.severity}] ${r.kind}: ${r.summary}" for r in k.regressions])}") }
     if k.alerts.len() > 0 { out.push("\nSearch alerts\n${rows(["  [${a.state}] ${a.kind}: ${a.summary}" for a in k.alerts])}") }
     if steps.get_view(0) is .Some(top) { out.push("\nNext: ${top.ask}\n  ${top.why}") }
-    if k.meanwhile is .Some(free) { out.push("\nMeanwhile, free: ${free.say}\n  ${free.why}") }
+    // The repair stands above already, and this is what it did not wait for.
+    if k.meanwhile is .Some(free) {
+        out.push(if steps.get_view(0) is .Some(top) && top.area == "seo" && k.next is .Some(wait) { "\nWhen you have time: ${wait.say}\n  ${wait.why}" } else { "\nMeanwhile, free: ${free.say}\n  ${free.why}" })
+    }
     if k.near.len() > 0 { out.push("\nAlmost there\n${rows(["  ${core.say.commas(r.place)}  ${r.words}" for r in k.near])}") }
     if k.places.len() > 0 { out.push("\nYour searches\n${rows(["  ${at(r.place)}  ${r.words}  ${r.change}" for r in k.places])}") }
     if k.ideas.len() > 0 { out.push("\nWorth going after\n${rows(["  ${i.words}  ${number(i.volume)}" for i in k.ideas])}") }
     let payload = l.json(prices)
     if steps.get_cloned(0) is .Some(top) { payload = core.shape.with(payload, "today", ground.js.of(top)) }
-    let help: Vec<str> = [core.areas.to_type(s.how) for s in steps]
+    let help: Vec<str> = [mktg.do.to_type(s.how) for s in steps]
     .{ json: ground.js.compact(payload), display: .Some(std.text.join(out, "\n")), help }
 }
 
@@ -270,7 +292,7 @@ priv fn each(c: mktg.call.Call, name: str) -> Vec<str> {
 priv fn set(c: mktg.call.Call) -> mktg.output.Done needs { Outside } fails { core.Refusal } {
     let (root, dry) = (c.shared.cwd.clone(), c.shared.dry)
     let wanted = core.seo.Wanted {
-        site: c.text("--site"), country: c.text("--country"), follow: each(c, "--follow"), unfollow: each(c, "--unfollow"), beside: each(c, "--beside"), not_beside: each(c, "--not-beside")
+        site: c.text("--site"), country: c.text("--country"), no_search_console: c.has("--no-search-console"), follow: each(c, "--follow"), unfollow: each(c, "--unfollow"), beside: each(c, "--beside"), not_beside: each(c, "--not-beside")
     }
     // Everything is looked at before the first thing is written.
     let would = core.seo.change(root, wanted, true)?
@@ -476,6 +498,15 @@ priv fn local_config_from_call(c: mktg.call.Call, root: str) -> core.seo.LocalGr
     }
 }
 
+/// The saved grid, when the command names none and describes none.
+priv fn local_grid_meant(c: mktg.call.Call, root: str, action: str) -> core.seo.LocalGridConfig needs { std.sys.Fs } fails { core.Refusal } {
+    if ["--id", "--keyword", "--business", "--place-id", "--cid", "--lat", "--lng", "--size", "--radius", "--lang"].any({ flag => c.has(flag) }) { return local_config_from_call(c, root)? }
+    let saved = core.seo.list_local_grid_configs(root)?
+    if saved.is_empty() { fail core.invalid("No local grid is saved yet", ["mktg seo local save --keyword \"<what people search for>\" --business \"<name on Google Maps>\" --lat <deg> --lng <deg>"]) }
+    if saved.len() > 1 { fail core.invalid("${saved.len()} local grids are saved. Name the one you mean", ["mktg seo local $action --id ${g.id}" for g in saved]) }
+    saved[0].clone()
+}
+
 const NO_LOCAL_KEY: str = "This scan asks DataForSEO, and no DataForSEO key is here"
 const LOCAL_KEY_WAY: str = "The person types the login and password of their DataForSEO account in Studio, on the page Sources, as login:password, and sets a monthly limit there. In a file it is DATAFORSEO_API_KEY in .env.local"
 priv fn local(c: mktg.call.Call, word: Option<str>) -> mktg.output.Done needs { Outside, ground.db.Sqlite } fails { core.Refusal } {
@@ -502,7 +533,7 @@ priv fn local(c: mktg.call.Call, word: Option<str>) -> mktg.output.Done needs { 
             .{ json: json(LocalStatus { grids: items }), display: .Some(std.text.join(lines, "\n")) }
         }
         "grid" => {
-            let cfg = local_config_from_call(c, root)?
+            let cfg = local_grid_meant(c, root, action)?
             let pts = core.seo.generate_local_grid(cfg)?
             let zoom = core.seo.local_grid_zoom(cfg.center_lat, cfg.radius_km)
             let scan = core.seo.latest_local_grid_scan(root, cfg.id) catch { core.Refusal { .. } => .None }
@@ -519,7 +550,7 @@ priv fn local(c: mktg.call.Call, word: Option<str>) -> mktg.output.Done needs { 
             .{ json: json(LocalRemovedOut { id: id.clone(), removed }), display: .Some(if removed { "Removed local grid '$id'" } else { "Local grid '$id' not found" }) }
         }
         "run" => {
-            let cfg = local_config_from_call(c, root)?
+            let cfg = local_grid_meant(c, root, action)?
             core.seo.validate_local_grid_config(cfg)?
             let zoom = core.seo.local_grid_zoom(cfg.center_lat, cfg.radius_km)
             let total_points = cfg.grid_size * cfg.grid_size

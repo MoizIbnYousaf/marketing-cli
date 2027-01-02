@@ -223,6 +223,46 @@ test "P0: mktg seo local run enforces spend cap, core.yes, valid coords, and ign
     }
 }
 
+/// The search engines, which take what they get.
+layer Line.TakesChangedPages: core.calls.Line {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } { .{ status: if r.url == "https://www.bing.com/indexnow" { 200 } else { 500 }, headers: [], body: [] } }
+}
+
+test "mktg seo indexnow submit asks the person, as Studio does, and --confirm alone sends nothing" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("indexnow-yes")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = tmp.path()
+        std.sys.Fs.make_dir_all("$at/shop")?
+        std.sys.Fs.make_dir_all("$at/home")?
+        assert said(at, ["seo", "set", "--site", "tide.example", "--json"])?.exit == 0
+        assert said(at, ["seo", "indexnow", "setup", "--json"])?.exit == 0
+        let submit: [str] = ["seo", "indexnow", "submit", "--urls", "https://tide.example/a,https://tide.example/b", "--json"]
+        let with_yes = submit.to_vec()
+        for word in ["--yes-by", "Sam", "--said", "yes, tell them"] { with_yes.push(word.clone()) }
+        let shown = said(at, submit)?
+        assert shown.exit == 0 && core.shape.yes(shown.v, "needsConfirm") && core.shape.said(shown.v, "hint").contains("--yes-by")
+
+        let asked = said(at, ["seo", "indexnow", "submit", "--urls", "https://tide.example/a,https://tide.example/b", "--confirm", "--json"])?
+        assert asked.exit == 2 && asked.code() == "NEEDS_YES" && !core.disk.exists("$at/shop/marketing/yes.json")
+        let leaves = core.shape.list(core.shape.child(core.shape.child(asked.v, "error"), "yes"), "leaves")
+        let parts = core.shape.child(leaves[0], "parts")
+        assert leaves.len() == 1 && core.shape.said(parts, "pages") == "https://tide.example/a\nhttps://tide.example/b"
+        for name in ["Bing", "Yandex", "Yep"] { assert core.shape.said(parts, "goes to").contains(name) }
+
+        let sent = provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "$at/home"), ("PATH", "/usr/bin:/bin")])?) } {
+            provide { core.Stock.None, Line.TakesChangedPages, core.calls.Kept, mktg.place.At(.Some(at.clone()), "$at/mktg", "", ""), std.sys.Dns.Cut } {
+                match run(with_yes, "$at/shop") {
+                    .Say(p) => Said { v: ground.js.or_null(p.text), exit: p.exit }
+                    _ => Said { v: .Null, exit: 255 }
+                }
+            }
+        }
+        assert sent.exit == 0 && core.shape.yes(sent.v, "submitted")
+        assert (core.disk.text_or_none("$at/shop/marketing/yes.json") ?? "").contains("yes, tell them")
+    }
+}
+
 /// Search Console with a key that is not valid any more, and GA4 that answers.
 layer Line.ConsoleShut: core.calls.Line {
     fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
@@ -287,13 +327,24 @@ test "P0: mktg outbox mark-sent binds --url into yes receipt and preserves --url
         assert leaves.len() == 1 && core.shape.said(core.shape.child(leaves[0], "parts"), "at") == live_url
 
         // 2. Passing --input without url alongside --url preserves --url and marks the post sent with that URL.
-        let sent = said(at, ["outbox", "mark-sent", id, "--url", live_url.clone(), "--input", "{\"said\":\"yes it is live on x\"}", "--json"])?
+        // Whose words they are has to be said: nobody is written down as "the owner".
+        let whose = said(at, ["outbox", "mark-sent", id.clone(), "--url", live_url.clone(), "--input", "{\"said\":\"yes it is live on x\"}", "--json"])?
+        assert whose.exit == 2 && whose.code() == "INVALID_ARGS" && core.shape.said(core.shape.child(whose.v, "error"), "message").contains("the name of the person who said yes")
+        let sent = said(at, ["outbox", "mark-sent", id, "--url", live_url.clone(), "--input", "{\"said\":\"yes it is live on x\",\"by\":\"Ana\"}", "--json"])?
         assert sent.exit == 0 && core.shape.said(core.shape.child(sent.v, "post"), "state") == "sent"
         assert core.shape.said(core.shape.child(sent.v, "post"), "url") == live_url
+        assert std.sys.Fs.read_text("$shop/marketing/yes.json")?.contains("\"who\": \"Ana\"")
     }
 }
 
-test "the yes to a search for companies says what it could cost" {
+/// treg, as far as it says that it knows the token.
+layer core.calls.Line.KnowsTheToken: core.calls.Line {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        if r.url.ends_with("/tools") { ground.web.Answer { status: 200, headers: [], body: std.bytes.of_str("{}") } } else { fail .Refused { why: "a test asked for ${r.url}" } }
+    }
+}
+
+test "the yes to a search for companies says what it could cost, and without a source nobody is asked for one" {
     provide { Machine } {
         let tmp = std.r#test.TempDir.with_prefix("leads-yes")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -301,7 +352,15 @@ test "the yes to a search for companies says what it could cost" {
         for folder in ["shop", "home/.mktg"] { ground.files.make_folder("$at/$folder", 0o777)? }
         ground.files.write_whole("$at/home/.mktg/spending.json", "{\"version\":1,\"limits\":{\"treg\":5.0},\"months\":{},\"open\":{},\"settled\":{}}")?
         provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "$at/home"), ("PATH", "/usr/bin:/bin"), ("TREG_TOKEN", "a-made-up-token")])?) } {
+            // treg does not answer, so there is nothing to buy and no yes to ask for.
             provide { core.Stock.None, core.calls.Line.Cut, core.calls.Kept, mktg.place.At(.Some(at.clone()), "$at/mktg", "", ""), std.sys.Dns.Cut } {
+                let none = match run(["leads", "find", "20 roasters in Ontario that sell online", "--json"], "$at/shop") {
+                    .Say(p) => Said { v: ground.js.or_null(p.text), exit: p.exit }
+                    _ => Said { v: .Null, exit: 255 }
+                }
+                assert none.exit == 3 && none.code() == "MISSING_DEPENDENCY" && !core.disk.exists("$at/shop/marketing/yes.json")
+            }
+            provide { core.Stock.None, core.calls.Line.KnowsTheToken, core.calls.Kept, mktg.place.At(.Some(at.clone()), "$at/mktg", "", ""), std.sys.Dns.Cut } {
                 let need = match run(["leads", "find", "20 roasters in Ontario that sell online", "--json"], "$at/shop") {
                     .Say(p) => Said { v: ground.js.or_null(p.text), exit: p.exit }
                     _ => Said { v: .Null, exit: 255 }

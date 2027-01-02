@@ -61,13 +61,14 @@ What goes public, reaches people, changes an account or costs money needs a yes 
 **What it does not do.** It cannot tell a true yes from an invented one. An agent that passes on words nobody said will be believed, and so will a program that types `yes` into a terminal. A program on the same computer that wants to lie can lie, or use your keys without mktg. The record then holds the words it claimed, so you can see them. Words that you wrote in the talk on Home are refused as a yes for a day, because the talk does not show what leaves. That stops an agent that takes them for one, and not an agent that puts them in other words.
 
 - A hash over everything that leaves decides whether a yes still holds. The record keeps short lines, and no email address of a recipient.
+- A yes counts only for what mktg has shown, and one that was refused stays refused: the command for the next one carries a code of what is shown now.
 - An approval in `marketing/growth.json` counts only on the computer where it was given. It carries a mark made with a key in `~/.mktg/yes/`, so a project from somebody else cannot bring its own.
 - A project's `.env.local` cannot set a standing yes, or say that a yes came from Studio.
 - A yes given in Studio goes along with the one command that Studio starts, and holds for no other.
 - What is the person's to do in Studio takes a yes from an agent by the same rule, and Activity shows their words. Five things take none and are only for the person in Studio: connecting an account with a key they type, letting posts go out without asking, a higher monthly limit, saying whether the CMO is right about something it doubts, and what they have seen.
 - Studio in a browser that is not connected refuses every yes, and what only the person may do, with `403 TERMINAL_ONLY` ([`blood/server/browser_policy.blood`](blood/server/browser_policy.blood)). That also covers a message to the CMO. See [A connected browser](#a-connected-browser).
 - `mktg seo`, `mktg aeo` and `mktg leads` spend inside a monthly limit instead. Only the person can raise it, in Studio, and without one nothing paid is asked. It is in `~/.mktg/spending.json`.
-- Scripts inside a skill, such as the Typefully one, are not `mktg` commands and ask for nothing.
+- The Typefully script inside the skill `social-campaign` is not an `mktg` command. It asks in the same way before it publishes, schedules, shares a link or changes a scheduled post, and writes into the same record. Deleting a draft there takes no yes.
 
 ## A connected browser
 

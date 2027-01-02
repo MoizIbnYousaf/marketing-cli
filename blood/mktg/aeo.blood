@@ -5,10 +5,10 @@ namespace mktg.aeo
 const NAMES: [str; 16] = ["questions", "try", "agree", "track", "ask", "paste", "save", "read", "look", "sources", "fixes", "brief", "compare", "report", "answers", "fanout"]
 const BARE: str = "mktg aeo --json"
 
-pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.local.Near, std.sys.Dns, std.tasks.Tasks } fails { core.Refusal } {
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { core.calls.Line, server.table.Inside, mktg.local.Near, std.sys.Dns, std.tasks.Tasks } fails { core.Refusal } {
     let settings = ["$name=$value" for (name, value) in std.sys.Env.vars()]
     provide {
-        core.Place.At(c.shared.cwd.clone(), mktg.place.home()), core.calls.Https, core.calls.Kept, core.sources.Settings.Of(settings), core.sources.Known.Here
+        core.Place.At(c.shared.cwd.clone(), mktg.place.home()), core.calls.Kept, core.sources.Settings.Of(settings), core.sources.Known.Here
     } { go(c, c.words.get_cloned(0), c.words.get_cloned(1))? } catch {
         core.growth.NotNow { why } => fail core.invalid(why, [BARE.clone()])
         _ => ?
@@ -24,7 +24,7 @@ priv fn input_of(step: str) -> str {
 }
 priv fn command_for(step: str) -> str { "mktg aeo $step --input '${input_of(step)}' --json" }
 
-priv fn go(c: mktg.call.Call, name: Option<str>, word: Option<str>) -> mktg.output.Done needs { mktg.seo.Outside } fails { core.Refusal, core.growth.NotNow } {
+priv fn go(c: mktg.call.Call, name: Option<str>, word: Option<str>) -> mktg.output.Done needs { server.table.Inside, mktg.seo.Outside } fails { core.Refusal, core.growth.NotNow } {
     let root = c.shared.cwd
     if name is .Some(n) && !NAMES.any({ one => one == n }) { fail core.invalid("Unknown step '$n'", ["Steps: ${std.text.join(NAMES.to_vec(), ", ")}", "Run mktg aeo --json to see the next one"]) }
     let now = core.aeo.now_here(root)?
@@ -35,7 +35,7 @@ priv fn go(c: mktg.call.Call, name: Option<str>, word: Option<str>) -> mktg.outp
         if step is "agree" | "track" | "save" { fail core.invalid("mktg aeo $step needs --input${if step == "save" { " or --from" } else { "" }}", if step == "save" { ["mktg aeo save --from .aeo/paste/<engine>.md --json", command_for(step)] } else { [command_for(step)] }) }
     }
     match step {
-        "questions" => .{ json: json(Questions { version: now.program.version, setup: now.program.agreed.clone(), proposed: now.program.proposed.clone(), notes: if now.program.proposed is .Some(s) { s.notes() } else { [] } }) }
+        "questions" => .{ json: json(Questions { version: now.program.version, setup: now.program.agreed.clone(), proposed: now.program.proposed.clone(), notes: if now.program.proposed is .Some(s) { s.notes() } else { [] }, next: if now.program.agreed is .None { .Some(now.next()) } else { .None } }), help: [now.next().command] }
         "read" => { let .Some(run) = now.last else { fail none_yet() } ; .{ json: json(core.aeo.to_read(root, run)), help: [command_for("read")] } }
         "try" => try_them(c, now, word)?
         "paste" => paste(c)?
@@ -56,7 +56,7 @@ priv fn none_yet() -> core.growth.NotNow { .{ why: "There are no answers yet" } 
 priv fn json<T: std.Json>(t: T) -> str { ground.js.compact(ground.js.of(t)) }
 
 @derive(std.Json)
-struct Questions { version: i64, setup: Option<core.aeo.Setup>, proposed: Option<core.aeo.Setup>, @std.Json(omit_empty) notes: Vec<str> = [] }
+struct Questions { version: i64, setup: Option<core.aeo.Setup>, proposed: Option<core.aeo.Setup>, @std.Json(omit_empty) notes: Vec<str> = [], @std.Json(omit_empty) next: Option<core.aeo.Next> = .None }
 @derive(std.Json)
 struct Compared { comparison: Option<core.aeo.Comparison>, @std.Json(omit_empty) why: Option<str> }
 
@@ -72,18 +72,20 @@ struct Stands {
     @std.Json(omit_empty) nobody: Option<core.aeo.Part> = .None, @std.Json(omit_empty) by_stage: Vec<core.aeo.Split> = [], @std.Json(omit_empty) by_buyer: Vec<core.aeo.Split> = [], @std.Json(omit_empty) passed: Vec<core.aeo.Passed> = []
     untracked: Vec<core.aeo.Untracked> = [], wrong: Vec<core.aeo.Wrong> = [], repeated: Option<core.aeo.Repeated> = .None, change: Option<str> = .None, fixes: Vec<str>, weekly: bool, next: core.aeo.Next
     @std.Json(omit_empty) also: Vec<core.aeo.Next> = []
+    /// A step of another part, such as the set-up, that can wait.
+    @std.Json(omit_empty) beside: Option<core.areas.TodayStep> = .None
 }
-priv fn show(c: mktg.call.Call, now: core.aeo.Now) -> mktg.output.Done needs { mktg.seo.Outside } fails { core.Refusal } {
+priv fn show(c: mktg.call.Call, now: core.aeo.Now) -> mktg.output.Done needs { server.table.Inside, mktg.seo.Outside } fails { core.Refusal } {
     let next = now.next()
-    let steps = core.areas.next_steps(c.shared.cwd, mktg.place.home(), .Some("aeo"))
-    if steps.get_cloned(0) is .Some(top) {
+    let now_first = core.areas.of_one(c.shared.cwd, mktg.place.home(), "aeo")
+    if now_first.first is .Some(top) {
         // The area names the same step in few words, and Studio's word for the yes to the questions is no command.
         let is_same = top.area == "aeo" && (top.how == next.bare() || (next.step == .Check && top.how == "aeo.agree"))
         if !is_same {
-            next = core.aeo.Next { who: top.who.clone(), say: top.ask.clone(), how: "Run the command and do what it says", why: .Some(top.why.clone()), command: core.areas.to_type(top.how), step: if top.area != "aeo" { next.step } else if top.how.starts_with("mktg aeo fixes") { .Fix } else { .Ask }, ..next }
+            next = core.aeo.Next { who: top.who.clone(), say: top.ask.clone(), how: "Run the command and do what it says", why: .Some(top.why.clone()), command: mktg.do.to_type(top.how), step: if top.area != "aeo" { next.step } else if top.how.starts_with("mktg aeo fixes") { .Fix } else { .Ask }, ..next }
         }
     }
-    let s = Stands { version: now.program.version, fixes: [], weekly: now.program.weekly, next: next.clone(), also: core.aeo.free_today(c.shared.cwd, now)? }
+    let s = Stands { version: now.program.version, fixes: [], weekly: now.program.weekly, next: next.clone(), also: core.aeo.free_today(c.shared.cwd, now)?, beside: now_first.beside.clone() }
     for f in now.fixes { if s.fixes.len() < 3 { s.fixes.push(f.name.clone()) } }
     // With an earlier check there is always a sentence about it, also when nothing can be put side by side.
     if now.comparison is .Some(one) { s.change = .Some(one.say.clone()) } else if now.runs.len() > 1 { s.change = now.why_no_comparison() }
@@ -103,7 +105,7 @@ priv fn show(c: mktg.call.Call, now: core.aeo.Now) -> mktg.output.Done needs { m
     }
     let help: Vec<str> = [next.command.clone()]
     for one in s.also { help.push(one.command.clone()) }
-    .{ json: json(s), display: .Some("${in_terminal(c, next)}${for_nothing(c, s.also)}"), help }
+    .{ json: json(s), display: .Some("${in_terminal(c, next)}${for_nothing(c, s.also)}${if s.beside is .Some(b) { "\n  ${b.ask}\n  ${c.shared.dim(core.areas.to_type(b.how))}\n" } else { "" }}"), help }
 }
 /// What can be done beside it today, without a paid source.
 priv fn for_nothing(c: mktg.call.Call, also: Vec<core.aeo.Next>) -> str {
@@ -193,6 +195,7 @@ priv fn ask(c: mktg.call.Call, now: core.aeo.Now) -> mktg.output.Done needs { mk
     if c.has("--limit") { fail core.invalid("--limit goes with --own. What is paid has a limit for each month instead, which the person sets in ${core.spending.WHERE_LIMITS}", ["mktg aeo ask --own claude --limit 5 --dry-run --json", ASK_PRICE.clone()]) }
     let yes = core.aeo.Approved { most: if c.text("--most") is .Some(sums) { core.aeo.approved_from(sums)? } else { Map.new() }, check: c.text("--check") }
     let plan = core.aeo.plan_ask(now.program, s, now.runs, now.today, only, c.has("--top"))?
+    if c.has("--due") && now.is_cut_short() && !plan.can_ask() { return saved(c, "The weekly check has asked what can be asked from here. ${core.say.count(now.left, "answer is", "answers are")} still missing${if plan.list.say.is_empty() { "" } else { ". ${plan.list.say}" }}", now) }
     let go_on = "mktg aeo ask${asked_for(c, only)} --confirm ${plan.list.yes()} --json"
     if c.shared.dry { return .{ json: json(plan.list), help: if plan.can_ask() { [go_on] } else { nobody_to_ask(now, only, plan.list.prices)? } } }
     if plan.list.left == 0 { fail core.growth.NotNow { why: "There is nothing left to ask here in the check of ${plan.list.check}" } }

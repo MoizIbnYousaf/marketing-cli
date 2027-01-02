@@ -26,6 +26,18 @@ Pass `--karma`, `--account-days`, `--project-days`, `--windows` and `--apps` whe
 | r/MacApps | Wiki rules repeat the main-feed baseline | https://www.reddit.com/r/macapps/wiki/rules | 2026-12-31 |
 | Hacker News | Show HN title begins with "Show HN". The thing must be tryable. No generated text. No uppercase or exclamation in titles. Do not ask for votes | https://news.ycombinator.com/showhn.html and https://news.ycombinator.com/newsguidelines.html | 2026-12-31 |
 
+## A community that is not in the list
+
+`mktg community check` then answers `NOT_FOUND`. Read the place itself: the rules beside its posts, its wiki, and the posts pinned at the top. Reddit refuses many page readers, so use the browser, or ask the owner to copy the rules. Write down, with the link and the day:
+
+- [ ] May you show something you made at all? Only on one day, only in a weekly thread, or after a moderator said yes?
+- [ ] How old must the account be, and how much karma does it need?
+- [ ] Is a label (flair) or a form of title asked for?
+- [ ] May the post have a link? Must it say that you made it?
+- [ ] Is AI-written text banned? Then the owner writes it alone.
+
+Nothing found about showing your own work? Ask the moderators in a message, and wait for the answer. Show the owner what you found together with the draft.
+
 ## What the check cannot do
 
 It does not open Reddit or Hacker News. It does not know karma or account age unless you pass them. It cannot prove who wrote a sentence. When a community bans AI-written text, the check warns, and fails only if `--ai-written` is set.

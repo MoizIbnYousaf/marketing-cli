@@ -9,6 +9,8 @@ pub struct Posting {
     pub stuck: Vec<(Post, str)>
     /// Those whose day has come, and that wait for the person to press: they send them themselves, or sign in first.
     pub theirs: Vec<Post>
+    /// Those that wait for their time and cannot leave then, because nobody recorded that a file may go there.
+    pub held_up: Vec<(Post, str)>
     /// Posts that nobody can read any more, of any project: which one, their files do not say.
     pub damaged: Vec<str>
     pub timer: Option<Timer>
@@ -39,6 +41,9 @@ pub fn posting(home: str, root: str) -> Posting needs { std.sys.Clock, std.sys.F
         }
     }
 
+    let held_up: Vec<(Post, str)> = []
+    for p in mine { if p.state is .Scheduled | .SignIn && core.rights.problem_of(here, p.platform, p.draft) is .Some(why) { held_up.push((p.clone(), why)) } }
+
     let used: Vec<str> = [p.account.id.clone() for p in mine]
     let channels = core.disk.json_or_null("$here/marketing/channels.json")
     for place in core.shape.names(channels) {
@@ -50,7 +55,7 @@ pub fn posting(home: str, root: str) -> Posting needs { std.sys.Clock, std.sys.F
     for a in core.accounts.all(home) catch { core.Refusal { .. } => [] } {
         if used.contains(a.id) && !theirs.view_of().any({ p => p.account.id == a.id }) && a.ending(mine) is .Some(e) && e.is_worth_a_word() { endings.push(e) }
     }
-    .{ mine, stuck, theirs, damaged: all.damaged.clone(), timer, endings }
+    .{ mine, stuck, theirs, held_up, damaged: all.damaged.clone(), timer, endings }
 }
 
 priv fn Post.trouble(p: Post) -> Option<str> {
@@ -62,14 +67,32 @@ priv fn Post.trouble(p: Post) -> Option<str> {
     }
 }
 
+/// A post that a run could not send, for the corner of the screen. Nothing for one that needs nobody.
+pub fn corner_note(platform: str, account: str, state: State) -> Option<str> {
+    let says = match state { .Failed => "did not go out", .Unclear => "may be out", .Late => "is late", .SignIn => "waits for you to sign in again", _ => return .None }
+    .Some("The $platform post for $account $says. Ask your agent, or open Marketing Studio.")
+}
+const MOST_NOTES: u64 = 3
+/// Puts them there: whoever did the sending, the person hears of a post that did not go out.
+pub fn note_in_the_corner(all: Vec<str>) needs { std.sys.Process } { for i in 0..std.num.min(all.len(), MOST_NOTES) { core.timer.notify("A post needs you", all[i]) } }
+
 /// One line for each thing that waits for a person, the most urgent first.
-pub fn needs(home: str, root: str) -> Vec<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { core.Refusal } {
+pub fn needs(home: str, root: str) -> Vec<str> needs { Both } fails { core.Refusal } {
     let now = posting(home, root)?
     let out: Vec<str> = [p.told(says) for (p, says) in now.stuck]
+    for l in core.studio.left(home, root)? { out.push(l.told("mktg studio --json")) }
+    let old = [p.clone() for p in now.theirs if p.is_day_over() && p.opened_at is .None]
+    old.sort_by({ a, b => a.leaves_at().cmp(b.leaves_at()) })
+    if old.len() > 1 { out.push("${old.len()} posts still wait for the person to press, the first since ${core.areas.on_day(old[0].send_at)}. Ask once if they should still go out: mktg outbox --json") }
     for p in now.theirs {
+        // Opened a second time it could go out twice.
+        if p.opened_at is .Some(at) { out.push("The ${p.platform} post was opened for the person on ${core.areas.at_time(at)}. Ask if it is out, then: mktg outbox mark-sent ${p.id} --json"); continue }
+        if p.is_day_over() && old.len() > 1 { continue }
         let how = if p.state == .Yours { "sends it themselves" } else if p.is_nobodys() { "has to connect the place first" } else { "has to sign in again as ${p.account.name} first" }
-        out.push("It is the day of the ${p.platform} post, and the person $how: ${p.leads_on()}")
+        let day = if p.is_day_over() { "The ${p.platform} post of ${core.areas.on_day(p.send_at)} still waits" } else { "It is the day of the ${p.platform} post" }
+        out.push("$day, and the person $how: ${p.leads_on()}")
     }
+    for (p, why) in now.held_up { out.push("The ${p.platform} post for ${core.areas.at_time(p.send_at)} has its yes and would not leave. $why") }
     for id in now.damaged { out.push(unreadable(home, id)) }
     if now.timer is .Some(t) { out.push("${t.says}. ${if t.broken { "Do it with" } else { "Ask the person, then" }}: $TURN_ON") }
     for e in now.endings { out.push(e.line()) }
@@ -89,16 +112,67 @@ priv fn timer_of(home: str, waiting: [Post]) -> (Option<Timer>, bool, Option<i64
     (.Some(.{ broken: false, says: "Posts are waiting and the timer is off, so they only go out while Studio is open" }), false, last)
 }
 
-/// For whoever closes Studio, and for an agent that leaves: the next post of this project that would stay here then.
-/// `.None` when none waits, or the timer sends it.
-pub fn stays_behind(home: str, root: str) -> Option<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { core.Refusal } {
-    let first: Option<Post> = .None
-    for p in posting(home, root)?.mine { if p.state == .Scheduled && (first is .None || (first is .Some(f) && p.leaves_at() < f.leaves_at())) { first = .Some(p.clone()) } }
-    let .Some(p) = first else { return .None }
+/// What the outbox and the posts of Studio are read with.
+pub bundle Both = { ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process }
+
+/// For whoever closes Studio, and for an agent that leaves: the posts of this project that stay here then, one line for
+/// each that only Studio can hand over, and one for the outbox. Nothing when none waits, or the timer sends them.
+pub fn stays_behind(home: str, root: str) -> Vec<str> needs { Both } fails { core.Refusal } {
+    let out = few([l.told("mktg studio") for l in core.studio.left(home, root)?])
+    if in_the_outbox(home, root)? is .Some((p, more)) {
+        out.push("${p.named()} waits until ${p.when()}$more. It goes out only while Studio is open, or with the timer on: $TURN_ON")
+    }
+    out
+}
+
+/// For whoever opens Studio: what waited here since it was closed, and what becomes of it now.
+pub fn waited_here(home: str, root: str) -> Vec<str> needs { Both } fails { core.Refusal } {
+    let out = few([l.goes_on() for l in core.studio.left(home, root)?])
+    if in_the_outbox(home, root)? is .Some((p, more)) {
+        let now = if p.is_late() { "missed its time, ${p.when()}$more. Studio asks if it may still go" } else if p.leaves_in() <= 0 { "goes out now. Its time was ${p.when()}$more" } else { "goes out at its time while Studio is open: ${p.when()}$more" }
+        out.push("${p.named()} $now")
+    }
+    out
+}
+
+/// The next one that the outbox holds for this project, and how many wait after it. `.None`: the timer sends them.
+priv fn in_the_outbox(home: str, root: str) -> Option<(Post, str)> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { core.Refusal } {
+    let waiting: Vec<Post> = [p.clone() for p in posting(home, root)?.mine if p.state == .Scheduled]
+    if waiting.is_empty() { return .None }
     let timer = core.timer.state(home)
     if timer.on && timer.problem is .None { return .None }
-    let at = core.areas.at_time(ground.dates.iso(std.time.Timestamp { ns: p.leaves_at() }))
-    .Some("A post for ${core.places.name(p.platform)} waits until $at. It goes out only while Studio is open, or with the timer on: $TURN_ON")
+    waiting.sort_by({ a, b => a.leaves_at().cmp(b.leaves_at()) })
+    let more = waiting.len() - 1
+    .Some((waiting[0].clone(), if more == 0 { "" } else { ", and ${core.say.count(more, "post", "posts")} after it" }))
+}
+priv fn Post.named(p: Post) -> str { "\"${core.say.one_line(p.draft.text, 50)}\" for ${core.places.name(p.platform)}" }
+priv fn Post.when(p: Post) -> str needs { std.sys.Clock } { core.areas.at_time(ground.dates.iso(std.time.Timestamp { ns: p.leaves_at() })) }
+
+const MOST_NAMED: u64 = 3
+priv fn few(all: Vec<str>) -> Vec<str> {
+    if all.len() <= MOST_NAMED { return all.clone() }
+    let out = all.slice(0, MOST_NAMED)
+    out.push("${core.say.count(all.len() - MOST_NAMED, "more post waits", "more posts wait")} for Studio too")
+    out
+}
+
+pub fn core.studio.Left.named(l: core.studio.Left) -> str { "Post ${l.post}, \"${core.say.one_line(l.title, 50)}\", for ${core.places.name(l.platform)}" }
+pub fn core.studio.Left.is_over(l: core.studio.Left) -> bool needs { std.sys.Clock } { core.posts.in_the_past(l.due) }
+/// While Studio is closed. `open`: how whoever reads it opens Studio.
+priv fn core.studio.Left.told(l: core.studio.Left, open: str) -> str needs { std.sys.Clock } {
+    let (who, at) = (l.named(), core.areas.at_time(l.due))
+    if l.cut_off { return "$who was on its way when Studio stopped. Open Studio, and it looks where the post is: $open" }
+    if l.again { return "$who has the yes to be tried again. Open Studio, and it goes out: $open" }
+    if l.is_over() { return "$who has the yes and did not go out: its time was $at. Open Studio, and it asks for a new time: $open" }
+    "$who has the yes for $at, and only Studio can hand it over. Open Studio before then: $open"
+}
+/// Now that Studio opens.
+priv fn core.studio.Left.goes_on(l: core.studio.Left) -> str needs { std.sys.Clock } {
+    let (who, at) = (l.named(), core.areas.at_time(l.due))
+    if l.cut_off { return "$who was on its way when Studio stopped. Studio looks now where it is" }
+    if l.again { return "$who is tried again now" }
+    if l.is_over() { return "$who did not go out while Studio was closed: its time was $at. Studio asks for a new one now" }
+    "$who waited for Studio. It goes out at its time: $at"
 }
 
 priv fn core.accounts.Ending.line(e: core.accounts.Ending) -> str needs { std.sys.Clock } {

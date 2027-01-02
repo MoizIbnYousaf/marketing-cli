@@ -1,5 +1,8 @@
 // Rows of numbers and dates: read from a CSV, written to one, and added up.
 
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+
 export function parseCsv(text) {
   const rows = [];
   let row = [];
@@ -38,6 +41,12 @@ export function toCsv(rows) {
     return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
   return [cols.join(','), ...rows.map(r => cols.map(c => esc(r[c])).join(','))].join('\n') + '\n';
+}
+
+// The folder of --out is often not there yet, such as teardowns/<domain>/.
+export function saveCsv(file, rows) {
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, toCsv(rows));
 }
 
 export const monthKey = d => d.slice(0, 7);

@@ -47,13 +47,15 @@ const IN_SETUP: [str; 4] = ["brand", "plan", "accounts", "notebook"]
 /// Every part, in the order of the brief. The Notebook rests on the numbers of the others, so it is read last.
 pub fn all(root: str, home: str) -> Vec<Area> needs { Reads } {
     let out = measured(root, home)
-    out.push(core.notebook.area(root, out).as_answered(root))
+    // Nobody can put the Notebook itself off: it asks about one part at a time.
+    out.push(core.notebook.area(root, out).as_answered(root, ground.by_name.ByName.new()))
     out
 }
 
 pub fn brief(root: str, home: str) -> Brief needs { Reads } {
     let (steps, areas) = in_brief(all(root, home), setup(root, home))
-    .{ project: core.say.one_line(core.start.name(root), 80), date: core.days.today(), today: steps, asked: provide { core.Place.At(root, home) } { asked(root) }, areas, formats: core.scorecard.brief_lines(root) }
+    let rests = areas.view_of().any({ a => a.area == "results" && (a.not_for_us is .Some(_) || a.later is .Some(_)) })
+    .{ project: core.say.one_line(core.start.name(root), 80), date: core.days.today(), today: steps, asked: provide { core.Place.At(root, home) } { asked(root) }, areas, formats: if rests { [] } else { core.scorecard.brief_lines(root) } }
 }
 
 pub fn in_brief(areas: [Area], lead: Option<TodayStep>) -> (Vec<TodayStep>, Vec<Area>) needs { std.sys.Clock } {

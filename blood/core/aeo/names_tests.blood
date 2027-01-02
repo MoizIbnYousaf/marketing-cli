@@ -55,11 +55,44 @@ test "other signs begin no name inside other words, and make none of everyday wo
 test "where the whole name needs its capitals, a shorter spelling in it is still found" {
     provide { Computer } {
         let cases: Vec<(str, str, str, str)> = [
-            ("Crumb & Co", "Crumb", "Try crumb and co for bread.", "crumb"), ("Crumb & More", "Crumb", "Bakeries like Crumb and more are good.", "Crumb"), ("Crumb & Co", "Crumb", "Try Crumb and Co.", "Crumb and Co")
+            ("Crumb & Co", "Crumb", "Try Crumb and co for bread.", "Crumb"), ("Crumb & More", "Crumb", "Bakeries like Crumb and more are good.", "Crumb"), ("Crumb & Co", "Crumb", "Try Crumb and Co.", "Crumb and Co")
             ("Salt & Pepper Grill", "Pepper Grill", "Try the salt and Pepper Grill.", "Pepper Grill"), ("Salt & Pepper Grill", "Pepper-Grill", "Try the salt and Pepper Grill.", "Pepper Grill")
             ("Crumb-More Bakery", "Crumb-More", "The Crumb More bakery.", "Crumb More")
         ]
         for (name, alias, text, words) in cases { assert found(text, .{ name: name.clone(), aliases: [alias.clone()] }) == words }
+    }
+}
+
+test "an everyday word in small letters is no name, until somebody types the name that way" {
+    provide { Computer } {
+        let cases: Vec<(Brand, str, str)> = [
+            (.{ name: "Gusto" }, "Sing it with gusto and joy.", ""), (.{ name: "Gusto" }, "Sing it with gusto, then pay with Gusto.", "Gusto"), (.{ name: "Gusto" }, "Try GUSTO.", "GUSTO")
+            (.{ name: "SAP" }, "The sap of a tree.", ""), (.{ name: "Gusto.com", domain: "gusto.com" }, "Sing it with gusto.", ""), (.{ name: "Gusto.com", domain: "gusto.com" }, "Use Gusto for payroll.", "Gusto")
+            (.{ name: "Crumb & Co", aliases: ["Crumb"] }, "Try crumb and co for bread.", "")
+            // Typed in small letters by the person, it is their name that way.
+            (.{ name: "gusto" }, "Try gusto for payroll.", "gusto"), (.{ name: "Gusto", aliases: ["gusto"] }, "Try gusto for payroll.", "gusto")
+            // No everyday word looks like these.
+            (.{ name: "HubSpot" }, "Try hubspot first.", "hubspot"), (.{ name: "Gusto", domain: "gusto.com" }, "Go to gusto.com for payroll.", "gusto.com"), (.{ name: "Harbor Coffee" }, "Try harbor coffee first.", "harbor coffee")
+        ]
+        for (b, text, words) in cases { assert found(text, b) == words }
+        // A question is typed, and whoever reads an answer says what its words mean.
+        let s = shop(looking(3))
+        s.brand.name = "Gusto"
+        assert asides(s).of("is gusto any good for payroll in the US?") is .Some(.You)
+        assert seen_as("Gusto", "For payroll pick gusto.", s.everyone()) is .Some(seen) && seen.name == "Gusto" && seen.at == 17
+        // A check of 0.19.1 is counted again. Where its words are away it stays as it is, unless no name is one word.
+        let tmp = std.r#test.TempDir.with_prefix("aeo")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let run = check("2026-12-01", s, [("chatgpt/q$i-1", Answer { names_by: .Some(IN_ANY_SIGNS), ..says(["Gusto"], .None) }) for i in 1..=2u64])
+        ground.files.write_whole("${tmp.path()}/${answer_file(run.id, "chatgpt/q1-1")}", "Sing it with gusto and joy.")?
+        let again = run.counted_again(tmp.path(), s)
+        assert again.answers.lookup("chatgpt/q1-1") is .Some(here) && here.names.is_empty() && here.is_counted_now()
+        assert again.answers.lookup("chatgpt/q2-1") is .Some(away) && away.names.len() == 1 && !away.is_counted_now()
+        s.brand.name = "Harbor Coffee"
+        assert run.counted_again(tmp.path(), s).answers.lookup("chatgpt/q2-1") is .Some(same) && same.is_counted_now()
+        let ten = shop(looking(10))
+        let before = check("2026-12-01", ten, [(key.clone(), Answer { names_by: .Some(IN_ANY_SIGNS), ..a.clone() }) for (key, a) in many("chatgpt", 10, 9)])
+        assert compare_runs([before, check("2026-12-08", ten, counted_now(many("chatgpt", 10, 1)))], ten, []) is .Some(c) && c.named.now.of == 0 && c.say.contains("An everyday word in small letters no longer counts as a name. 10 answers")
     }
 }
 

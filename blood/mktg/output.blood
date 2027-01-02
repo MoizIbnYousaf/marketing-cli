@@ -40,7 +40,14 @@ priv fn answer(d: Done, s: mktg.call.Shared) -> Printed fails { core.Refusal } {
     if s.fields.len() > 0 {
         let whole = ground.js.parse(with_help(d.json, d.help)) catch { std.json.Bad { .. } => fail broken() }
         // Whoever asks for a field gets the field, on a screen too.
-        return shown(ground.js.compact(mktg.fields.pick(whole, s.fields)?), .None, [], s, d.exit)?
+        let picked = mktg.fields.pick(whole, s.fields) catch { r => {
+            if s.reads { fail r }
+            // What was done stays done. A refusal would say that nothing was, and the next try would do it twice.
+            let p = shown(ground.js.compact(whole), .None, [], s, d.exit)?
+            p.warning = .Some("warning: this was done, so do not run it again. ${r.message}, so here is the whole answer. ${r.fixes[0]}")
+            return p
+        } }
+        return shown(ground.js.compact(picked), .None, [], s, d.exit)?
     }
     // On a screen the next commands stand below, once.
     shown(if s.json || s.format == .Toon { with_help(d.json, d.help) } else { d.json.clone() }, d.display, d.help, s, d.exit)?

@@ -19,6 +19,14 @@ test "patterns of the TypeScript program give what JavaScript gives" {
     assert where(r"<(script|style)\b[\s\S]*?<\/\1\s*>", "gi", "<STYLE>a</script></style >b") == "[<STYLE>a</script></style >]"
 }
 
+test "under the i flag the sets for words, spaces and lines are as JavaScript has them" {
+    assert where(r"\bsave\b \w+", "gi", "SAVE Ana, saved it, Save \u{17f}un, save \u{e9}t\u{e9}") == "[SAVE Ana]"
+    assert where(r"\W\S\D", "gi", "a K\u{212a} 1b") == "[ K\u{212a}][ 1b]"
+    assert where(r"\w", "giu", "\u{17f}\u{212a}\u{e9}") == "[\u{17f}][\u{212a}]"
+    assert where(r"\Bb.$", "gim", "ab\nABC\nbc\u{2028}xBy") == "[BC][By]"
+    assert where(r"^a\sb", "gim", "x\nA\u{a0}B") == "[A\u{a0}B]"
+}
+
 test "every match is replaced, also the empty ones" {
     let dash = of(r"[^\p{L}\p{N}]+", "gu")
     assert dash.replace_all("H\u{e4}rbor & Coffee", { _f => "-" }) == "H\u{e4}rbor-Coffee"

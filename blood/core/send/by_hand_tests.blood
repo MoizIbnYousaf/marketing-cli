@@ -28,3 +28,15 @@ test "paste instructions use this computer's chord, and never claim a copy that 
         }
     }
 }
+
+test "a place that shows no words alone asks for a photo first, and never just to paste" {
+    provide { std.os.Libc, std.sys.Host } {
+        let d = core.sending.Draft { text: "Two new teas.", media: [], options: std.json.object().finish() }
+        for id in ["instagram", "tiktok", "pinterest", "youtube", "linkedin"] {
+            let place = core.places.of(id) ?? fail core.not_found(id, [])
+            for here in [true, false] { assert words(place, d, here, .None).contains("so choose ") == (id != "linkedin") }
+        }
+        // One that has its video is not asked for another.
+        assert !words(tiktok()?, draft(), true, .None).contains("so choose ")
+    }
+}

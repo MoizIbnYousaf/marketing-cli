@@ -31,7 +31,7 @@ Read `brand/positioning.md`, `audience.md`, `landscape.md` and `learnings.md` wh
 Never start again from nothing. The person may have added names no search finds.
 
 1. `mktg compete scan --json` compares each watched page with the last look. `mktg compete watch <url>` adds one, `mktg compete list --json` shows them.
-2. It sees the title, the description and the headings of a page. **A price that changes in the text or in a table stays unseen.** So open each pricing page yourself on every update, and compare it with the line in the file.
+2. It compares the title, the description, the first 20 headings and every amount of money on the page: `New prices: $24`, `Prices gone: $19`. It does not know which plan an amount belongs to, and it does not see what a script draws after the page has loaded. So open a pricing page yourself when amounts changed, and when `mktg compete diff <url> --json` shows an empty `diff.current.prices`. Then compare it with the line in the file.
 3. Change only the lines that are no longer true, each with the new source and day. Keep the old price in the same line: "$14, was $12 until November".
 4. Say what changed and what it means for us, before you replace anything they wrote themselves.
 

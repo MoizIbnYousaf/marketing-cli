@@ -8,7 +8,7 @@ struct Rows { actions: Vec<Row> }
 
 pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.local.Near, server.table.Inside } fails { core.Refusal } {
     for name in c.flags.keys_view() {
-        if !["--list", "--as", "--confirm", "--json", "--yes-by", "--said"].any({ k => k == name }) { fail core.invalid("mktg studio do does not know $name", ["mktg studio do --help"]) }
+        if !["--list", "--as", "--confirm", "--json", "--yes-by", "--said", "--yes-to"].any({ k => k == name }) { fail core.invalid("mktg studio do does not know $name", ["mktg studio do --help"]) }
     }
     // `--json` in front of the input is the one that every command has, and left the input as a word.
     let words = c.rest()
@@ -22,15 +22,60 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.local.Near, serve
 
     let typed = words.get_cloned(1) ?? c.shared.input.clone() ?? "{}"
     let .Object { keys, values } = ground.js.or_null(typed) else {
-        fail core.invalid("The input is not a JSON object", ["mktg studio do $action --as <you> --json '{\"id\":7}'", "Text with quotes: put it in a file and use --input - < file.json"])
+        fail core.invalid("The input is not a JSON object", [typed_out(action) ?? "mktg studio do --list $action --json", "Text with quotes: put it in a file and use --input - < file.json"])
     }
+    let missing = missing_in(action, core.shape.names(ground.js.or_null(typed)), c)
+    if missing.len() > 0 { fail core.invalid("$action still needs ${std.text.join(missing, ", ")}", [typed_out(action) ?? "mktg studio do --list $action --json"]) }
     let body = std.json.object()
     if c.text("--as") is .Some(you) { body.push("agent", .Str { value: you }) }
     for i in 0..keys.len() { body.push(keys[i], values[i]) }
-    if c.yes().passed is .Some(p) { body.push("yesBy", .Str { value: p.by.clone() }); body.push("said", .Str { value: p.said.clone() }) }
+    if c.yes().passed is .Some(p) { body.push("yesBy", .Str { value: p.by.clone() }); body.push("said", .Str { value: p.said.clone() }); if p.to is .Some(code) { body.push("yesTo", .Str { value: code.clone() }) } }
     let said = mktg.local.call(mktg.local.Ask { method: "POST", path: at(action), body: .Some(body.finish()), dry: c.shared.dry, confirm: c.has("--confirm") }, c.shared.cwd)?
     .{ json: ground.js.compact(said) }
 }
+
+/// What the action cannot do without, all of it at once. An action that is not in this program is for Studio to judge.
+priv fn missing_in(action: str, given: Vec<str>, c: mktg.call.Call) -> Vec<str> needs { ground.cmem.CMemory, server.table.Inside } {
+    let out: Vec<str> = []
+    for x in server.table.read().actions {
+        if x.name != action { continue }
+        if c.text("--as") is .None && !given.contains("agent") { out.push("--as with your own name") }
+        for k in must(ground.js.ours(x.line)) { if !given.contains(k) { out.push(k.clone()) } }
+    }
+    out
+}
+priv fn must(a: std.json.Value) -> Vec<str> { [k.clone() for k in core.shape.texts(core.shape.child(a, "input"), "required") if !["agent", "yesBy", "said"].any({ own => own == k })] }
+
+/// The whole command, with a place for each field that it needs. `.None`: only the person can do it, in Studio.
+priv fn typed_out(name: str) -> Option<str> needs { ground.cmem.CMemory, server.table.Inside } {
+    for x in server.table.read().actions { if x.name == name { return whole(ground.js.ours(x.line)) } }
+    .None
+}
+/// A step of the brief to type as it stands: an action of Studio with its whole command.
+pub fn to_type(how: str) -> str needs { ground.cmem.CMemory, server.table.Inside } {
+    if how.starts_with("mktg ") { how.clone() } else { typed_out(how) ?? core.areas.to_type(how) }
+}
+priv fn whole(a: std.json.Value) -> Option<str> needs { ground.cmem.CMemory, server.table.Inside } {
+    let .Some(command) = core.shape.text(a, "command") else { return .None }
+    let start = "mktg studio do ${text(a, "name")}"
+    if !command.starts_with(start) {
+        // What an agent cannot do itself names the action that it can.
+        let other = ground.text.without_start(command, "mktg studio do ")
+        return if other == command { .Some(command) } else { .Some(typed_out(other.split(" ")[0]) ?? command) }
+    }
+    let fields: Vec<str> = []
+    for k in takes_first(must(a)) {
+        let blank = match core.shape.said(core.shape.child(core.shape.child(core.shape.child(a, "input"), "properties"), k), "type") { "string" => "\"<$k>\"", "array" => "[<$k>]", "object" => "{<$k>}", _ => "<$k>" }
+        fields.push("\"$k\":$blank")
+    }
+    .Some("$start --as <you>${if fields.is_empty() { "" } else { " --json '{${std.text.join(fields, ",")}}'" }}${ground.text.without_start(command, start)}")
+}
+/// One action as it stands in the list, with its whole command.
+priv fn with_whole(line: str) -> str needs { ground.cmem.CMemory, server.table.Inside } {
+    let a = ground.js.ours(line)
+    if whole(a) is .Some(command) { ground.js.compact(core.shape.with(a, "command", ground.js.of(command))) } else { line.clone() }
+}
+priv fn takes_first(all: Vec<str>) -> Vec<str> { let out: Vec<str> = [k.clone() for k in all if k == "id"]; for k in all { if k != "id" { out.push(k.clone()) } }; out }
 
 priv fn at(name: str) -> str {
     let path = "/api/actions/"
@@ -46,7 +91,7 @@ pub fn rows() -> Vec<Row> needs { ground.cmem.CMemory, server.table.Inside } {
         let a = ground.js.ours(x.line)
         out.push(Row {
             name: text(a, "name"), who: text(a, "who"), does: text(a, "does"), takes: takes(a), undo: core.shape.text(a, "undo")
-            confirm: core.shape.yes(a, "confirm"), command: core.shape.text(a, "command")
+            confirm: core.shape.yes(a, "confirm"), command: whole(a)
         })
     }
     out
@@ -59,7 +104,7 @@ priv fn list(asked: Option<str>, c: mktg.call.Call) -> mktg.output.Done needs { 
     if word.contains(".") {
         let near: Vec<str> = []
         for x in server.table.read().actions {
-            if x.name == word { return .{ json: x.line.clone() } }
+            if x.name == word { return .{ json: with_whole(x.line) } }
             if x.name.split(".").get_cloned(0) == word.split(".").get_cloned(0) { near.push(x.name.clone()) }
         }
         fail core.not_found("Action '$shown'", [if near.len() > 0 { "Actions like it: ${std.text.join(near, ", ")}" } else { "mktg studio do --list --json" }])
@@ -76,7 +121,7 @@ priv fn list(asked: Option<str>, c: mktg.call.Call) -> mktg.output.Done needs { 
         let who = match r.who { "person" => if r.command is .Some(_) { "you, or the CMO with your yes" } else { "only you" }, "cmo" => "the CMO", _ => "you and the CMO" }
         lines.push("  ${c.shared.bold(mktg.help.padded(r.name, 18))} ${r.does} ${c.shared.dim("($who)")}")
     }
-    .{ json: std.json.encode(Rows { actions: some }), display: .Some(std.text.join(lines, "\n")), help: ["mktg studio do --list <name> --json shows every field of one"] }
+    .{ json: std.json.encode(Rows { actions: some }), display: .Some(std.text.join(lines, "\n")), help: ["mktg studio do --list <name> --json shows every field of one", "mktg studio do <name> --as <you> --json '{...}' does it"] }
 }
 
 /// The fields: `id` first, then what is needed, then what may be left out, with a `?`.
@@ -88,7 +133,7 @@ priv fn takes(a: std.json.Value) -> str {
     let must = core.shape.list(input, "required")
     if input.get_view("properties") is .Some(.Object { keys, .. }) {
         for k in keys.view_of() {
-            if ["agent", "yesBy", "said"].any({ own => own == k }) { continue }
+            if ["agent", "yesBy", "said", "yesTo"].any({ own => own == k }) { continue }
             if !must.any({ m => m.as_str() == .Some(k.clone()) }) { free.push("$k?") } else if k == "id" { ids.push(k.clone()) } else { needed.push(k.clone()) }
         }
     }

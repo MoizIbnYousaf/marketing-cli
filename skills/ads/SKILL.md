@@ -45,6 +45,8 @@ $49 a month, $6 to serve, 6 months to wait: a customer may cost $258
 At $2 a click, 1 in 129 has to buy. A fair try: 3 × 129 × $2 = $774
 ```
 
+**The price of a click** comes from Google's [Keyword Planner](https://support.google.com/google-ads/answer/7337243), in the owner's own Google Ads account: type what buyers would search and the place. Google asks for billing details before it shows anything, and the owner starts no campaign on the way. It is an estimate: take the higher end of a range. No number yet? Write MISSING, name this as the next step, and do the sum for $1, $3 and $8 a click.
+
 After that many clicks without one sale the ad or the page is very likely too weak for this price, and you may stop with a clear head. With half of the money you would only know that nothing happened. Can the owner not lose that amount? Then no ads, and say what to do with the time instead. For the clock behind this, see [payback-period.md](references/payback-period.md).
 
 ## Which File for Which Question
@@ -104,7 +106,7 @@ Before you audit an account, compare it or recommend a change to something that 
 
 - **"I could not check X" is another finding than "X is broken".** Count only what you looked at. An audit with a source missing is not complete, and says so.
 - **Search terms are a sample, and small numbers prove little.** Say how many clicks you can see out of all. Work out how many clicks one sale may cost before you call money wasted: [reading-google-ads-data.md](references/reading-google-ads-data.md).
-- **No negative keywords out of your head.** Without the report of search terms, ask for it and name none.
+- **No negative keywords out of your head.** On an account that runs, ask for the report of search terms, and without it name none. A new campaign has no report yet: it starts with the short starter list in [google-search-playbook.md](references/google-search-playbook.md), checked against what the business sells.
 - **Do not add up sales that were counted differently.** Seven days at Meta and thirty at Google stand side by side, without a total.
 - **A higher CPA is a question.** Look at the number of sales, the days until a sale shows, and whether the campaign is still learning, before you pause anything.
 - **End with facts, guesses, and MISSING.** A missing number is named, never estimated.
@@ -152,7 +154,7 @@ Is it running? Then it goes into the plan with `mktg grow move`, with the count 
 
 `mktg tool` reads `google-ads`, `meta-ads` and `ga4`. What changes or spends asks for the person's yes, with the amount. LinkedIn and TikTok have official APIs of their own.
 
-`treg` shows what others advertise and what a click costs, without an account of your own there: `treg catalog search "competitor ads"`, then `treg catalog get <id>` for the price, then a yes.
+`treg` shows what others advertise and what a click costs. It does not come with mktg: the person signs in at [treg.to](https://treg.to) and pays for each call out of a balance there. When `treg balance` answers: `treg catalog search "competitor ads"`, then `treg catalog get <id>` for the price, then a yes. With its token in Studio, `mktg seo ideas "<words>" --dry-run --json` says the price, and the answer has the price of a click as `cpc`. Without treg: Keyword Planner and the ad libraries.
 
 Nothing connected? Ask for an export or a picture of the account, and work from that. The public ad libraries of Meta, Google, LinkedIn and TikTok show what competitors run, free.
 

@@ -2,7 +2,8 @@
 // Free-source collection and analysis for a growth teardown. Node 18+, no dependencies.
 // Run with no arguments for usage.
 
-import { pathToFileURL } from 'node:url';
+import { realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { cmdAdoption } from './teardown/adoption.mjs';
 import { adLibraryLinks, cmdScAds } from './teardown/ads.mjs';
 import { cmdCompare } from './teardown/compare.mjs';
@@ -120,7 +121,8 @@ async function main() {
   console.log(JSON.stringify(result, null, 2));
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+// Node names this file by its real path. Some installers link the folder, so the path that was typed is another one.
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   main().catch(err => {
     console.log(JSON.stringify({ error: err.message }));
     process.exitCode = 1;

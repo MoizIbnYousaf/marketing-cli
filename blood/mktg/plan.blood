@@ -14,7 +14,7 @@ struct Count { health: core.assess.Health, count: u64 }
 @derive(std.Json)
 struct Last { @std.Json(rename: "type") kind: str, data: Count }
 
-pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { server.table.Inside, mktg.shell.Here } fails { core.Refusal } {
     let sub = c.words.get_cloned(0) ?? ""
     if !(sub is "" | "next" | "complete") { fail core.invalid("mktg plan does not know '$sub'", ["mktg plan [next|complete <task-id>]"]) }
     c.no_more_than(if sub == "complete" { 2 } else { 1 })?
@@ -39,9 +39,9 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fail
     .{ json: std.json.encode(a), help: if c.shared.json || c.shared.fields.len() > 0 { help } else { [] }, display: .Some(std.text.join(a.shown(c.shared), "\n")) }
 }
 
-priv fn task_of(s: core.areas.TodayStep, order: u64) -> core.tasks.Task {
+priv fn task_of(s: core.areas.TodayStep, order: u64) -> core.tasks.Task needs { ground.cmem.CMemory, server.table.Inside } {
     let category: core.tasks.Category = match s.area { "setup" => .Setup, "plan" => .Grow, "posts" => .Distribute, "brand" => .Populate, _ => .Execute }
-    .{ id: "${s.area}-${order + 1}", order, category, action: s.ask.clone(), command: core.areas.to_type(s.how), reason: s.why.clone() }
+    .{ id: "${s.area}-${order + 1}", order, category, action: s.ask.clone(), command: mktg.do.to_type(s.how), reason: s.why.clone() }
 }
 
 priv fn complete(c: mktg.call.Call, root: str) -> mktg.output.Done

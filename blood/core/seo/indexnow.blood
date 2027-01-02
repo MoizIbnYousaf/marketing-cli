@@ -1,5 +1,5 @@
 /// IndexNow: notify Bing, Yandex, and Yep when pages change on your own site. Free, with a host-verified key file and
-/// an explicit `--confirm` gate before anything leaves this computer.
+/// the yes of the person ([[core.gate]]) before anything leaves this computer.
 ///
 /// The endpoint list, key-file check statuses, and fallback order follow `src/server/features/indexnow/services/IndexNowService.ts`
 /// of OpenSEO (MIT, Copyright (c) 2026 Ben Senescu), see THIRD_PARTY_NOTICES.md.
@@ -176,7 +176,7 @@ pub fn indexnow_submit(root: str, raw_urls: [str], mode: Apply) -> IndexNowSubmi
             message: "Ready to submit ${urls.len()} URL${if urls.len() == 1 { "" } else { "s" }} for ${s.host} to IndexNow (Bing, Yandex, Yep). Free"
             needs_confirm: if mode.sure { .None } else { .Some(true) }
             dry_run: if mode.dry { .Some(true) } else { .None }
-            hint: if mode.sure { .None } else { .Some("Re-run with --confirm to submit these URLs to IndexNow") }
+            hint: if mode.sure { .None } else { .Some("Show the person these addresses, and once they said yes: the same command with ${core.gate.WITH_YES}") }
         }
     }
     let payload = std.json.object()

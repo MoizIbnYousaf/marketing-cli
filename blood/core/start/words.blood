@@ -13,18 +13,40 @@ fn tried(address: str, why: str) -> str { "I tried $address: ${core.say.sentence
 fn not_from_there(why: str, s: Source) -> str { "I could not read your site (${ground.text.without_end(why, ".")}), so this comes from ${s.noun()}." }
 priv fn cannot_read(place: str) -> str { "I cannot read $place from here. Tell me in one sentence what you sell, and to whom." }
 
+/// Where a fact is from that the person gave in this talk.
+const TOLD: str = "what you told me"
 /// What was read, as the person would call it.
-priv fn Source.noun(s: Source) -> str { if s.url is .Some(_) { "your site" } else if s.folder is .Some(_) { "your project" } else { "what you told me" } }
+priv fn Source.noun(s: Source) -> str { if s.url is .Some(_) { "your site" } else if s.folder is .Some(_) { "your project" } else { TOLD } }
 priv fn Source.stands(s: Source, from: str) -> str {
     if std.text.ascii_lower_str(from).contains("readme") { "in your README" } else if s.url is .Some(_) { "on your site" } else { "in your project" }
 }
 
-/// The first ten seconds: their own business, one good thing, and one thing worth fixing.
-fn first_look(c: Card, s: Source, fix: Option<str>, has_posts: bool, problem: Option<str>) -> str {
-    let about = if c.one_line is .Some(line) && line != "" { core.say.sentence(core.html.clip(line, 240)) } else { "" }
-    let lines: Vec<str> = [if s.said is .Some(_) && s.url is .None && s.folder is .None { "You told me: $about" } else { ground.text.trim("**${c.name}.** $about") }]
+/// Words that somebody wrote on a page, as they stand between quotation marks in a sentence that an agent says. They cannot
+/// end the quotation, and hold no code, tag or address.
+fn read_there(text: str, most: u64) -> str {
+    let bare = ground.rx.of(r"<[^<>]*>|\b(?:https?:\/\/|www\.)\S+", "gi").replace_all(core.html.plain(text, 2_000), { _ => " " })
+    let signs = ground.rx.of("[\"\u{201c}\u{201d}\u{201e}\u{ab}\u{bb}]", "gu").replace_all(ground.rx.of("[`*<>]", "g").replace_all(bare, { _ => "" }), { _ => "'" })
+    core.html.clip(ground.text.trim(ground.rx.of(r"\s+", "g").replace_all(signs, { _ => " " })), most)
+}
+/// A name has no room for a sentence: of a long one, what stands before its first stop.
+fn name_there(name: str) -> str {
+    let all = read_there(name, 200)
+    let first = if ground.text.units(all) > 40 { ground.rx.of(r"(?:[.:;!?|\u2013\u2014]| -)\s.*$", "u").replace_all(all, { _ => "" }) } else { all.clone() }
+    core.html.clip(if first == "" { all } else { first }, 60)
+}
+
+/// The line about the business. What they said themselves stands as it is, and what a page says in quotation marks.
+fn about_line(line: str, s: Source, is_theirs: bool) -> str {
+    if line == "" { return "" }
+    if is_theirs { return core.say.sentence(core.html.clip(line, 240)) }
+    "${if s.url is .Some(_) { "Your site" } else { "Your project" }} says: \"${core.say.sentence(read_there(line, 240))}\""
+}
+
+/// The first ten seconds: their own business, one good thing, and one thing worth fixing. `about`: from [[about_line]].
+fn first_look(c: Card, s: Source, about: str, fix: Option<str>, has_posts: bool, problem: Option<str>) -> str {
+    let lines: Vec<str> = [if s.said is .Some(_) && s.url is .None && s.folder is .None { "You told me: $about" } else { ground.text.trim("**${name_there(c.name)}.** $about") }]
     if problem is .Some(why) { lines.push(not_from_there(why, s)) }
-    if c.best_line is .Some(b) { lines.push("Your best line is already ${s.stands(b.from)}: \"${core.say.sentence(core.html.clip(b.text, 140))}\" I build on that.") }
+    if c.best_line is .Some(b) { lines.push("Your best line is already ${s.stands(b.from)}: \"${core.say.sentence(read_there(b.text, 140))}\" I build on that.") }
     if fix is .Some(one) { lines.push("One thing worth fixing: $one") }
     lines.push(if has_posts { "Who it is for comes next." } else { "Your first post comes next." })
     std.text.join(lines, "\n\n")

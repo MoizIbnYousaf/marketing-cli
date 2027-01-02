@@ -1,0 +1,33 @@
+/// A post that was left out does not come back as if it were new.
+namespace core.posts
+
+test "words that were left out are refused with the day and the reason, and changed ones or the old post itself are not" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let old = core.ready(["linkedin", "x"])?
+        let _ = skip(old.id, [], core.YOU)?
+        left_out_because(old.id, "Too pushy for us", core.YOU)?
+        assert core.stored("SELECT kind, text FROM post_events WHERE kind = 'skipped' ORDER BY id")? == "skipped left it out and kept it as an idea; skipped wrote down why: Too pushy for us"
+
+        let again = create(New { status: .Idea, ..core.draft(["x"]) }, false)?
+        let no = core.no((try ready(again.id, "cmo", .None, .None, false)))
+        assert no.contains("those of post ${old.id}") && no.contains("left out on ") && no.contains("because \"Too pushy for us\"")
+        // Changed words are another post.
+        let _ = update(again.id, Update { agent: "cmo", versions: .Some([Draft { platform: "x", text: "New teas, and no hurry" }]) }, false)?
+        let _ = ready(again.id, "cmo", .None, .None, false)?
+        // They want the old one after all.
+        let _ = ready(old.id, "cmo", .None, .None, false)?
+        assert core.stored("SELECT status FROM posts ORDER BY id")? == "needs_you; needs_you"
+        // Nobody left that one out any more, so its words are free again.
+        let third = create(New { status: .Idea, ..core.draft(["linkedin"]) }, false)?
+        let _ = ready(third.id, "cmo", .None, .None, false)?
+        // A yes that is taken back is no word against the post, until they say one.
+        let _ = approve(third.id, Yes { rev: third.rev }, core.YOU)?
+        let _ = skip(third.id, [], core.YOU)?
+        let fourth = create(New { status: .Idea, ..core.draft(["linkedin"]) }, false)?
+        let _ = ready(fourth.id, "cmo", .None, .None, false)?
+        left_out_because(third.id, "The price is wrong", core.YOU)?
+        let fifth = create(New { status: .Idea, ..core.draft(["linkedin"]) }, false)?
+        assert core.no((try ready(fifth.id, "cmo", .None, .None, false))).contains("because \"The price is wrong\"")
+    } }
+}

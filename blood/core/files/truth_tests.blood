@@ -213,3 +213,18 @@ test "a Retired section in the truth file is refused, not skipped" {
         assert t.retired == ["Coming soon: iPad app"] && copy_faults(t, [("marketing/a.md", "Now with an iPad app.")]).is_empty()
     }
 }
+
+test "a file with each heading that the help names is read, and no heading it names is refused" {
+    provide { std.os.Libc, std.sys.Host, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("truth")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let help = ""
+        let _ = read(tmp.path()) catch { core.Refusal { code, fixes, .. } => { assert code == "NOT_FOUND"; help = fixes[0].clone(); Truth {} } }
+        let text = ""
+        for f in ground.rx.of("## [A-Z][a-z]+", "g").all(help) { text.push("${f.text(help, 0)}\n\n- https://pennyledger.example\n\n") }
+        ground.files.write_whole("${tmp.path()}/$FILE", text)?
+        let t = read(tmp.path())?
+        assert t.sources.len() == 1
+        for facts in [t.pricing, t.plans, t.platforms, t.requirements, t.shipped] { assert facts.len() == 1 }
+    }
+}

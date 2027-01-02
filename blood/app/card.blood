@@ -91,13 +91,21 @@ priv fn waiting(s: Studio, mut v: ui.View<Msg>, post: Post, wide: f32) {
             where_line(s, mut v, post, shown, room, false)
             v.spacer("b", .Fill, .Fixed(8.0))
             if post.versions.get_view(shown) is .Some(version) { as_seen(s, mut v, post, version, room); underlined(s, mut v, post, version, room); since_you(s, mut v, post, version, room) }
-            if post.versions.get_view(shown) is .Some(version) { notes(mut v, look, version.notes) }
+            if post.versions.get_view(shown) is .Some(version) { careful(mut v, look, version.careful); notes(mut v, look, version.notes) }
             doubt_notes(s, mut v, s.doubts_on_post(post.id), room, ui.Insets { left: 12.0, top: 12.0, right: 0.0, bottom: 0.0 })
             let (line, press) = s.in_the_way(post)
             if line is .Some(line) { trouble(mut v, "stands", line, press, room, look.ink_2, look) }
             let (why, page) = s.trouble_of(post)
             if why is .Some(why) { trouble(mut v, "refused", why, page, room, look.bad, look) }
         }
+    }
+}
+
+/// What only they can let stand in these words: one that they ruled out, or a claim without a proof.
+pub fn careful(mut v: ui.View<Msg>, look: Look, all: Vec<str>) {
+    if all.len() == 0 { return }
+    v.col("careful", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: 12.0, top: 10.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        for i in 0..all.len() { paragraph(mut v, "line-$i", "${all[i]}.", look.bad) }
     }
 }
 

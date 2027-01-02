@@ -19,7 +19,7 @@ pub fn explained(r: core.Refusal) -> core.Refusal { core.Refusal { docs: .Some("
 
 /// What the skill still needs in this project.
 pub fn ready(r: core.skills.Registry, name: str, root: str) -> core.ready.Status needs { mktg.shell.Here } fails { core.Refusal } {
-    core.ready.of(name, r, core.skills.finder(mktg.place.home(), mktg.place.Package.root()), mktg.catalogs.all(root), root)?
+    core.ready.of(name, r, core.skills.finder_in(mktg.place.home(), mktg.place.Package.root(), root), mktg.catalogs.all(root), root)?
 }
 
 pub fn unknown(r: core.skills.Registry, asked: str) -> core.Refusal needs { ground.text.Icu } {

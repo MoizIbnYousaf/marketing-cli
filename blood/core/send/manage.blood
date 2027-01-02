@@ -77,6 +77,8 @@ priv fn put_back(home: str, id: str, not_out: Option<str>, shown: Option<Name>, 
         p.tries = 0
         p.next_try_at = .None
         p.detail = .None
+        p.again_at = .Some(core.now())
+        p.kept_back = .None
         .None
     } })?
 }
@@ -183,7 +185,7 @@ priv fn same_media(home: str, p: Post) -> bool needs { ground.files.Turns } {
 
 /// Take exactly one due post out of the automatic sender's hands. Hold the same two turns as
 /// retry and connect. Even a crash while opening the browser cannot put the post back in line.
-priv fn reserve_browser(home: str, id: str, project: str, dry: bool) -> (Post, str) needs { ground.files.Turns } fails { core.Refusal } {
+priv fn reserve_browser(home: str, id: str, project: str, dry: bool) -> (Post, str) needs { Looks } fails { core.Refusal } {
     if !is_there(home, id) { fail no_post(id) }
     let a = adding(home) catch { no => fail refused(no.why()) }
     defer a.release()
@@ -211,6 +213,7 @@ priv fn reserve_browser(home: str, id: str, project: str, dry: bool) -> (Post, s
     if twin(all.posts, id, p.campaign, p.platform, nobody(p.platform), p.draft) is .Some(same) {
         fail refused("Another copy of this post is in the outbox as ${same.id}. Check it first.")
     }
+    if p.again_at is .None { p.still_may() catch { No { why, .. } => fail refused(why) } }
     let who = browser_account(p)?
     if !same_media(home, p) { fail refused("An approved file is missing or changed. Review the post again.") }
     p.account = Name { id: p.platform.clone(), name: who }
@@ -223,7 +226,7 @@ priv fn reserve_browser(home: str, id: str, project: str, dry: bool) -> (Post, s
 }
 
 /// A single browser attempt. No account defaults, posting rules or sibling posts change.
-pub fn browser(home: str, id: str, project: str, dry: bool, tab: core.by_hand.Tab = .OpenNew) -> core.by_hand.Opened needs { ground.files.Turns, std.sys.Env, std.sys.Process } fails { core.Refusal } {
+pub fn browser(home: str, id: str, project: str, dry: bool, tab: core.by_hand.Tab = .OpenNew) -> core.by_hand.Opened needs { Looks, std.sys.Env, std.sys.Process } fails { core.Refusal } {
     if !dry && !ground.desktop.in_pane() { fail refused("Choose the Rex pane for Terminal Browser first. No post has moved.") }
     held(there(home, id)?)?
     let (p, page) = reserve_browser(home, id, project, dry)?

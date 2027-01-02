@@ -16,7 +16,7 @@ Notes from March 2026. The rules and forms change, so the live page wins. How th
 ## Submission Requirements
 - Title starting with "Show HN:" (factual, no marketing language, no caps/exclamation)
 - Link to live, try-able product (not a signup page or landing page)
-- First comment posted immediately after submission (your actual pitch)
+- First comment posted immediately after submission (your actual pitch), written by you
 - You must be the creator and present to discuss
 
 ## How to Submit
@@ -40,25 +40,19 @@ Score = (P-1)^0.8 / ((T+2)^1.8) * penalty_factor
 - `Show HN: I built [product] to [solve problem]` (personal, higher engagement)
 - No uppercase emphasis, no exclamation points, no superlatives (fastest, best, revolutionary)
 
-## First Comment Template
+## First Comment: Questions for the Owner
 
-The owner writes it, or at least rewrites it. A text that sounds like a machine is spotted there, and the thread is then about that.
+The owner writes the title, the post and every comment alone. The [guidelines](https://news.ycombinator.com/newsguidelines.html) say it twice: "Please don't put generated text in HN posts. Write your text yourself", and for comments "Don't post generated text or AI-edited text" (read 2027-01-01). So an agent hands over no draft, corrects no sentence, and writes no answers for the day either. It collects the facts, asks these, and the owner answers in the box at Hacker News, one or two sentences each:
 
-```
-Hi HN! [Name] here, been working on [Product] for [timeframe].
+1. Who are you, and how long have you worked on it?
+2. What does it do, in one sentence to a colleague?
+3. What was the problem, and why is it harder than it looks?
+4. How is it built? Which decision would surprise another developer?
+5. What does it do differently, in technical terms?
+6. What does not work yet, and what comes next?
+7. What would you like to hear from them?
 
-[One clear sentence: what it does.]
-
-[The problem and why it's harder than it looks. Be specific.]
-
-[How you built it. Stack, architecture, non-obvious decisions. 2-3 sentences minimum.]
-
-[What's different. Technical specifics, not marketing comparisons.]
-
-[Current status: beta/production, what's missing, what's next. Honesty builds trust.]
-
-Happy to answer questions about how it works or what we got wrong.
-```
+Useful to put beside it: versions, measured numbers with how they were measured, links to the code and the docs, and the hard questions that are likely to come.
 
 ## What the Audience Expects
 - **Deeply technical.** They spot outdated libraries, reinvented wheels, fake benchmarks.
@@ -72,8 +66,8 @@ Happy to answer questions about how it works or what we got wrong.
 - Never ask anyone to upvote. Period.
 - Don't coordinate friends to post supportive comments (community smells astroturfing).
 - Account that only posts own content gets flagged as promotional.
-- Reposting: OK if first post got little attention and it's been a year+. NOT OK if it had significant attention.
-- Write the post and the first comment yourself. HN guidelines ban generated text in posts and comments: https://news.ycombinator.com/newsguidelines.html (read 2026-12-31). Check a draft with `mktg community check <file> --to hn --json`.
+- Reposting: a small number of times is fine when the story got no significant attention in the last year or so. Otherwise it is buried as a duplicate. Do not delete it and post it again. [Their FAQ](https://news.ycombinator.com/newsfaq.html) (read 2027-01-01).
+- Generated or AI-edited text is banned in posts and comments, see above. `mktg community check <file> --to hn --json` looks at what the owner wrote. With `--ai-written` it fails: use that whenever an agent wrote any of it.
 
 ## The Second-Chance Pool
 If your post doesn't gain traction but is genuinely good:
@@ -97,7 +91,7 @@ If your post doesn't gain traction but is genuinely good:
 
 ## Launch Checklist
 - [ ] Title is factual, no marketing, starts with "Show HN:"
-- [ ] First comment written and ready to paste immediately
+- [ ] First comment written by the owner, without AI, and ready to paste immediately
 - [ ] Live demo works without signup
 - [ ] Pricing page is transparent
 - [ ] 4+ hours blocked for comment engagement

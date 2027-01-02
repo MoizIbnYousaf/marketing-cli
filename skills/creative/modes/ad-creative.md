@@ -10,7 +10,7 @@ Build high-converting paid ad creative packages for Meta, Google, LinkedIn, and 
    - `html`: Playwright composite using real SVG/PNG logos and local fonts at exact native pixel dimensions (best for exact brand fidelity and legible copy).
    - `gemini` / `higgsfield`: AI scene generation attaching locked assets as references (best for lifestyle scenes and backdrops, never for redrawing UI or logos).
    - `figma`: emit structured editable handoff spec when designers need layered files.
-4. **Native-size QA & pack (`mktg ad check --strict` -> `mktg ad pack`):** Put the path of each picture as `outputPath` of its concept in `ad-pack.json`; a concept without a picture fails the strict check. Check exact pixel dimensions, aspect ratio tolerance (`<= 2%`), unmodified SHA-256 pins, copy/claims/em-dash lints, and manual craft review. Output `legalApproval: "not-claimed"` and list required disclosures.
+4. **Native-size QA & pack (`mktg ad check --strict` -> `mktg ad pack`):** Put the path of each picture as `outputPath` of its concept in `ad-pack.json`; the other sizes go in a list `outputPaths`. A concept without a picture, or without one for each placement, fails the strict check. Check exact pixel dimensions, aspect ratio tolerance (`<= 2%`), unmodified SHA-256 pins, copy/claims/em-dash lints, and manual craft review. Output `legalApproval: "not-claimed"` and list required disclosures.
 
 ## Testing Matrix (Pick 3 to 4 Distinct Angles First)
 
@@ -27,8 +27,8 @@ Build high-converting paid ad creative packages for Meta, Google, LinkedIn, and 
 | Platform | Aspect / Size | Safe Zone & Rules |
 |---|---|---|
 | Meta Feed | `1080x1080` (1:1), `1080x1350` (4:5) | 4:5 wins vertical mobile real estate. Headline <= 40 chars, primary above fold <= 125 chars |
-| Reels | `1080x1920` (9:16) | Keep top 14%, bottom 35%, and right 15% free of critical text/CTAs. [Meta's Reels ads guide](https://www.facebook.com/gms_hub/share/reels_ads_guide_0823.pdf) reserves the bottom 35% |
-| Stories / TikTok | `1080x1920` (9:16) | Keep top 14%, bottom 20%, and right 15% free of critical text/CTAs |
+| Reels / Stories | `1080x1920` (9:16) | Keep top 14%, bottom 35%, and right 15% free of critical text/CTAs. Meta's ads guide for [Reels](https://www.facebook.com/business/ads-guide/update/video/instagram-reels) and [Stories](https://www.facebook.com/business/ads-guide/update/video/instagram-story) asks for the top and the bottom, and for 6% at each side (read 2027-01-01) |
+| TikTok | `1080x1920` (9:16) | Keep top 14%, bottom 20%, and right 15% free of critical text/CTAs |
 | LinkedIn Single Image | `1200x1200` (1:1), `1200x627` (1.91:1) | High-contrast B2B clarity, intro <= 150 chars above fold |
 | Google Display / PMax | `1200x628`, `1200x1200`, `960x1200` | Supply clean text-free images separately from headlines/logos |
 | Google Search RSAs | Text only | Defer to the `ads` skill (its RSA output spec) |

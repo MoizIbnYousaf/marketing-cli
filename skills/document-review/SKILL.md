@@ -16,7 +16,7 @@ Let the commands do the counting. They know the templates and how long each file
 
 ```bash
 mktg brand freshness --json           # each file: current, stale, template or missing, and who fixes it
-mktg brand evidence --strict --json   # claims marked as proven that name no source (exit 1 when there are any)
+mktg brand evidence --strict --json   # claims marked as proven without a source, files that name none at all, em dashes (exit 1 when there are any)
 mktg brand claims --json              # what may never be said, from landscape.md
 mktg brand truth check --json         # live site and copy against brand/product-truth.md, when that file exists
 ```

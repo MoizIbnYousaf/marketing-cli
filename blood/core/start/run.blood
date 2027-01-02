@@ -48,7 +48,7 @@ struct ReadAll { got: Option<Read> = .None, is_mute: bool = false, site_problem:
 /// What they told us counts like a page of theirs.
 priv fn facts_of(s: Source) -> core.about.Facts {
     let f = core.about.Facts {}
-    if s.said is .Some(said) { f.description = core.about.found(ground.text.first_units(said.split("\n")[0], 240), "what you told me") }
+    if s.said is .Some(said) { f.description = core.about.found(ground.text.first_units(said.split("\n")[0], 240), TOLD) }
     if s.url is .Some(url) { f.profiles = core.about.profiles_in([url.clone()], "the address you gave") }
     f
 }

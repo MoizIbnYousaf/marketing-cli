@@ -12,13 +12,13 @@ namespace core.posts
 // --- Leaving out
 
 /// A version that somebody else has, and that can be taken back there.
-priv struct Held {
+struct Held {
     platform: str, adapter: str, reference: str
     /// It did not go out, or the person says so: the outbox only lets go of it.
     over: bool
     not_out: Option<str>
 }
-priv struct Answered { held: Held, cancelled: bool, detail: str, now: Option<core.Waiting> = .None }
+struct Answered { held: Held, cancelled: bool, detail: str, now: Option<core.Waiting> = .None }
 
 /// Leaves a post out where nobody else has a part in it. `.None`: somebody has, and [[skip]] asks them.
 /// What still waited here does not leave any more, also while they are asked.
@@ -89,7 +89,7 @@ priv fn Saved.held(p: Saved, not_out: Vec<NotOut>, now: str) -> Vec<Held> {
 }
 
 /// Only what goes out from there. One that did not may stay in the outbox.
-priv fn Saved.held_there(p: Saved, now: str) -> Vec<Held> { [h.clone() for h in p.held([], now) if p.at(h.platform) is .Some(i) && p.versions[i].has_left()] }
+fn Saved.held_there(p: Saved, now: str) -> Vec<Held> { [h.clone() for h in p.held([], now) if p.at(h.platform) is .Some(i) && p.versions[i].has_left()] }
 
 /// What the outbox says to a cancel. It is only done when the post is cancelled now: one that is not
 /// tried any more may have gone out in an earlier try.
@@ -105,7 +105,7 @@ priv fn cancel_there(reference: str, not_out: Option<str>, dry: bool) -> core.Ou
 }
 
 /// `yes`: who decided it, for the record of the service.
-priv fn take_back_there(h: Held, yes: str, dry: bool) -> Answered needs { core.Sender } {
+fn take_back_there(h: Held, yes: str, dry: bool) -> Answered needs { core.Sender } {
     if h.adapter == "direct" {
         return match cancel_there(h.reference, h.not_out, dry) {
             .Done(_) => Answered { held: h.clone(), cancelled: true, detail: "" }
@@ -178,6 +178,11 @@ priv fn Saved.write_one(mut p: Saved, a: Answered, mut told: core.Told) needs { 
 }
 
 priv fn Saved.leave_out(mut p: Saved, by: str, mut told: core.Told) -> Post needs { core.World } fails { core.Refusal } {
+    p.becomes_an_idea(by, mut told)?
+    p.kept(mut told)?
+}
+/// Nothing of it goes out. The caller saves.
+fn Saved.becomes_an_idea(mut p: Saved, by: str, mut told: core.Told) needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
     let undo = remember(p, "leaving it out", if by == YOU { .None } else { .Some(by.clone()) })
     p.clear_approval()
     if p.due_at is .Some(_) { p.rev = next(p.rev)? }
@@ -187,8 +192,7 @@ priv fn Saved.leave_out(mut p: Saved, by: str, mut told: core.Told) -> Post need
     p.choices = []
     p.doing = .None
     p.set_undo(undo)
-    let _ = tell(p.id, by, "skipped", "left it out and kept it as an idea", .None, core.now(), mut told)?
-    p.kept(mut told)?
+    let _ = tell(p.id, by, "skipped", OUT, .None, core.now(), mut told)?
 }
 
 /// Nobody has to be asked. What a service has and does not give back is said, with its name. Anything
@@ -293,7 +297,7 @@ priv fn finish(id: i64, how: Ending, ask: core.Ask, mut told: core.Told) -> Ende
 }
 
 /// What the others said, written down. `false`: a part of it could not be stopped.
-priv fn bring_back(id: i64, before: Saved, answers: Vec<Answered>, mut told: core.Told) -> bool needs { core.World } fails { core.Refusal } {
+fn bring_back(id: i64, before: Saved, answers: Vec<Answered>, mut told: core.Told) -> bool needs { core.World } fails { core.Refusal } {
     let p = load(id)?
     for a in answers { p.write_one(a, mut told)? }
     p.wait_again(before)
@@ -371,11 +375,12 @@ priv fn took(id: i64, was: SavedVersion, w: core.Waiting, ask: core.Ask, mut tol
     p.kept(mut told)?
 }
 
-/// Without the change they asked for, when that is still open: they were asked.
+/// Without the change they asked for, when that is still open: they were asked. To one that only a rule let go, this is
+/// the first yes of their own.
 priv fn Saved.tried_again(p: Saved, platform: str, ask: core.Ask, mut told: core.Told) needs { core.World } fails { core.Refusal } {
     let settled = core.requests.settle(p.id, mut told)?
     let what = "sent the ${called(platform)} version again"
-    let _ = tell(p.id, messenger(ask), "action", if ask.in_their_words() is .Some(words) { "$words, and $what" } else if settled.len() > 0 { "$what, as it was" } else { what }, .None, core.now(), mut told)?
+    let _ = tell(p.id, messenger(ask), if is_by_rule(p.id)? { "approved" } else { "action" }, if ask.in_their_words() is .Some(words) { "$words, and $what" } else if settled.len() > 0 { "$what, as it was" } else { what }, .None, core.now(), mut told)?
 }
 
 /// Back in the queue under the yes it has. It leaves at once, and lets go of the old one first.

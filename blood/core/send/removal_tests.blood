@@ -49,7 +49,13 @@ test "an account goes after their yes to it and to what waits for it, once, and 
         assert later is .Some(r) && r.message.contains("Changed: @harbor.example on X: posts that wait for it.")
         assert (try remove(home, "x:1", typed("..."))).is_err() && ids(home)? == "x:1 x:2" && Gone.all().is_empty()
 
-        let gone = remove(home, "x:1", typed("yes, away with it"))?
+        // The same again is the yes that was refused. The one they give now carries the code of what they see now.
+        let asks = (try remove(home, "x:1", typed("yes, away with it"))).err()
+        let code = if asks is .Some(r) && r.yes is .Some(y) { y.code.clone() } else { "" }
+        assert code != "" && ids(home)? == "x:1 x:2"
+        let theirs = typed("yes, away with it")
+        theirs.passed = .Some(.{ by: "Ana", said: "yes, away with it", to: .Some(code) })
+        let gone = remove(home, "x:1", theirs)?
         assert !gone.dry_run && gone.waiting_posts == 2 && gone.removed.id == "x:1" && ids(home)? == "x:2" && Gone.all() == ["x:1 key of x:1"]
         let all = core.yes.all(.Computer { home: home.clone() })?
         assert all.len() == 1 && all[0].who == "Ana" && all[0].said == "yes, away with it" && all[0].about == ["Remove @harbor.example"] && all[0].outcome == "It is removed"

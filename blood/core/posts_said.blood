@@ -1,0 +1,76 @@
+/// What the words of a post say that only the person can let stand: what they ruled out with `mktg grow avoid`, what
+/// their notes on the market or their brand call wrong, and a claim without a proof. `mktg lint copy` finds the same.
+///
+/// A hit refuses nothing. It asks the person, also where a rule lets posts go, and stands beside the question, so that
+/// they say yes to it knowingly or not at all.
+namespace core.posts
+
+/// The rules, and what the project at one place rules out. Its files are read here, so never inside [[core.change]].
+pub struct Look { priv rules: core.lint.Rules, priv forbidden: core.lint.Forbidden, priv unread: Option<str> }
+
+pub fn look_at(root: str) -> Look needs { ground.text.Icu, std.sys.Fs } {
+    let forbidden = core.lint.forbidden(root) catch { r =>
+        // Nobody may think that it was looked at.
+        return Look { rules: core.lint.rules(), forbidden: core.lint.forbid([], []), unread: .Some("nobody could look up which words you ruled out: ${ground.text.without_end(r.message, ".")}") }
+    }
+    Look { rules: core.lint.rules(), forbidden, unread: .None }
+}
+
+/// Each of them in words for the person, which go on after "it needs your yes: ".
+pub fn Look.finds(l: Look, text: str) -> Vec<str> needs { ground.text.Icu } {
+    let out: Vec<str> = []
+    if l.unread is .Some(why) { out.push(why.clone()) }
+    for h in l.rules.for_the_person(text, l.forbidden) { let line = in_words(h); if !out.contains(line) { out.push(line) } }
+    out
+}
+priv fn in_words(h: core.lint.Hit) -> str {
+    let instead = if h.replacement == "" { "" } else { ". It should say: ${h.replacement}" }
+    match h.rule {
+        .RuledOutWord => "it says \"${h.phrase}\", which you ruled out"
+        .ClaimsBlacklist => "it says \"${h.phrase}\", which your notes on the market call wrong"
+        .BannedPhrase => "it says \"${h.phrase}\", which your brand rules out$instead"
+        .RetiredClaim => "it says \"${h.phrase}\", which your brand does not say any more$instead"
+        .MissingRequired => "it does not say \"${h.phrase}\", which your brand asks for"
+        _ => "it says this without a proof: \"${h.phrase}\""
+    }
+}
+
+/// Several of them as one line.
+pub fn in_a_line(found: [str]) -> str { std.text.join([if i == 0 { found[i].clone() } else { first_big(found[i]) } for i in 0..found.len()], ". ") }
+/// The same as sentences of their own.
+pub fn as_sentences(found: [str]) -> Vec<str> { [first_big(f) for f in found] }
+
+/// All that the public reads of one version.
+priv fn words_out(platform: str, title: str, text: str, options: std.json.Value, media: Vec<Media>, parts: Vec<Part>) -> str {
+    let out: Vec<str> = [text.clone()]
+    if platform == "youtube" { out.push(title.clone()) }
+    for p in parts { if p.platform == platform && p.text != text { out.push(p.text.clone()) } }
+    let said = said_in(options)
+    if said != "" { out.push(said) }
+    for m in media { if m.alt != "" { out.push(m.alt.clone()) } }
+    std.text.join(out, "\n")
+}
+/// The words in the choices for a place. Under whose name it goes out is none of them.
+pub fn said_in(options: std.json.Value) -> str { words_in(core.shape.picked(options, [n.clone() for n in core.shape.names(options) if n != "account"])) }
+fn Saved.finds(p: Saved, v: SavedVersion, l: Look) -> Vec<str> needs { ground.text.Icu } { l.finds(words_out(v.platform, p.title, v.text, v.options, p.media, p.parts)) }
+/// In everything that has not gone out yet.
+fn Saved.finds_all(p: Saved, l: Look) -> Vec<str> needs { ground.text.Icu } {
+    let out: Vec<str> = []
+    for v in p.versions { if !v.has_left() { for f in p.finds(v, l) { if !out.contains(f) { out.push(f.clone()) } } } }
+    out
+}
+
+/// What the person decides about now gets it beside its words. The files of the project are only read when there is one.
+fn with_care(move all: Vec<Post>) -> Vec<Post> needs { core.Place, ground.text.Icu, std.sys.Fs } {
+    if !all.any({ p => p.waits() }) { return all }
+    let look = look_at(core.Place.root())
+    for p in mut all { if p.waits() { p.take_care(look) } }
+    all
+}
+fn Post.with_care(move p: Post) -> Post needs { core.Place, ground.text.Icu, std.sys.Fs } { if p.waits() { p.beside(look_at(core.Place.root())) } else { p } }
+priv fn Post.waits(p: Post) -> bool { p.status is .NeedsYou | .Planned | .Failed }
+/// An agent gets it with its own post, whoever has it now.
+fn Post.beside(move p: Post, l: Look) -> Post needs { ground.text.Icu } { p.take_care(l); p }
+priv fn Post.take_care(mut p: Post, l: Look) needs { ground.text.Icu } {
+    for v in mut p.versions { v.careful = as_sentences(l.finds(words_out(v.platform, p.title, v.text, v.options, p.media, p.parts))) }
+}

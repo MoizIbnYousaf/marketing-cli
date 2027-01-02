@@ -23,6 +23,8 @@ For The App Pile of r/MacApps pass `--trust app-pile`: the account, flair and Tr
 
 r/MacOS, r/unixporn, r/mac, r/macsetups, r/commandline, r/MacApps, and Hacker News.
 
+Any other name answers `NOT_FOUND` and exits 1. Read that community's own rules. What to look for is in `skills/startup-launcher/references/community-rules.md`.
+
 Every rule in the answer carries `source` and `verified`. The same citations are in `skills/startup-launcher/references/community-rules.md`. Read on 2026-12-31. A live page wins when it disagrees.
 
 ## Schema

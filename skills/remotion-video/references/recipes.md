@@ -32,7 +32,7 @@ Best for paid social retargeting, founder updates, and newsletter embeds.
 - **Beat 3 (5 to 8s):** Single takeaway line explaining why the metric matters to the buyer.
 - **Beat 4 (8 to 10s):** Source footnote in readable size plus brand mark.
 
-Check contrast and safe margins on `1080x1920` mobile feeds (keep text out of the bottom 20% caption zone and right 15% action rail).
+Check contrast and safe margins on `1080x1920` mobile feeds (keep text out of the right 15% action rail and the caption zone at the bottom: 35% on Reels and Stories, as [Meta's ads guide](https://www.facebook.com/business/ads-guide/update/video/instagram-reels) says, and 20% on TikTok. One file for all of them keeps to 35%).
 
 ## Archetype 3: Captioned Founder Clip (20s to 60s)
 

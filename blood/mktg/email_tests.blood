@@ -1,0 +1,41 @@
+/// `mktg email` and `mktg seo local` as an agent calls them.
+namespace mktg.shell
+
+test "a newsletter for Resend passes the check as send-email tells people to write it" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("email-fields")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let a = tmp.path().clone()
+        std.sys.Fs.make_dir_all("$a/shop")?
+        ground.files.write_whole("$a/shop/march.html", "<p>Hi {{{contact.first_name|there}}}, the March menu is here.</p><p><a href=\"{{{RESEND_UNSUBSCRIBE_URL}}}\">Unsubscribe</a></p>")?
+        let fine = said(a, ["email", "qa", "--file", "march.html", "--json"])?
+        assert fine.exit == 0 && core.shape.yes(fine.v, "ok") && core.shape.texts(fine.v, "warnings")[0].contains("{{{RESEND_UNSUBSCRIBE_URL}}}")
+        ground.files.write_whole("$a/shop/receipt.html", "<p>{{{CUSTOMER}}}, you paid {{{TOTAL}}}.</p><footer>12 Quay Street, Bristol</footer>")?
+        let named = ["email", "qa", "receipt.html", "--service-fields", "CUSTOMER, TOTAL", "--json"]
+        assert said(a, ["email", "qa", "receipt.html", "--json"])?.code() == "EMAIL_QA_FAILED" && said(a, named)?.exit == 0
+        assert said(a, ["email", "qa", "receipt.html", "--service-fields", "CUSTOMER", "--json"])?.code() == "EMAIL_QA_FAILED"
+    }
+}
+
+test "the only saved grid is the one that is meant, and of several one has to be named" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("one-grid")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let a = tmp.path().clone()
+        std.sys.Fs.make_dir_all("$a/shop")?
+        let preview = ["seo", "local", "run", "--dry-run", "--json"]
+        let none = said(a, preview)?
+        assert none.code() == "INVALID_ARGS" && ground.js.compact(none.v).contains("No local grid is saved yet")
+        for id in ["default", "pier"] {
+            assert said(a, ["seo", "local", "save", "--id", id.clone(), "--keyword", "coffee", "--business", "Harbor", "--lat", "40.71", "--lng", "-74.00", "--size", "3", "--json"])?.exit == 0
+            if id == "default" {
+                let one = said(a, preview)?
+                assert one.exit == 0 && core.shape.said(one.v, "id") == "default" && said(a, ["seo", "local", "grid", "--json"])?.exit == 0
+            }
+        }
+        let two = said(a, preview)?
+        assert two.code() == "INVALID_ARGS" && ground.js.compact(two.v).contains("mktg seo local run --id pier") && said(a, ["seo", "local", "run", "--id", "pier", "--dry-run", "--json"])?.exit == 0
+        // Half a description is no saved grid.
+        assert ground.js.compact(said(a, ["seo", "local", "run", "--lat", "40.71", "--dry-run", "--json"])?.v).contains("--lng")
+    }
+}

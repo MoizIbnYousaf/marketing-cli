@@ -1,10 +1,9 @@
 // The user's domain beside others, signal by signal.
 
-import { writeFileSync } from 'node:fs';
 import { cmdDns } from './dns.mjs';
 import { cmdJobs } from './jobs.mjs';
 import { LOCALE, extractHero, localeOf, pathFamily, sitemapUrls } from './pages.mjs';
-import { toCsv } from './rows.mjs';
+import { saveCsv } from './rows.mjs';
 import { detectIndustry, detectLinkedTools, detectTools } from './tools.mjs';
 import { getPageOrArchive } from './web.mjs';
 
@@ -94,7 +93,7 @@ export async function cmdCompare(domains, opts) {
   const matrix = compareMatrix(profiles, you);
   if (opts.out) {
     const signals = [...new Set(profiles.flatMap(p => p.signals))].sort();
-    writeFileSync(opts.out, toCsv(signals.map(s => ({ signal: s, ...Object.fromEntries(profiles.map(p => [p.domain, p.signals.includes(s) ? 'yes' : ''])) }))));
+    saveCsv(opts.out, signals.map(s => ({ signal: s, ...Object.fromEntries(profiles.map(p => [p.domain, p.signals.includes(s) ? 'yes' : ''])) })));
   }
   return {
     pulled: new Date().toISOString().slice(0, 10),

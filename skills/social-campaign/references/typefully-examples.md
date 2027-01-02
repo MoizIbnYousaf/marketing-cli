@@ -30,8 +30,9 @@ Detailed examples for every operation. See the Commands Reference in SKILL.md fo
 # All connected platforms
 ./scripts/typefully.js drafts:create --all --text "Posting everywhere!"
 
-# Schedule for next slot
+# Schedule for next slot. The first line answers NEEDS_YES, the second passes on the person's yes
 ./scripts/typefully.js drafts:create --text "Scheduled post" --schedule next-free-slot
+./scripts/typefully.js drafts:create --text "Scheduled post" --schedule next-free-slot --yes-by "<their name>" --said "<their words>" --yes-to <code from error.yes>
 
 # With tags
 ./scripts/typefully.js drafts:create --text "Marketing post" --tags marketing,product
@@ -42,7 +43,7 @@ Detailed examples for every operation. See the Commands Reference in SKILL.md fo
 # Post to an X community
 ./scripts/typefully.js drafts:create --platform x --text "Community update" --community 1493446837214187523
 
-# With share URL
+# With a link that everybody can open (answers NEEDS_YES first)
 ./scripts/typefully.js drafts:create --text "Check this out" --share
 
 # With scratchpad notes

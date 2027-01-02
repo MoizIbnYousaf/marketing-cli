@@ -96,8 +96,11 @@ priv fn Run.with_who_was_sought(r: Run, root: str, s: Setup, version: i64) -> Ru
 }
 
 /// How names are looked for in words. It goes up when the same words can give other names, as in 0.19.1, where "Crumb and Co"
-/// became "Crumb & Co". Two numbers of names are only compared when both were counted the same way.
-const NAMES_BY: i64 = 2
+/// became "Crumb & Co", and after it, where "gusto" is no longer Gusto. Two numbers of names are only compared when both were
+/// counted the same way.
+const NAMES_BY: i64 = 3
+/// Since this one, names are found in other signs too.
+const IN_ANY_SIGNS: i64 = 2
 fn Answer.is_counted_now(a: Answer) -> bool { a.state != .Answered || a.names_by == .Some(NAMES_BY) }
 
 /// With the names looked for again as it is done now, in every answer whose words are still here. The others stay as they
@@ -107,7 +110,11 @@ fn Run.counted_again(r: Run, root: str, s: Setup) -> Run needs { ground.text.Icu
     let old = [row.key.text() for row in r.answered() if !row.answer.is_counted_now()]
     if old.is_empty() { return out }
     let find = finder(s.everyone())
-    for key in old { if words_of(root, r.id, key) is .Some(text) && ground.text.trim(text) != "" { let _ = out.answers.modify(key, { mut a => a.look_for(find, text) }) } }
+    for key in old {
+        if words_of(root, r.id, key) is .Some(text) && ground.text.trim(text) != "" { let _ = out.answers.modify(key, { mut a => a.look_for(find, text) }); continue }
+        // Without a name that is one word, both ways find the same.
+        if !find.needs_capitals() { let _ = out.answers.modify(key, { mut a => if a.names_by == .Some(IN_ANY_SIGNS) { a.names_by = .Some(NAMES_BY) } }) }
+    }
     out
 }
 /// Writes down whom its words name, and who was looked for.

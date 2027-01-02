@@ -20,7 +20,7 @@ pub struct Source {
 pub struct Readiness { ok: bool, say: str = "", fix: Option<str> = .None }
 
 /// Also where posts go out by themselves. The rules are the core's, `STILL_ASKS` in `studio/lib/posts/standing.ts`.
-const STILL_ASKS: [str; 6] = ["It names a price or a percentage", "The last try to send it failed", "It has no date", "Its time has passed", "That day already has as many as you let go out by themselves", "Your CMO is not sure about it"]
+const STILL_ASKS: [str; 7] = ["It names a price or a percentage", "The last try to send it failed", "It has no date", "Its time has passed", "That day already has as many as you let go out by themselves", "Your CMO is not sure about it", "It says something you or your brand ruled out, or a claim without a proof"]
 
 pub fn rules_page(s: Studio, mut v: ui.View<Msg>, room: f32) {
     page(mut v, "rules", room, false) { mut v, column =>

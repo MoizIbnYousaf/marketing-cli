@@ -32,7 +32,7 @@ mktg catalog info postiz --json --fields configured,missing_envs,resolved_base
 mktg publish --adapter postiz --list-integrations --json
 ```
 
-- `configured: false`: say which keys `missing_envs` names. The person sets `POSTIZ_API_KEY`, and `POSTIZ_API_BASE` for a Postiz of their own (without it: `https://api.postiz.com`). Never ask for the key in the chat. Until then the posts can wait as files, or go out by `direct`.
+- `configured: false`: say which keys `missing_envs` names. The person sets `POSTIZ_API_KEY`, and `POSTIZ_API_BASE` in the shell for a Postiz of their own (without it: `https://api.postiz.com`). Never ask for the key in the chat. Until then the posts can wait as files, or go out by `direct`.
 - `mktg publish --adapter postiz --diagnose --json` says what is wrong when the key is set and the list still fails.
 - Read the list fresh each time. A channel's `id` changes when they connect it again.
 

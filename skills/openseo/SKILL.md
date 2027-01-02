@@ -1,6 +1,6 @@
 ---
 name: openseo
-description: "Run native mktg seo first (CWV --render, IndexNow, metrics, opportunities, cannibalization, local grids, HTML reports) and connect hosted OpenSEO only when requested. For keywords/content, see seo-content."
+description: "Find out where you stand on Google: what people find you for, how many search for a word, your place in the results and on the map, who links to you, and how fast your website loads. Free checks of your own site come first, and hosted OpenSEO only when asked. Answers: where do we rank, and why is my site slow? For a site that Google does not show, see seo-audit. For keywords/content, see seo-content."
 category: seo
 tier: nice-to-have
 layer: strategy
@@ -51,7 +51,7 @@ Use an external OpenSEO account only when the person already keeps scheduled tra
 | Backlinks & authority | `mktg seo links` (treg/DataForSEO) + optional Moz v3 (`MOZ_API_TOKEN`) | `get_backlinks_profile` |
 | Competitor discovery & comparison | `mktg seo others --find --seeds "..."`, `mktg seo others` | `find_serp_competitors` |
 | Local Maps geo-grid & SoLV | `mktg seo local status\|grid\|save\|run` | OpenSEO local tools |
-| Notify Bing, Yandex, Yep of updates | `mktg seo indexnow setup\|check\|submit --confirm`, free | `submit_indexnow_urls` |
+| Notify Bing, Yandex, Yep of updates | `mktg seo indexnow setup\|check\|submit`, free. submit asks for a yes | `submit_indexnow_urls` |
 | Editorial HTML report & research log | `mktg seo report` (writes to `made/`), `mktg seo research-log` | OpenSEO shared reports |
 
 What the numbers mean for the work belongs to another skill: `seo-content` picks searches and builds pages, `seo-audit` handles faults, `off-page-seo` handles links, `competitive-intel` handles competitors, `ai-seo` handles AI answers.
@@ -92,7 +92,7 @@ At most 200 rows. Leave out what is not known. Searches saved in OpenSEO merge i
 
 - Hosted OAuth in an agent app: sign in to `https://app.openseo.so/mcp` when prompted.
 - Headless API key: set `OPENSEO_API_KEY` in the environment, never in the repository.
-- Self-hosted server: set `OPENSEO_MCP_URL`.
+- Self-hosted server: set `OPENSEO_MCP_URL` in the shell. An address in the project's `.env.local` does not count.
 - Bind once: `mktg seo link-project --input '{"projectId":"...","domain":"example.com"}' --confirm --json`.
 
 ## Anti-Patterns

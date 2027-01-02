@@ -175,13 +175,14 @@ pub fn Leads.delete(mut l: Leads, input: std.json.Value, now: str) -> Deleted ne
 
 /// One answer, read and checked. `said`: none when somebody looked and nobody knows.
 struct Given { priv id: str, priv column: str, priv said: Option<Said>, priv guess: bool }
-@derive(Copy, std.Json)
-pub struct Answered { pub answered: u64, pub guesses: u64 }
+/// `why`: for each answer that came with a page and counts as a guess all the same, what kept the page from being read.
+@derive(std.Json)
+pub struct Answered { pub answered: u64, pub guesses: u64, @std.Json(omit_empty) pub why: Vec<str> = [] }
 /// Answers from the CMO or the person. The sentence has to be on the page it names.
-pub fn answer(root: str, input: std.json.Value, by: str, dry: bool) -> Answered needs { ground.files.Turns, core.sources.Asks, std.tasks.Tasks } fails { core.Refusal } {
+pub fn answer(root: str, input: std.json.Value, by: str, dry: bool) -> Answered needs { ground.files.Turns, core.sources.Asks, core.site.visit.Web, std.tasks.Tasks } fails { core.Refusal } {
     let now = core.now()
-    let given = load(root)?.read_answers(input, by, now)?
-    let out = Answered { answered: 0, guesses: [g.guess for g in given if g.guess].len() }
+    let (given, why) = load(root)?.read_answers(input, by, now)?
+    let out = Answered { answered: 0, guesses: [g.guess for g in given if g.guess].len(), why }
     change(root, dry, { mut l =>
         let ids = l.ids()
         let saved = core.now()
@@ -202,7 +203,7 @@ pub fn answer(root: str, input: std.json.Value, by: str, dry: bool) -> Answered 
 
 /// A sentence that is looked for on its page before the answer counts.
 struct Claim { priv place: str, priv url: str, priv quote: str, priv at: u64 }
-priv fn Leads.read_answers(l: Leads, input: std.json.Value, by: str, now: str) -> Vec<Given> needs { core.sources.Asks, std.tasks.Tasks } fails { core.Refusal } {
+priv fn Leads.read_answers(l: Leads, input: std.json.Value, by: str, now: str) -> (Vec<Given>, Vec<str>) needs { core.sources.Asks, core.site.visit.Web, std.tasks.Tasks } fails { core.Refusal } {
     let f = core.fields.of(input)
     let out: Vec<Given> = []
     let claims: Vec<Claim> = []
@@ -240,14 +241,18 @@ priv fn Leads.read_answers(l: Leads, input: std.json.Value, by: str, now: str) -
         f.leave()
     }
     finish(f)?
-    let pages = std.tasks.for_n_bounded(claims.len(), 4, { i => opened(claims[i].url) })
-    let wrong: Vec<str> = []
+    let pages = std.tasks.for_n_bounded(claims.len(), 4, { i => look_at(claims[i].url) })
+    let (wrong, why): (Vec<str>, Vec<str>) = ([], [])
     for i in 0..claims.len() {
+        let (c, read) = (claims[i].clone(), pages[i].clone())
+        if read.page is .Some(_) && read.holds(c.quote) { continue }
+        if read.page is .Some(_) && !read.thin { wrong.push("${c.place}quote is not on ${c.url}. Copy the sentence as it stands there"); continue }
         // A page that cannot be read again shows nothing, so the answer is marked as a guess.
-        if pages[i].page is .None { out[claims[i].at].guess = true } else if !pages[i].holds(claims[i].quote) { wrong.push("${claims[i].place}quote is not on ${claims[i].url}. Copy the sentence as it stands there") }
+        out[c.at].guess = true
+        why.push("${c.place.replace(".", "")} counts as a guess. Nobody could look for the sentence on ${c.url}: ${if read.thin { NEEDS_A_BROWSER } else { read.say }}")
     }
     if !wrong.is_empty() { fail core.invalid(std.text.join(wrong, "; "), []) }
-    out
+    (out, why)
 }
 priv fn kind_place(k: Kind) -> u64 { for i in 0..KIND.len { if KIND[i] == k { return i } }; 0 }
 /// One of the answers that are there already: it is chosen, and keeps its source.
@@ -260,7 +265,7 @@ priv fn chosen(cell: Option<Cell>, read: std.json.Value, by: str, url: Option<st
 }
 
 /// Whom to write to. The address has to stand on the page that is named, or be the person's own contact.
-pub fn set_contact(root: str, input: std.json.Value, dry: bool) -> Contact needs { ground.files.Turns, core.sources.Asks } fails { core.Refusal } {
+pub fn set_contact(root: str, input: std.json.Value, dry: bool) -> Contact needs { ground.files.Turns, core.sources.Asks, core.site.visit.Web } fails { core.Refusal } {
     let f = core.fields.of(input)
     let id = f.text("id", "the company's id")
     let (name, role, typed) = (f.optional_text("name"), f.optional_text("role"), f.optional_text("address"))
@@ -271,10 +276,10 @@ pub fn set_contact(root: str, input: std.json.Value, dry: bool) -> Contact needs
     if found != "" && found != "known" && !ground.rx.of(r"^https?:\/\/", "").test(found) { f.wrong("found", "must be a page that begins with https://, or known") }
     finish(f)?
     if found != "known" {
-        let read = read_page(found)
+        let read = look_at(found)
         let .Some(page) = read.page else { fail core.invalid("That page could not be read: ${read.say}", []) }
         let text = std.text.lower("${page.markdown} ${std.text.join(page.links, " ")}")
-        for one in [name.clone(), address.clone()] { if one is .Some(w) && !text.contains(std.text.lower(w)) { fail core.invalid("$w is not on that page. Only what they or their company published can be used, never a guess", []) } }
+        for one in [name.clone(), address.clone()] { if one is .Some(w) && !text.contains(std.text.lower(w)) { if read.thin { fail core.invalid("$found could not be read: $NEEDS_A_BROWSER", []) }; fail core.invalid("$w is not on that page. Only what they or their company published can be used, never a guess", []) } }
     }
     let contact = Contact { name, role, address, found, at: "" }
     change(root, dry, { mut l =>

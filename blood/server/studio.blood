@@ -28,8 +28,8 @@ pub fn studio(at: Places, asked: server.opening.Asked) -> u8 needs { server.star
     // A setting of the shell always wins, and what the project may not decide is not taken from it.
     provide { std.sys.Env.Overlay(core.env.of_project(at.project)) } {
         try { server.start.run(at, shell, asked)?; 0 } catch {
-            core.Refusal { message, exit, .. } => { server.near.Near.say(.Over { why: message.clone() }); std.sys.Stdio.eprintln(message); asked.over(exit) }
-            Stopped { why } => { server.near.Near.say(.Over { why: why.clone() }); std.sys.Stdio.eprintln(why); asked.over(1) }
+            core.Refusal { message, exit, .. } => { server.near.Near.say(.Over { why: message.clone() }); std.sys.Stdio.eprintln(message); asked.over(exit, []) }
+            Stopped { why } => { server.near.Near.say(.Over { why: why.clone() }); std.sys.Stdio.eprintln(why); asked.over(1, []) }
         }
     }
 }

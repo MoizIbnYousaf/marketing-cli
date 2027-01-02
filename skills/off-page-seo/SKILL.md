@@ -21,13 +21,13 @@ You find the few places that matter, write what goes on them, and keep the list.
 
 1. Read `brand/positioning.md`, `brand/audience.md`, `brand/competitors.md` and `brand/voice-profile.md` when they exist. No competitors file? Take those that show up beside them in search, or ask for two names.
 2. Settle the kind of business, because it decides the list: a place people visit, someone who comes to the customer, an online shop, software, an app, a service sold by one person.
-3. See what is there. `mktg notebook look --json` shows what anybody can find about them. `mktg seo overview --json` says who links here (`links`), which links are dead (`broken`), and what asking again costs (`prices.links`). Then search their name with the town or category.
+3. See what is there. `mktg notebook look --json` shows what anybody can find about them. `mktg seo overview --json` says who links here (`links.rows`: `from` is their page, `to` the one here), how many links are dead (`links.broken`, only a count), and what asking again costs (`prices.links`). Then search their name with the town or category.
 4. Is there a `.seo/backlink-targets.json`? Go on from it.
 
 ## In this order
 
 1. **Wrong entries first.** An old phone number, a closed address or a second entry for the same shop loses customers today. Name, address, phone and hours must be the same everywhere, as on the site. For software: the category, the one-line description, plans and price are the same on directories, GitHub and package registries as in `brand/positioning.md`.
-2. **Links that lead nowhere.** Somebody already linked, and the page is gone. Send the old address to the nearest page that exists (`broken`, above).
+2. **Links that lead nowhere.** Somebody already linked, and the page is gone. To find it, open each `to` in `links.rows`, and in Search Console [Links](https://support.google.com/webmasters/answer/9049606) and Pages, "Not found (404)". Each shows a part. Send every old address to the nearest page that exists.
 3. **The places of the starter stack** that fit the business and are missing.
 4. **Pages that AI answers rest on** (`mktg aeo fixes --json`, kind `page`), then pages that already rank for what buyers ask, and name others but not them: Recipe F.
 5. **Something worth linking to**, last: own numbers, a free tool (**free-tool-strategy**), a useful answer for a trade site or a local paper.
@@ -86,7 +86,7 @@ Then pick five. For each: the page, the person who wrote it, what is wrong or mi
 
 `.seo/off-page-status.md`: place, state (to do, sent, live, refused), date, the address of the entry. Open a live entry once to see that name, phone and link are right. `mktg seo links` counts the links again later.
 
-A place that takes the owner's time is a move: `mktg grow propose --input`, stage `reach`. Begun as a gap in the Notebook? End with `mktg notebook done listed --input '{"what":"<what is there now>"}'`.
+A place that takes the owner's time is a move: `mktg grow propose --input`, with `"source":"seo"` and `"stage":"reach"`. Begun as a gap in the Notebook? End with `mktg notebook done listed --input '{"what":"<what is there now>"}'`.
 
 ## What this skill explicitly does NOT do
 

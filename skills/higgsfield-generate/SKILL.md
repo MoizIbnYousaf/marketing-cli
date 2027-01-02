@@ -34,7 +34,8 @@ higgsfield account status
 ```
 
 - **The command is missing:** `npm i -g @higgsfield/cli` installs it. Say what it is and wait for a yes.
-- **Not signed in:** the person runs `higgsfield auth login` themselves. It opens the browser. Wait until they say it is done.
+- **Not signed in:** it says `Not authenticated.` or, in newer versions, `No workspace selected.` The person runs `higgsfield auth login` themselves. It opens the browser. Wait until they say it is done.
+- **Still `No workspace selected.` after that:** `higgsfield workspace list`, ask the person which one (its credits pay), then `higgsfield workspace set <id>`.
 - **No account:** a still picture can be made with `image-gen`. For video, avatars and trained faces there is no other way here, so write the brief and the instruction and stop there.
 
 Read `brand/voice-profile.md` and `brand/creative-kit.md` when they exist, for the style and the tone. Without them it works too.

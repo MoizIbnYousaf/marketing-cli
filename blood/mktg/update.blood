@@ -38,12 +38,12 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { core.calls.Line, mktg.
     let skills = if host != "all" && host != "auto" && hosts[0].route == .Copy {
         if s.dry { core.copies.look(ours, home, hosts[0].copies) } else { core.copies.copy(ours, home, hosts[0].copies)? }
     } else { core.copies.Copies {} }
-    let look = core.host_report.look(ours, home)
+    let look = core.host_report.look_in(ours, home, s.cwd)
     let reports = look.of(hosts)
     let plugins: Vec<core.host_report.Added> = []
     if c.has("--plugins") && !s.dry {
         plugins = mktg.apps.add(look, reports, s)
-        if plugins.len() > 0 { look = core.host_report.look(ours, home); reports = look.of(hosts) }
+        if plugins.len() > 0 { look = core.host_report.look_in(ours, home, s.cwd); reports = look.of(hosts) }
     }
     // What an app of another name still has from an older version shows up twice there too.
     let old = look.cleanup.remove.len()

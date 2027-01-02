@@ -128,7 +128,6 @@ pub fn here(c: Call, app: server.routes.App) -> Did needs { Here } fails { core.
         "GET /api/post-results" => c.does { a => server.rules.results(a)? }?
         "POST /api/posts/:id/result" | "result.add" => c.does { a => server.rules.measured(a)? }?
         "result.followers" => c.does { a => server.rules.followers(a)? }?
-        "POST /api/post-results/learned" | "result.learned" => c.does { a => server.rules.learned(a)? }?
 
         "POST /api/agent-requests" | "request.create" => c.does { a => server.agents.request(a)? }?
         "PATCH /api/agent-requests/:id" => c.does { a => server.agents.answer(a)? }?
@@ -230,6 +229,7 @@ pub fn folders(c: Call, app: server.routes.App) -> Did needs { OnFiles } fails {
         "notebook.answer" => c.does { a => server.notebook.answer(a, app.first)? }?
         "notebook.done" => c.does { a => server.notebook.finish(a)? }?
         "GET /api/results" => c.does { a => server.brought.show(a)? }?
+        "POST /api/post-results/learned" | "result.learned" => c.does { a => server.rules.learned(a)? }?
         "GET /api/made" => c.does { a => server.made.list(a)? }?
         "GET /api/made/:id" => c.does { a => server.made.read(a)? }?
         "made.seen" => c.does { a => server.made.seen(a)? }?

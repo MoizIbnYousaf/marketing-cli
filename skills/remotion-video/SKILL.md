@@ -108,7 +108,7 @@ People decide in the first seconds whether they stay, and a full render of the w
 5. **Render the whole:** `npx remotion render <id> out/.scratch/raw.mp4`. With a license key in the project, add `--is-production` to the render that goes out.
 6. **Finish and check:**
    ```bash
-   mktg media encode out/.scratch/raw.mp4 out/final.mp4 --preset x --fps 30 --loudnorm --json   # --preset vertical for 9:16
+   mktg media encode out/.scratch/raw.mp4 out/final.mp4 --preset x --fps 30 --loudnorm --json   # --preset vertical for 9:16. No sound in it? Leave out --loudnorm
    mktg media sample out/final.mp4 --out out/.scratch/look --cuts --json
    mktg media check out/final.mp4 --json
    ```

@@ -26,7 +26,7 @@ pub fn question_of(id: i64, q: Question) -> str needs { core.World } fails { cor
 
 /// One for each version that the question is about.
 pub fn shown_for(id: i64, q: Question) -> Vec<core.yes.Leaving> needs { core.World } fails { core.Refusal } {
-    let p = load(id)?
+    let (p, look) = (load(id)?, look_at(core.Place.root()))
     let out: Vec<core.yes.Leaving> = []
     for v in p.versions {
         let is_asked = match q {
@@ -38,6 +38,10 @@ pub fn shown_for(id: i64, q: Question) -> Vec<core.yes.Leaving> needs { core.Wor
         if !is_asked { continue }
         let when: Option<str> = match q { .Approve => if p.due_at is .Some(due) { .Some(date_text(due)) } else { .None }, .Again { .. } => .Some("now"), _ => .None }
         let parts = p.parts_of(v, when)?
+        if q is .Approve | .Again { .. } {
+            let found = p.finds(v, look)
+            if found.len() > 0 { parts.insert(core.gate.CAREFUL.clone(), in_a_line(as_sentences(found))) }
+        }
         if q is .Again { looked, .. } {
             if v.delivery.detail is .Some(before) && before != "" { parts.insert("last time", before.clone()) }
             if looked { parts.insert("you looked", "It is not there, so it cannot go out twice") }

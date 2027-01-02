@@ -1,0 +1,87 @@
+/// What Studio learns or misses while nobody looks reaches the place where the person, or the next writer, looks.
+namespace server
+
+const WHEN_OLD: str = "2026-01-05T09:00:00.000Z"
+
+test "a weekly look at the places that nobody could make is said on the page and in the brief, until one works" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("search")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.path().clone()
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TOKEN.clone()))
+            ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), project.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None, server.limit.Limit.Kept, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept, server.ways.Ways.Kept, NoMktg
+            server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept, server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept, server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([]), ground.web.Curl, ground.web.MemoryFile, NoWay, core.calls.Kept, core.sources.Settings.Of(["DATAFORSEO_API_KEY=me@harbor.example:made-up"]), core.sources.Known.Here, server.seo.Check.One, server.leads.Jobs.Kept, server.aeo.Round.One, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            let _ = said("seo.set", "{\"site\":\"harbor.example\",\"country\":\"US\",\"follow\":[\"rye bread\"]}", false, project)
+            // "We have none" is kept as the command of the brief keeps it.
+            let _ = said("seo.set", "{\"noSearchConsole\":true}", false, project)
+            assert (core.disk.text_or_none("$project/.seo/seo.json") ?? "").contains("noSearchConsole")
+            let _ = said("seo.weekly", "{\"on\":true}", true, project)
+            // The site was read today, and the places are due. No monthly limit is set, so nobody may be paid.
+            let now = core.now()
+            core.seo.HEALTH.put(project, now, ground.js.or_null("{\"site\":\"https://harbor.example/\",\"at\":\"$now\",\"read\":3,\"fine\":3,\"faults\":[],\"stopped\":null,\"closed\":0,\"before\":null}"))?
+            core.seo.PLACES.put(project, WHEN_OLD, ground.js.or_null("{\"at\":\"$WHEN_OLD\",\"source\":\"dataforseo\",\"country\":\"US\",\"site\":\"https://harbor.example/\",\"rows\":[]}"))?
+            server.seo.weekly()?
+            let page = call(http.TestReq.get("/api/seo").host("127.0.0.1:4900").bearer(TOKEN), project).body_text() ?? ""
+            let missed = core.shape.texts(core.shape.child(ground.js.or_null(page), "data"), "missed")
+            assert missed.len() == 1 && missed[0].starts_with("Your places were not looked up on ") && missed[0].len() > 50
+            assert core.seo.area(project)?.now.contains(missed[0])
+            // The next one that works ends the matter.
+            let later = core.steps.from_now(1_000)
+            core.seo.PLACES.put(project, later, ground.js.or_null("{\"at\":\"$later\",\"source\":\"dataforseo\",\"country\":\"US\",\"site\":\"https://harbor.example/\",\"rows\":[]}"))?
+            assert !core.seo.area(project)?.now.contains("not looked up")
+        }
+    }
+}
+
+test "a weekly check of the AI engines that was cut short goes on, and a whole one waits for its week" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("search")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.path().clone()
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TOKEN.clone()))
+            ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), project.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None, server.limit.Limit.Kept, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept, server.ways.Ways.Kept, NoMktg
+            server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept, server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept, server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([]), ground.web.Curl, ground.web.MemoryFile, NoWay, core.calls.Kept, core.sources.Settings.Of(["DATAFORSEO_API_KEY=me@harbor.example:made-up"]), core.sources.Known.Here, server.seo.Check.One, server.leads.Jobs.Kept, server.aeo.Round.One, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            agreed_questions(project)?
+            let _ = core.aeo.set_weekly(project, .On, false)?
+            let _ = core.spending.set_limit("dataforseo", .Some(5.0), { _ => () })?
+            // Twelve answers came, and then Studio was closed.
+            let some = ["{\"engine\":\"claude\",\"question\":\"q$i\",\"way\":\"own-engine\",\"text\":\"Roast Lane is good\"}" for i in 1..=12]
+            let _ = core.aeo.save_by_hand(project, ground.js.or_null("{\"answers\":[${std.text.join(some, ",")}]}"), false)?
+            server.aeo.weekly()?
+            assert server.aeo.Round.state().busy == .Some(.Asking)
+        }
+    }
+}
+
+test "a lesson from the numbers stands in brand/learnings.md, where every writer looks, once" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("search")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.path().clone()
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TOKEN.clone()))
+            ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), project.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None, server.limit.Limit.Kept, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept, server.ways.Ways.Kept, NoMktg
+            server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept, server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept, server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([]), ground.web.Curl, ground.web.MemoryFile, NoWay, core.calls.Kept, core.sources.Settings.Of(["DATAFORSEO_API_KEY=me@harbor.example:made-up"]), core.sources.Known.Here, server.seo.Check.One, server.leads.Jobs.Kept, server.aeo.Round.One, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            let lesson = "{\"headline\":\"Posts with a price | and hours bring twice as many people\",\"changes\":[\"Put the price into the first line\",\"Name the hours\"]}"
+            let file = "$project/brand/learnings.md"
+            assert said("result.learned", lesson, false, project, "?dryRun=true").starts_with("200 ") && !core.disk.exists(file)
+            let first = said("result.learned", lesson, false, project)
+            assert first.starts_with("201 ")
+            let text = core.disk.text_or_none(file) ?? ""
+            assert text.contains("Posts with a price / and hours bring twice as many people") && text.contains("Put the price into the first line; Name the hours")
+            let _again = said("result.learned", lesson, false, project)
+            assert (core.disk.text_or_none(file) ?? "").split("Posts with a price").len() == 2
+        }
+    }
+}

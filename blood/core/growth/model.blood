@@ -113,6 +113,7 @@ pub struct Move {
     pub so_far: Option<News>
     pub result: Option<Result>
     pub dropped_because: Option<str>
+    @std.Json(omit_empty) pub dropped_on: Option<str> = .None
     /// The move of the plan that this one carries out.
     pub planned: Option<str>
 }
@@ -173,6 +174,8 @@ pub struct Growth {
     pub version: i64
     /// What was typed as a goal before it had a number and a date.
     pub said_goal: Option<str>
+    /// Where their last customers came from, as they told the Notebook, until there is a goal to keep it with.
+    @std.Json(omit_empty) pub said_customers: Option<str> = .None
     pub goal: Option<Goal>
     pub goal_changes: Vec<Change> = []
     pub business: Option<Business>
@@ -189,12 +192,30 @@ pub fn empty() -> Growth { .{ version: 1, said_goal: .None, goal: .None, busines
 /// An empty one when there is no file. A file that cannot be read is a refusal, so nobody takes it for an empty one.
 pub fn load(root: str) -> Growth needs { ground.hash.CommonCrypto, std.sys.Fs } fails { core.Refusal } {
     let .Some(text) = core.project.read_text(root, FILE)? else {
-        return empty()
+        let none = empty()
+        none.hear_customers(root)
+        return none
     }
     let g = std.json.decode<Growth>(text) catch { std.json.Bad { .. } => fail core.project.damaged(FILE) }
     if g.version != 1 { fail core.project.damaged(FILE) }
     g.ask_again(root)
+    g.hear_customers(root)
     g
+}
+
+/// Stands in `business.customers` when the goal came from the set-up, where nobody asks about them.
+pub const NOT_KNOWN_YET: str = "Not known yet"
+
+/// What anybody knows about those who bought.
+fn Business.knows(b: Business) -> Option<str> { if b.customers == "" || b.customers == NOT_KNOWN_YET { .None } else { .Some(b.customers.clone()) } }
+
+/// They tell the Notebook where their customers came from. Nobody asks for it here a second time.
+priv fn Growth.hear_customers(mut g: Growth, root: str) needs { std.sys.Fs } {
+    let told = core.shape.said(core.shape.child(core.disk.json_or_null("$root/${core.notebook.FILE}"), "customers"), "said")
+    if told == "" { return }
+    let .Some(b) = g.business.clone() else { g.said_customers = .Some(told); return }
+    g.said_customers = .None
+    if b.knows() is .None && told != core.notebook.DO_NOT_KNOW { g.business = .Some(Business { customers: told, ..b }) }
 }
 
 /// A yes covers the exact files that the owner read. Edited since, they need a new one.

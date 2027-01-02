@@ -360,7 +360,11 @@ priv fn Studio.settled(mut s: Studio, what: Decision, word: Word) {
         .Aeo { what: does } => s.aeo_did(does, word)
         .Give { .. } => { if !is_kept { s.kept = .Some(word.why()) }; s.asks.push(.Lead) }
         .Say { what: w } => { if is_kept { s.said_it(w) } else { s.not_said(w) }; s.asks.push(.Lines) }
-        .Rule { platform, .. } => { if is_kept { s.far_set(platform) }; s.asks.push(.Rules) }
+        .Rule { platform, .. } => {
+            if is_kept { s.far_set(platform) }
+            if word is .Said { what: said } { s.tell(said, .Some(Press { name: "Show", msg: .Go { to: HOME } }), false) }
+            s.asks.push(.Rules)
+        }
         .Connect { .. } | .Pasted { .. } => if word is .Data { body } { s.signed(body) }
         .ConnectBy { .. } => if is_kept { s.keyed() }
         .Limit { source, .. } => if is_kept { let _ = s.typed.remove(limit_field(source)) }

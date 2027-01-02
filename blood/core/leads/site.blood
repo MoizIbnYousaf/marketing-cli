@@ -16,6 +16,8 @@ pub struct Read {
     pub say: str = ""
     /// Why no page at all can be read any more.
     pub over: Option<str> = .None
+    /// Hardly a word came without a browser, so what is missing here may still be on the page.
+    pub thin: bool = false
 }
 pub fn read_page(url: str) -> Read needs { core.sources.Asks } {
     let at = core.now()
@@ -27,6 +29,25 @@ pub fn read_page(url: str) -> Read needs { core.sources.Asks } {
         .None => Read { page: .None, at, cost, say: why_not(asked.tried) ?? "Nothing on this computer can read pages", over: closed_for(asked.tried) }
     }
 }
+
+const A_LOOK_MS: u64 = 30_000
+const FEWEST_LETTERS: u64 = 200
+/// One page that somebody names, to see whether it says what they say. Where no source here can read it, mktg asks the
+/// site itself, as `mktg seo health` does.
+fn look_at(url: str) -> Read needs { core.sources.Asks, core.site.visit.Web } {
+    let read = read_page(url)
+    if read.page is .Some(_) { return read }
+    let v = core.site.visit.visitor_for(.None, A_LOOK_MS)
+    let .Some(got) = core.site.walk.one_page(url, mut v) else { read.say = "${ground.text.without_end(read.say, ".")}. mktg asked the site itself too, and did not get the page"; return read }
+    let seen = core.site.page.glance(got.body, got.headers)
+    let links: Vec<str> = []
+    for t in core.html.tags(got.body, ["a"]) { if t.get("href") is .Some(to) { links.push(if to.starts_with("mailto:") { core.site.address.decoded(to) } else { to.clone() }) } }
+    Read {
+        page: .Some(core.firecrawl.Page { url: url.clone(), title: if seen.title == "" { .None } else { .Some(seen.title.clone()) }, markdown: seen.text.clone(), links }), said: paragraphs(seen.text), at: read.at, cost: read.cost
+        thin: ground.text.units(seen.text) < FEWEST_LETTERS && !core.html.tags(got.body, ["script"]).is_empty()
+    }
+}
+const NEEDS_A_BROWSER: str = "its words only come in a browser, and mktg read it without one"
 
 /// Without marks and menus.
 priv fn paragraphs(markdown: str) -> Vec<Vec<str>> {

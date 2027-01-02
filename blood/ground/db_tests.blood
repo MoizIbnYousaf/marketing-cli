@@ -70,3 +70,25 @@ test "Db.Reading uses locking read-only mode safely alongside concurrent writers
         }
     }
 }
+
+test "posts are read when the two files beside them are missing, also in a closed folder, and never changed" {
+    provide { std.sys.Host, Sqlite, ground.cmem.CMemory } {
+        let tmp = std.r#test.TempDir.with_prefix("ground-db-alone")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("marketing.db")?
+        provide { Db.Open(path) } {
+            Db.script("CREATE TABLE notes (id INTEGER PRIMARY KEY, v TEXT); INSERT INTO notes (v) VALUES ('v1')")?
+        }
+        for closed in [false, true] {
+            for side in ["$path-wal", "$path-shm"] { if std.sys.Fs.exists(side)? { std.sys.Fs.remove(side)? } }
+            if closed { assert ground.programs.run("/bin/chmod", ["555", tmp.path().clone()], 5_000, .None).code == .Some(0) }
+            provide { Db.Reading(path) } {
+                assert Db.rows("SELECT v FROM notes", [])?.text(0, "v") == "v1"
+                assert (try Db.run("INSERT INTO notes (v) VALUES ('v2')", [])) is .Err(_)
+            }
+        }
+        assert ground.programs.run("/bin/chmod", ["755", tmp.path().clone()], 5_000, .None).code == .Some(0)
+        assert (try { provide { Db.Reading("$path.none") } { Db.rows("SELECT 1", [])? } }) is .Err(.File { fault: .Closed, .. })
+        assert !std.sys.Fs.exists("$path.none")?
+    }
+}

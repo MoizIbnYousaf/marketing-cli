@@ -53,7 +53,7 @@ mktg transcribe <source> [flags]
 | `--words` | boolean | false | One whole word per entry in the .srt and in `segments`, each with its time (much larger output) |
 | `--threads` | string | `4` | Thread count for whisper-cli |
 | `--confirm` | boolean | false | Allow overwriting output files that already exist (see [Overwrite guard](#overwrite-guard)). |
-| `--yes-by`, `--said` | string | none | With `--with elevenlabs`: the person's name, and their own words when they said yes |
+| `--yes-by`, `--said`, `--yes-to` | string | none | With `--with elevenlabs`: the person's name, their own words when they said yes, and the code of what they saw, from `error.yes.command` |
 
 Global flags `--json`, `--dry-run`, `--fields`, `--cwd`, `--input` all work as documented in `mktg --help`.
 

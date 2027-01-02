@@ -27,14 +27,23 @@ priv fn Growth.running_goal(g: Growth, today: str) -> Option<str> {
     if g.pace(today) is .Some(p) && !p.reached && p.days_left >= 0 && g.goal is .Some(goal) { .Some(goal.outcome.clone()) } else { .None }
 }
 
-pub fn Growth.set_goal(mut g: Growth, input: std.json.Value, today: str) needs { ground.text.Icu } fails { core.Refusal } {
+const OF_A_GOAL: [str; 5] = ["outcome", "metric", "start", "target", "by"]
+const OF_THEIRS: [str; 7] = ["customers", "hoursPerWeek", "monthlyBudget", "currency", "limits", "neverSay", "words"]
+
+priv fn Goal.is_same(a: Goal, b: Goal) -> bool { a.outcome == b.outcome && a.metric == b.metric && a.start == b.start && a.target == b.target && a.by == b.by }
+
+/// A new goal, or only what is known about the business, such as their hours: then the goal and the focus stay, and no
+/// yes is needed. The answer: whether there is a new goal.
+pub fn Growth.set_goal(mut g: Growth, input: std.json.Value, today: str) -> bool needs { ground.text.Icu } fails { core.Refusal } {
     let f = core.fields.of(input)
     let old = g.business.clone() ?? Business { hours_per_week: .None, monthly_budget: .None, limits: .None }
-    let goal = Goal {
+    let given = core.shape.names(input)
+    let stays = g.goal is .Some(_) && OF_THEIRS.any({ k => given.contains(k) }) && !OF_A_GOAL.any({ k => given.contains(k) })
+    let goal = if stays && g.goal is .Some(now) { now.clone() } else { Goal {
         outcome: f.text("outcome", "the result in one line without the day, such as \"40 paying members\"")
         metric: f.text("metric", "what the number counts, such as \"paying members\"")
         start: f.number("start", "where that number is today"), target: f.number("target", "where it should be"), by: f.date("by"), set_on: today.clone()
-    }
+    } }
     let words = old.words.clone()
     if f.has("words") {
         f.within("words", "the owner's words for each stage")
@@ -46,15 +55,22 @@ pub fn Growth.set_goal(mut g: Growth, input: std.json.Value, today: str) needs {
     }
     let limits = f.optional_text("limits")
     let business = Business {
-        customers: f.text("customers", "who buys today, where they came from, and what the last few did just before")
-        hours_per_week: f.known("hoursPerWeek", "hours the owner can give each week")
-        monthly_budget: f.known("monthlyBudget", "money available each month, 0 when there is none")
+        customers: if stays && !f.has("customers") { old.customers.clone() } else { f.text("customers", "who buys today, where they came from, and what the last few did just before") }
+        hours_per_week: if stays && !given.contains("hoursPerWeek") { old.hours_per_week } else { f.known("hoursPerWeek", "hours the owner can give each week") }
+        monthly_budget: if stays && !given.contains("monthlyBudget") { old.monthly_budget } else { f.known("monthlyBudget", "money available each month, 0 when there is none") }
         currency: f.optional_text("currency") ?? old.currency.clone()
         // Left out says nothing about it. A limit goes away only when somebody says so.
         limits: match limits { .None => old.limits.clone(), .Some(said) => if ground.rx.of(r"^(?:none|no limits?|nothing)\.?$", "i").test(said) { .None } else { .Some(said) } }
         never_say: joined(old.never_say, f.optional_list("neverSay")), words
     }
+    // The goal that runs, sent once more with their hours or their limits, is no new goal either.
     let running = g.running_goal(today)
+    if stays || (running is .Some(_) && g.goal is .Some(now) && goal.is_same(now)) {
+        if f.has("agreedBy") { let _unused = f.person("agreedBy", "the person who said yes to the change") }
+        done_with(f, [])?
+        g.business = .Some(business)
+        return false
+    }
     let agreed: Option<str> = if running is .Some(_) && f.has("agreedBy") { .Some(f.person("agreedBy", "the person who said yes to the change")) } else { .None }
     done_with(f, [])?
     if running is .Some(was) && agreed is .None { fail core.invalid("the goal is already \"$was\". Changing it takes the owner's yes: ask them, then add \"agreedBy\" with their name", []) }
@@ -64,7 +80,9 @@ pub fn Growth.set_goal(mut g: Growth, input: std.json.Value, today: str) needs {
     g.said_goal = .None
     g.goal = .Some(goal)
     g.business = .Some(business)
+    g.said_customers = .None
     g.focus = .None
+    true
 }
 
 /// The first word or name in the text that the owner ruled out.

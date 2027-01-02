@@ -70,10 +70,13 @@ With Gemini, first look up the current supported image-generation model ID at ht
 
 ```python
 import io, os
+from pathlib import Path
 from google import genai
 from google.genai import types
 from PIL import Image
 
+to = Path("marketing/images/<slug>/header.png")
+to.parent.mkdir(parents=True, exist_ok=True)  # before the request: the answer is paid for and comes once
 client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
 answer = client.models.generate_content(
     model=os.environ["GEMINI_IMAGE_MODEL"],  # verified current model ID from https://ai.google.dev/gemini-api/docs/image-generation
@@ -85,7 +88,7 @@ answer = client.models.generate_content(
 )
 for part in answer.parts:
     if part.inline_data:
-        Image.open(io.BytesIO(part.inline_data.data)).save("images/header.png")
+        Image.open(io.BytesIO(part.inline_data.data)).save(to)
     elif part.text:
         print(part.text)
 ```
@@ -113,7 +116,7 @@ Keep the original file. Every step writes a new one.
 
 ## Hand over
 
-1. Save it where the project keeps its pictures, as `.png`. Make smaller copies from that file.
+1. Save it where the project keeps its pictures, otherwise in `marketing/images/<slug>/`, as `.png`. Make smaller copies from that file.
 2. Add a row to `brand/assets.md`: `| <date> | image | <path> | image-gen | <what it shows, for what> |`
 3. `mktg run image-gen --complete --writes <paths> --result success --json`
 

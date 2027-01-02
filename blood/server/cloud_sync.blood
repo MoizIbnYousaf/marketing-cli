@@ -58,6 +58,17 @@ struct SyncSummary {
     pulled: Option<PullResult> = .None
 }
 
+/// What a dry run answers: where it would go, and the words that would leave.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct WouldSend { to: str, sends: Option<Words>, asks_for_changes: bool }
+@derive(std.Json)
+struct Words { post: i64, title: str, texts: Vec<str> }
+fn words_of(id: i64) -> Words needs { core.World } fails { core.Refusal } {
+    let (p, _) = core.posts.read(id)?
+    Words { post: p.id, title: p.title.clone(), texts: [v.text.clone() for v in p.versions] }
+}
+
 pub struct SignInput {
     pub method: str
     pub path_and_query: str
@@ -746,15 +757,21 @@ pub fn sync_now(a: server.asked.Asked) -> http.Response needs { core.World, core
     if secret.trim().is_empty() {
         fail core.invalid("MKTG_CLOUD_HMAC_SECRET is not set", ["Set MKTG_CLOUD_HMAC_SECRET in your environment or keychain before syncing"])
     }
+    let post = a.number("postId")
+    let do_pull = match a.body.get_view("pull") { .Some(v) => v.as_bool() ?? true, .None => true }
+    if a.dry {
+        return a.answer(200, std.json.encode(WouldSend { to: cloud_url, sends: if post is .Some(id) { .Some(words_of(id)?) } else { .None }, asks_for_changes: do_pull }), "{\"dryRun\":true}")?
+    }
+    // The words of a post leave this computer with it, also of one that has no yes yet.
+    if post is .Some(_) { a.only_the_person("send a post to another computer", "See what would be sent: the same with ?dryRun=true. Show it to them, and let them send it")? }
     let cfg = CloudConfig { cloud_url, device_id, hmac_secret: std.Redacted.new<str>(secret) }
-    let pushed: Option<PushResult> = match a.number("postId") {
+    let pushed: Option<PushResult> = match post {
         .Some(pid) => {
             let mut_id = a.maybe("mutationId") ?? ground.hash.random_hex(12)
             .Some(push_post(cfg, pid, mut_id)?)
         }
         .None => .None
     }
-    let do_pull = match a.body.get_view("pull") { .Some(v) => v.as_bool() ?? true, .None => true }
     let cursor: Option<str> = match a.maybe("cursor") { .Some(c) => .Some(c), .None => a.maybe("since") }
     let pulled: Option<PullResult> = if do_pull { .Some(pull_updates(cfg, cursor)?) } else { .None }
     a.changed(200, std.json.encode(SyncSummary { pushed, pulled }))?

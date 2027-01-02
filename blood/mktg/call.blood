@@ -14,6 +14,8 @@ pub struct Shared {
     pub format: Format = .Json
     pub dry: bool = false
     pub fields: Vec<str> = []
+    /// Nothing is changed by this call, so it can be refused after it ran.
+    pub reads: bool = false
     pub cwd: str
     pub input: Option<str> = .None
     /// All that was typed, without the program's name: a yes covers one command and no other.
@@ -134,7 +136,7 @@ pub fn Call.rest(c: Call) -> Vec<str> {
 
 /// What was typed, with the yes that an agent passes on when there is one.
 pub fn Call.yes(c: Call) -> core.gate.Typed {
-    let passed: Option<core.gate.Passed> = if c.has("--yes-by") || c.has("--said") { .Some(core.gate.Passed { by: c.text("--yes-by") ?? "", said: c.text("--said") ?? "" }) } else { .None }
+    let passed: Option<core.gate.Passed> = if c.has("--yes-by") || c.has("--said") { .Some(core.gate.Passed { by: c.text("--yes-by") ?? "", said: c.text("--said") ?? "", to: c.text("--yes-to") }) } else { .None }
     .{ argv: c.shared.argv.clone(), input: c.shared.input.clone(), is_json: c.shared.json, passed }
 }
 

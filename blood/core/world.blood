@@ -25,7 +25,7 @@ pub layer Place.At(root: str, home: str): Place {
 pub fn mark(root: str) -> str needs { ground.hash.CommonCrypto, std.sys.Fs } { ground.hash.sha256(std.bytes.of_str(ground.files.real(root)))[0..16].clone() }
 
 /// Who this program is, for places that ask. Both as in `package.json`; a test holds them together.
-pub const VERSION: str = "0.19.1"
+pub const VERSION: str = "0.19.2"
 pub const HOMEPAGE: str = "https://www.marketing-cli.com"
 
 /// Now, as the store writes it: `2026-01-31T09:00:00.000Z`.

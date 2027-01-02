@@ -57,7 +57,7 @@ pub fn keep(a: server.asked.Asked, step: str) -> http.Response needs { core.Worl
     answered(a, core.leads.do_in_files(core.Place.root(), step, input, who, a.dry) catch { r => fail no(r) })?
 }
 /// What reads a page first, to see that it says so.
-pub fn look_up(a: server.asked.Asked, step: str) -> http.Response needs { core.World, core.sources.Asks, server.live.Shows, std.tasks.Tasks } fails { core.Refusal } {
+pub fn look_up(a: server.asked.Asked, step: str) -> http.Response needs { core.World, core.sources.Asks, core.site.visit.Web, server.live.Shows, std.tasks.Tasks } fails { core.Refusal } {
     let who = by(a)?
     provide { core.leads.Told.Nobody } {
         answered(a, core.leads.do_move(core.Place.root(), step, a.input(), who, a.dry) catch { r => fail no(r) })?

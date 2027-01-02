@@ -46,8 +46,14 @@ priv fn go_on(database: str) needs { Work } {
     }
 }
 
-/// Everything that is due now. Answers when the next one is.
+/// Everything that is due now. Answers when the next one is. What a rule does not let go any more comes back first.
 pub fn hand_over_all(database: str) -> Option<std.time.Timestamp> needs { Work } fails { core.Refusal } {
+    for (id, about) in core.posts.to_bring_back()? {
+        let done = server.turns.changing(true) { => try core.posts.bring_back_ruled(id, about) }
+        // The outbox asks the rule itself before it sends, so this one holds nothing up.
+        if done is .Err(r) { say("The post $id could not come back to the person yet", r) }
+        server.turns.Turns.outbox_changed()
+    }
     loop {
         let next = core.outbox.next()?
         if !(next is .Some(at) && at.ns <= std.sys.Clock.wall().ns) {
@@ -62,6 +68,39 @@ pub fn hand_over_all(database: str) -> Option<std.time.Timestamp> needs { Work }
         let .Some(claim) = server.claims.hold(database, at)? else { continue }
         defer claim.release()
         if core.outbox.claim(at)? is .Some(c) { write_down(c, core.Sender.send(c.job)) }
+    }
+}
+
+/// For a Studio that closes, when nobody can say yes here any more: what this computer sends goes into its outbox now,
+/// with the rest of the time to take the yes back. So a yes of a moment ago outlives Studio, and the timer or the next
+/// Studio sends it. What goes through a service stays, and is named: see [[core.sending.stays_behind]].
+/// `is_over` once nothing is left to do, also in the other loop.
+pub fn at_the_end(database: str, is_over: std.sync.Atomic<bool>) needs { Beside, std.sys.Process } {
+    provide { core.tables.Kept(database.clone()), server.live.Screens } {
+        hand_over_early(database) catch { r => say("Not every post could be handed over before Studio closed", r) }
+    }
+    while server.turns.Turns.now() is .None { std.time.sleep(std.time.millis(20)) }
+    is_over.store(true, .Release)
+}
+priv fn hand_over_early(database: str) needs { Work } fails { core.Refusal } {
+    while core.outbox.waits_for_us()? {
+        server.ways.look()?
+        server.turns.Turns.begin()
+        defer { server.turns.Turns.end(); server.turns.Turns.outbox_changed() }
+        let at = core.now()
+        let .Some(claim) = server.claims.hold(database, at)? else { continue }
+        defer claim.release()
+        if core.outbox.claim_at_the_end(at)? is .Some(c) { write_down(c, core.Sender.send(c.job)) }
+    }
+}
+
+/// So long a Studio that closes waits for that at most. A second Ctrl+C ends the wait.
+const MOST_AT_THE_END: u64 = 20 * SECOND
+pub fn wait_at_the_end(is_over: std.sync.Atomic<bool>, signals: view std.sys.SignalWatcher) needs { std.sys.Clock, std.sys.Signals } {
+    let end = std.sys.Clock.now() + MOST_AT_THE_END
+    while !is_over.load(.Acquire) && std.sys.Clock.now() < end {
+        if (std.sys.Signals.try_recv(signals) ?? .None) is .Some(_) { return }
+        std.time.sleep(std.time.millis(10))
     }
 }
 
@@ -113,19 +152,32 @@ pub layer Runs.One: Runs {
 
 /// The command holds a lock for each post, so the timer of this Mac, a terminal and this never send one twice.
 /// It goes on when Studio is closed.
-pub fn runs() needs { Runs, server.command.Mktg, std.sys.Clock, std.sys.Stdio } {
+pub fn runs() needs { Runs, server.command.Mktg, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
     while !std.tasks.scope_cancelled() {
         if Runs.is_asked() {
             let said = server.command.Mktg.start(["outbox", "run"], .None, 3_600_000)
             match said {
                 .No { message, .. } => std.sys.Stdio.eprintln("The outbox: $message")
                 // The posts beside such a one still go, so the next run is not put off.
-                .Data(v) => { for problem in core.shape.texts(v, "problems") { std.sys.Stdio.eprintln("The outbox: $problem") } }
+                .Data(v) => {
+                    for problem in core.shape.texts(v, "problems") { std.sys.Stdio.eprintln("The outbox: $problem") }
+                    core.sending.note_in_the_corner(failed(v))
+                }
             }
             Runs.ended(said is .Data(_))
         }
         std.time.sleep(std.time.millis(50))
     }
+}
+
+/// The posts of this run that need the person now, as the timer says it.
+priv fn failed(ran: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in core.shape.list(ran, "changed") {
+        let .Some(state) = core.posts.word<core.sending.State>(core.shape.said(p, "state")) else { continue }
+        if core.sending.corner_note(core.shape.said(p, "platform"), core.shape.said(p, "account"), state) is .Some(says) { out.push(says) }
+    }
+    out
 }
 
 /// Reads the outbox when a post in it came, went or changed, and has it run when one is due: the timer of this

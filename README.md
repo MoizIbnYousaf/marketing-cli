@@ -260,7 +260,7 @@ Nothing goes public, is sent to people or costs money without a yes from you tha
 | You approve a move with `mktg grow` on this computer | Its files, as they are |
 | You type `yes` in your terminal | What you were just shown |
 | You say yes to your agent, and it passes that on with your name and your words | What it showed you |
-| You let a platform go out by itself, in Studio's rules | Posts there, up to the number a day you set, as long as none names a price, comes after a failure, or has no date |
+| You let a platform go out by itself, in Studio's rules | Posts there, up to the number a day you set, as long as none names a price, comes after a failure, has no date, is in doubt, or says what you ruled out. Make the rule stricter, and what only it had let go waits for you again |
 | You set `MKTG_STANDING_YES` for a script or a CI job | One place, up to a number a day |
 
 A yes is good for one go. When a word, a picture, an account, the time or the price changes, you are asked again and told what changed. Reading, dry runs, drafts on your computer and files need no yes.
@@ -274,7 +274,7 @@ export MKTG_STANDING_YES="Ana: typefully, 3 a day"   # your name, one place, the
 mktg publish --adapter typefully --confirm --json
 ```
 
-It never holds for anything that costs money, and it cannot be set in a project's `.env.local`. [What this protects you from, and what not](SECURITY.md#your-yes).
+It never holds for anything that costs money or says what you ruled out, and it cannot be set in a project's `.env.local`. [What this protects you from, and what not](SECURITY.md#your-yes).
 
 ## Agent apps
 
@@ -284,7 +284,8 @@ One folder of skills serves every app. Most apps add it with their own plugin in
 |---|---|---|
 | Claude Code | Its own plugin | Claude Code itself adds, updates and removes it in every CI run |
 | Codex | Its own plugin | Codex itself adds, updates and removes it in every CI run |
-| Grok Build (formerly Cursor) | Its plugin folder. `mktg` still calls it `cursor` | The files lie where the app documents them. Not tried in the app |
+| Grok Build (formerly Cursor) | The app window: its plugin folder. `mktg` still calls it `cursor` | The files lie where the app documents them. Not tried in the app |
+| Grok Build (terminal) | Its own plugin, with `grok plugin install` | Grok itself added and removed it in a run by hand. No session was tried |
 | Grok Bot | `mktg update --host grok-bot` copies them. [More](#grok-bot) | Copying is tested. Not tried as a Grok Bot session |
 | OpenClaw, Hermes | Through the command: `mktg route "<task>"` names a skill, `mktg run <skill>` gives it to the agent | Both commands ran on their own. Not tried in the apps |
 
@@ -307,7 +308,7 @@ That copies the 43 skills, including `/cmo`, into `~/.grok/skills/`. Each skill 
 
 The Bot runs `mktg` on that Linux computer. There is no launchd, no `pbcopy`, and no GUI clipboard. Hand-offs print the words and the link (`mktg outbox open <id> --dry-run --json`). A local schedule uses cron, a `systemd --user` timer, or a Grok Bot routine that runs `mktg outbox run --timer --json`.
 
-Nothing posts without the person's yes. The Bot shows the exact copy from `NEEDS_YES` (`error.yes.leaves`), waits for the person's own words, and only then runs `--yes-by` and `--said` with those words. A Grok Bot approval card is not that yes. The full flow is in [`skills/cmo/rules/grok-bot.md`](skills/cmo/rules/grok-bot.md). Who changes the template checks it with:
+Nothing posts without the person's yes. The Bot shows the exact copy from `NEEDS_YES` (`error.yes.leaves`), waits for the person's own words, and only then runs the command in `error.yes.command` with their name and those words. A Grok Bot approval card is not that yes. The full flow is in [`skills/cmo/rules/grok-bot.md`](skills/cmo/rules/grok-bot.md). Who changes the template checks it with:
 
 ```bash
 node scripts/build-grok-bot-template.mjs --check
@@ -396,7 +397,7 @@ The installer in this repository is the source of truth. If the copy at marketin
 curl -fsSL https://raw.githubusercontent.com/MoizIbnYousaf/marketing-cli/main/install.sh | sh
 ```
 
-Detects your OS and CPU, verifies `SHA256SUMS.txt` before extracting to `~/.local/share/marketing-cli`, links `mktg`, `mktg-studio`, and `studio` into `~/.local/bin`, warns if an older `mktg` shadows it on `PATH`, and runs `mktg update --plugins` (pass `--no-plugins` via `sh -s -- --no-plugins` to skip plugin wiring, `--with-browser` to install pinned `blood-browser`, or set `MKTG_VERSION=0.19.1` to pin a version).
+Detects your OS and CPU, verifies `SHA256SUMS.txt` before extracting to `~/.local/share/marketing-cli`, links `mktg`, `mktg-studio`, and `studio` into `~/.local/bin`, warns if an older `mktg` shadows it on `PATH`, and runs `mktg update --plugins` (pass `--no-plugins` via `sh -s -- --no-plugins` to skip plugin wiring, `--with-browser` to install pinned `blood-browser`, or set `MKTG_VERSION=0.19.2` to pin a version).
 
 **Or via npm:**
 
@@ -481,7 +482,7 @@ export PATH="$HOME/.blood/bin:$PATH"
 ./blood/bin/mktg doctor --json
 ```
 
-The first line reports `0.19.1`.
+The first line reports `0.19.2`.
 
 ```bash
 ./blood/bin/mktg studio --no-open

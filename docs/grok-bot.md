@@ -95,7 +95,7 @@ Secrets stay in Vault, a Secure Form, or the secure secret card. They do not go 
 
 Nothing posts, schedules, DMs, emails, connects an account, or spends money without the owner's explicit yes on the exact copy, account, and time.
 
-When `mktg` answers `NEEDS_YES`, the bot shows `error.yes.leaves`, asks, and runs the command with `--yes-by "<their name>" --said "<their words>"`. The record is `marketing/yes.json`.
+When `mktg` answers `NEEDS_YES`, the bot shows `error.yes.leaves`, asks, and runs `error.yes.command` with `--yes-by "<their name>" --said "<their words>"`. The code after `--yes-to` in it says what the person saw. The record is `marketing/yes.json`.
 
 There is no standing permission for X, email, or paid spend. Routines only draft and ask.
 

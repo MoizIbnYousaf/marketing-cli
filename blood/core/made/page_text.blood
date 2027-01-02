@@ -176,10 +176,24 @@ pub fn addresses(html: str, f: |str| -> ()) {
                 for one in next.split(plain(set)) { f(first_word(ground.text.trim(one))) }
             }
         }
+        if t.name == "script" && std.text.ascii_lower_str(t.says(html, "type") ?? "") == "application/json" { addresses_in_data(html, t.end, f) }
         true
     })
     // Also in a style of one element, where the quotes are written as &quot;
     addresses_in_style(plain(html), f)
+}
+
+/// A page with a block of data for its own script names a picture or a font there, as `"logo": "brand/logo.svg"`.
+priv fn addresses_in_data(html: str, from: u64, f: |str| -> ()) {
+    let end = ground.text.place_from(html, "</", from) ?? html.len()
+    let (is_file, at) = (ground.rx.of(r"\.(?:svg|png|jpe?g|gif|webp|avif|woff2?|ttf|otf)$", "i"), from)
+    while at < end {
+        let (.Some(open), .Some(close)) = (ground.text.place_from(html, "\"", at), ground.text.place_from(html, "\"", (ground.text.place_from(html, "\"", at) ?? end) + 1)) else { return }
+        if close >= end { return }
+        let text = html[open + 1..close].clone()
+        if text.len() < 1_000 && !text.contains("\\") && is_file.test(text) { f(text) }
+        at = close + 1
+    }
 }
 
 priv fn first_word(text: str) -> str {

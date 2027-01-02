@@ -1,0 +1,109 @@
+/// What they said once stays said: their customers, their hours, and a no.
+namespace core.growth_tests
+
+priv fn say(text: str) -> std.json.Value { ground.js.ours(text) }
+/// The refusal as it is printed, and what it suggests.
+priv fn refused(root: str, step: core.growth.Step, id: Option<str>, text: str) -> (str, Vec<str>) needs { ground.cmem.CMemory, core.Stock, ground.files.Turns, ground.text.Icu } {
+    let from = core.growth.Around { home: root.clone(), skills: [], blank: "" }
+    try { let _took = core.growth.take(root, from, step, id, say(text), false)?; ("", []) } catch { core.Refusal { message, fixes, .. } => (message.clone(), fixes.clone()) }
+}
+priv fn laid(root: str, moves: str, plan: str) needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError } {
+    let g = shop(moves, plan)?
+    if g.goal is .Some(goal) { g.goal = .Some(core.growth.Goal { by: "2099-06-01", set_on: "2026-03-01", ..goal.clone() }) }
+    ground.files.write_whole("$root/${core.growth.FILE}", std.json.encode(g))?
+}
+
+test "their hours and money are saved alone, and the goal and the focus stay" {
+    provide { ground.text.Icu } {
+        let g = shop("", "null")?
+        assert g.business is .Some(b) && b.monthly_budget is .None
+        assert g.next_step(TODAY).how.view_of().any({ h => h.starts_with("Nobody has said how much money there is a month.") && h.contains("mktg grow goal --input '{\"hoursPerWeek\"") })
+        assert !g.set_goal(say("{\"hoursPerWeek\":2,\"monthlyBudget\":0}"), TODAY)?
+        assert g.business is .Some(now) && now.hours_per_week == .Some(2.0) && now.monthly_budget == .Some(0.0) && now.customers == "14 cafes"
+        assert g.goal is .Some(goal) && goal.target == 30.0 && g.focus is .Some(_) && g.goal_changes.is_empty()
+        let how = g.next_step(TODAY).how
+        assert !how.view_of().any({ h => h.starts_with("Nobody has said") }) && how.view_of().any({ h => h.contains("fit 2 hours a week and no budget") })
+        // The same goal sent again is no change of it. Another one still takes their yes.
+        let whole = "{\"outcome\":\"30 paying cafes\",\"metric\":\"cafes\",\"start\":14,\"target\":TARGET,\"by\":\"2026-06-01\",\"customers\":\"14 cafes\",\"hoursPerWeek\":3,\"monthlyBudget\":null}"
+        assert !g.set_goal(say(whole.replace("TARGET", "30")), TODAY)? && g.focus is .Some(_)
+        let other = try { let _new = g.set_goal(say(whole.replace("TARGET", "40")), TODAY)?; "" } catch { core.Refusal { message, .. } => message.clone() }
+        assert other.contains("takes the owner's yes")
+        // A slip of the hand is still told.
+        let slip = try { let _new = g.set_goal(say("{\"hoursPerWeek\":2,\"budget\":0}"), TODAY)?; "" } catch { core.Refusal { message, .. } => message.clone() }
+        assert slip.contains("budget is not a field here")
+    }
+}
+
+test "where their customers came from is told once, to the Notebook, and the plan uses it" {
+    provide { std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("heard")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        ground.files.write_whole("$root/${core.notebook.FILE}", "{\"customers\":{\"said\":\"Seven came from my visits\",\"by\":\"Lena\"}}")?
+        assert core.growth.load(root)?.next_step(TODAY).how.view_of().any({ h => h.contains("already said: \"Seven came from my visits\"") })
+        laid(root, "", "null")?
+        let text = std.sys.Fs.read_text("$root/${core.growth.FILE}")?
+        // What somebody wrote into the goal is theirs. Only the word of the set-up that nobody knows gives way.
+        assert core.growth.load(root)?.business is .Some(own) && own.customers == "14 cafes"
+        ground.files.write_whole("$root/${core.growth.FILE}", text.replace("14 cafes", core.growth.NOT_KNOWN_YET))?
+        let g = core.growth.load(root)?
+        assert g.next_step(TODAY).how.view_of().any({ h => h.contains("people who already bought: Seven came from my visits.") })
+        ground.files.write_whole("$root/${core.notebook.FILE}", "{\"customers\":{\"said\":\"${core.notebook.DO_NOT_KNOW}\"}}")?
+        assert !core.growth.load(root)?.next_step(TODAY).how.view_of().any({ h => h.contains("already bought") })
+    }
+}
+
+test "the pace is what came between two counts, and never counts from a start that may be a guess" {
+    provide { ground.text.Icu } {
+        let g = shop("", "null")?
+        g.goal = .Some(core.growth.Goal { outcome: "25 cafes", metric: "cafes", start: 0.0, target: 25.0, by: "2026-06-01", set_on: "2026-02-20" })
+        g.readings[0].on = "2026-03-01"
+        g.readings[0].now = .Some(2.0)
+        assert g.pace(TODAY) is .Some(one) && one.so_far_per_week is .None && one.now == 2.0
+        let second = g.readings[0].clone()
+        second.on = "2026-03-09"
+        second.now = .Some(4.0)
+        g.readings.push(second)
+        assert g.pace(TODAY) is .Some(two) && two.so_far_per_week == .Some(1.8)
+        assert g.sums(TODAY).view_of().any({ s => s.contains("So far it has been about 2 more a week.") })
+    }
+}
+
+const FORUMS: str = r#"{"name":"Answer in forums","why":"They ask there","ruledOut":"Ads cost money","doneBy":"agent","minutes":30,"expect":{"what":"answers to forum posts","from":0,"outOf":null,"to":3,"by":"2099-05-01"},"stopIf":"Nobody answers","message":{"for":"owners","say":"SAY","proof":"14 cafes"}}"#
+test "a move they dropped is not put forward in the same words, and a changed one says what they said then" {
+    provide { std.sys.Host, std.os.Libc, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.Stock.None } {
+        let tmp = std.r#test.TempDir.with_prefix("dropped")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        laid(root, "", "null")?
+        let text = FORUMS.replace("SAY", "See where the money went")
+        assert refused(root, .Move, .None, text) == ("", [])
+        // The step that asks for the yes also says where a no goes.
+        let asks = core.growth.load(root)?.next_step(core.days.today())
+        assert asks.step == "agree" && asks.how.view_of().any({ h => h.contains("mktg grow drop answer-forums --input") })
+        assert refused(root, .Drop, .Some("answer-forums"), "{\"because\":\"no forums, I got banned there once\"}") == ("", [])
+        let (again, _) = refused(root, .Move, .None, text)
+        assert again.contains("because \"no forums, I got banned there once\"") && again.contains("dropped on ") && core.growth.load(root)?.moves.len() == 1
+        assert refused(root, .Move, .None, FORUMS.replace("SAY", "Ask me anything about beans")) == ("", [])
+        assert core.growth.load(root)?.next_step(core.days.today()).how.view_of().any({ h => h.contains("They said no to one like it") && h.contains("banned") })
+    }
+}
+
+test "a refusal names the moves that wait in its command, and never suggests the command that failed" {
+    let plan = "{\"starts\":\"2026-03-09\",\"moves\":[{\"id\":\"map\",\"title\":\"A map\",\"stage\":\"reach\"},{\"id\":\"map2\",\"title\":\"Two maps\",\"stage\":\"reach\"}]}"
+    provide { std.sys.Host, std.os.Libc, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.Stock.None } {
+        let tmp = std.r#test.TempDir.with_prefix("names")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        laid(root, move_in("chosen", ""), plan)?
+        let yes = "{\"answer\":\"yes\",\"by\":\"Ana\",\"words\":\"yes\"}"
+        for name in ["", "nope"] {
+            let (_, fixes) = refused(root, .Answer, if name == "" { .None } else { .Some(name.clone()) }, yes)
+            assert fixes.len() == 2 && fixes[0].starts_with("mktg grow answer map --input") && fixes[1].starts_with("mktg grow answer map2 --input")
+        }
+        assert refused(root, .Agree, .Some("nope"), "{\"agreedBy\":\"Ana\"}").1[0].starts_with("mktg grow agree visit --input")
+        assert refused(root, .Drop, .Some("nope"), "{\"because\":\"no\"}").1[0].starts_with("mktg grow drop visit --input")
+        // Nothing is out, so there is nothing to choose from.
+        assert refused(root, .Measure, .Some("nope"), "{}").1 == ["mktg grow --json"]
+    }
+}

@@ -62,7 +62,7 @@ pub fn Growth.move_for(g: Growth, step: Step, id: Option<str>) -> u64 fails { co
             if !states.contains(g.moves[i].state) { fail NotNow { why: g.moves[i].wrong_state(step) } }
             return i
         }
-        fail core.invalid("No move called '$name'. Moves: ${g.move_ids()}", [])
+        fail core.invalid("No move called '$name'. Moves: ${g.move_ids()}", step.for_one_of([m.id.clone() for m in g.moves if states.contains(m.state)]))
     }
     let fits: Vec<u64> = [i for i in 0..g.moves.len() if states.contains(g.moves[i].state)]
     // A step that can also correct itself goes to the move that still waits for it.
@@ -73,7 +73,7 @@ pub fn Growth.move_for(g: Growth, step: Step, id: Option<str>) -> u64 fails { co
         fail NotNow { why: if g.open() is .Some(i) { g.moves[i].wrong_state(step) } else { "No move is ${state_name(states[0])} yet" } }
     }
     let ids: Vec<str> = [g.moves[i].id.clone() for i in fits]
-    fail core.invalid("More than one move fits. Name one: ${std.text.join(ids, ", ")}", [])
+    fail core.invalid("More than one move fits. Name one: ${std.text.join(ids, ", ")}", step.for_one_of(ids))
 }
 
 // --- A new move
@@ -92,7 +92,7 @@ priv fn too_long(m: Move, per_week: Option<f64>, today: str) -> Option<str> {
 priv fn Growth.too_dear(g: Growth, b: Business, m: Move, today: str) -> Option<str> {
     if m.cost == 0.0 { return .None }
     let (sign, cost) = (b.currency.clone(), said_number(m.cost))
-    let .Some(budget) = b.monthly_budget else { return .Some("it costs $sign$cost and nobody has said what may be spent; ask the owner, and save it with mktg grow goal") }
+    let .Some(budget) = b.monthly_budget else { return .Some("it costs $sign$cost and nobody has said what may be spent; ask the owner, and save it with $GIVES") }
     let spent = 0.0
     for other in g.moves { if other.live is .Some(out) && core.days.between(out.on, today) < 30 { spent += other.cost } }
     if spent + m.cost <= budget { return .None }
@@ -112,7 +112,7 @@ pub fn Growth.add_move(mut g: Growth, planned: Option<str>, input: std.json.Valu
     let from: Option<Planned> = .None
     if planned is .Some(id) {
         from = g.in_plan(id)
-        let .Some(p) = from else { fail core.invalid("There is no '$id' in the plan. Moves there: ${g.plan_ids("none")}", []) }
+        let .Some(p) = from else { fail core.invalid("There is no '$id' in the plan. Moves there: ${g.plan_ids("none")}", Step.Move.for_one_of([y.id.clone() for y in g.planned(.Yes)])) }
         let state = g.state_of(p)
         if state != .Yes {
             fail NotNow { why: match state {
@@ -143,7 +143,7 @@ pub fn Growth.add_move(mut g: Growth, planned: Option<str>, input: std.json.Valu
         minutes: f.number_from("minutes", "the owner's time it takes, in minutes", 0.0)
         cost: if f.has("cost") { f.number_from("cost", "the money it takes", 0.0) } else { 0.0 }
         expect, stop_if: f.text("stopIf", "the result that ends this move"), state: .Chosen, added_on: today.clone()
-        message: Message { audience: "", say: "", proof: "" }, agreed_by: .None, review: .None, approved: .None, live: .None, so_far: .None, result: .None, dropped_because: .None
+        message: Message { audience: "", say: "", proof: "" }, agreed_by: .None, review: .None, approved: .None, live: .None, so_far: .None, result: .None, dropped_because: .None, dropped_on: .None
         planned: if from is .Some(p) { .Some(p.id.clone()) } else { .None }
     }
     f.within("message", "the three lines to show the owner: for, say and proof")
@@ -166,10 +166,22 @@ pub fn Growth.add_move(mut g: Growth, planned: Option<str>, input: std.json.Valu
         }
     }
     if g.message_trouble(m.message) is .Some(why) { wrong.push(why) }
+    for old in g.dropped_like(m) { if same_words(old.name, m.name) && same_words(old.message.say, m.message.say) { wrong.push("this is the one they dropped: ${old.why_dropped(today)}. Change what was wrong with it, or choose another move"); break } }
     if wrong.len() > 0 { fail core.invalid(std.text.join(wrong, "; "), []) }
     let taken: Vec<str> = [other.id.clone() for other in g.moves]
     m.id = free_id(short_name(m.name, 4, SMALL_WORDS), taken)
     g.moves.push(m)
+}
+
+/// What was dropped with the same name, or with the same thing to say. The last one first.
+fn Growth.dropped_like(g: Growth, m: Move) -> Vec<Move> needs { ground.text.Icu } {
+    let out: Vec<Move> = [old.clone() for old in g.moves if old.state == .Dropped && old.id != m.id && (same_words(old.name, m.name) || same_words(old.message.say, m.message.say))]
+    out.reverse()
+    out
+}
+/// `"Answer in forums", dropped on January 1 because "no forums, I got banned there once"`
+fn Move.why_dropped(m: Move, today: str) -> str {
+    "\"${m.name}\", dropped${if m.dropped_on is .Some(on) { " on ${core.days.plain(on, today)}" } else { "" }}${if m.dropped_because is .Some(why) { " because \"$why\"" } else { "" }}"
 }
 
 // --- From the message to being out
@@ -252,10 +264,13 @@ pub fn Growth.set_live(mut g: Growth, i: u64, input: std.json.Value, today: str)
     g.moves[i].expect.by = by
 }
 
-pub fn Growth.drop_move(mut g: Growth, id: Option<str>, input: std.json.Value) needs { ground.text.Icu } fails { core.Refusal } {
+pub fn Growth.drop_move(mut g: Growth, id: Option<str>, input: std.json.Value, today: str) needs { ground.text.Icu } fails { core.Refusal } {
     let at: Option<u64> = if id is .None { g.open() } else { .None }
     if id is .Some(name) { for i in 0..g.moves.len() { if g.moves[i].id == name { at = .Some(i) } } }
-    let .Some(i) = at else { fail core.invalid(if id is .Some(name) { "No move called '$name'" } else { "No open move to drop" }, []) }
+    let .Some(i) = at else {
+        let can = [m.id.clone() for m in g.moves if !(m.state is .Measured | .Dropped)]
+        fail core.invalid(if id is .Some(name) { "No move called '$name'. Moves: ${g.move_ids()}" } else { "No open move to drop" }, Step.Drop.for_one_of(can))
+    }
     let state = g.moves[i].state
     if state is .Measured | .Dropped { fail core.invalid("'${g.moves[i].id}' is already ${state_name(state)}", []) }
     let f = core.fields.of(input)
@@ -263,4 +278,5 @@ pub fn Growth.drop_move(mut g: Growth, id: Option<str>, input: std.json.Value) n
     done_with(f, [])?
     g.moves[i].state = .Dropped
     g.moves[i].dropped_because = .Some(because)
+    g.moves[i].dropped_on = .Some(today.clone())
 }

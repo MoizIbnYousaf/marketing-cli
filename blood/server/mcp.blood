@@ -84,7 +84,7 @@ pub fn handle(req: http.Request) -> http.Response needs { core.Asks } {
             if is_forbidden_approval_tool(name) {
                 return rpc_err(
                     403, id, -32003,
-                    "My yes stays mine: '$name' is refused via MCP. Agents draft, validate, comment, and plan only; human approval happens in Studio, Rex, or the Mobile PWA.",
+                    "My yes stays mine: '$name' is refused via MCP. Agents draft, validate, comment, and plan only; the person says yes in Studio, or in Studio inside Rex. To show them the post and pass on their own words: mktg studio do post.approve",
                     "HUMAN_APPROVAL_REQUIRED"
                 )
             }

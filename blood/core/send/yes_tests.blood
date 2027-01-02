@@ -55,8 +55,8 @@ test "what belongs to the computer is its owner's alone, and each subject is ask
         assert std.sys.Fs.stat(p.record())?.mode & 0o777 == 0o600
         assert shown(p, "timer") is .None
         let marks = marks_of([leaving("the timer", [("does", "wakes mktg every minute")])])
-        keep_shown(p, "timer", marks)?
-        assert shown(p, "timer") is .Some(m) && m.len() == 1 && m[0].cover == marks[0].cover && shown(p, "other") is .None
+        keep_shown(p, "timer", Shown { marks: marks.clone(), strict: false })?
+        assert shown(p, "timer") is .Some(s) && s.marks.len() == 1 && s.marks[0].cover == marks[0].cover && shown(p, "other") is .None
         clear_shown(p, "timer")
         assert shown(p, "timer") is .None
         let first = try hold_subject(p, "timer")

@@ -41,19 +41,8 @@ pub fn name(root: str) -> str needs { std.sys.Fs } {
     parts.pop() ?? "unknown"
 }
 
-/// The skill that writes a brand file.
-pub fn skill_for(file: str) -> str {
-    match file {
-        "voice-profile.md" => "brand-voice"
-        "positioning.md" => "positioning-angles"
-        "audience.md" => "audience-research"
-        "competitors.md" => "competitive-intel"
-        "landscape.md" => "landscape-scan"
-        "keyword-plan.md" => "seo-content"
-        "creative-kit.md" => "creative"
-        _ => "cmo"
-    }
-}
+/// The skill that works on a brand file. Where none owns it, the CMO does.
+pub fn skill_for(file: str) -> str { core.brand.owner(file) ?? "cmo" }
 
 /// What this program writes down about the marketing. None of it is a piece of marketing.
 const RECORDS: [str; 10] = [
