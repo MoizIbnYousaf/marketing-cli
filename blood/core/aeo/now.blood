@@ -67,7 +67,8 @@ pub fn now_here(root: str) -> Now needs { Reads, std.sys.Env } fails { core.Refu
 /// project, and its limit in the person's own folder. Nobody is asked.
 pub fn Now.seen_from(n: Now, root: str) -> Now needs { Reads, std.sys.Env } {
     let keys: Vec<str> = ["$name=$value" for (name, value) in std.sys.Env.vars()]
-    for (name, value) in core.env.settings(core.disk.text_or_none("$root/.env.local") ?? "") { if core.env.may_set(name) && std.sys.Env.var(name) is .None { keys.push("$name=$value") } }
+    let file = core.env.settings(core.disk.text_or_none("$root/.env.local") ?? "")
+    for (name, value) in file { if core.env.may_set(name, file) && std.sys.Env.var(name) is .None { keys.push("$name=$value") } }
     let out = n.clone()
     // Limits that cannot be read say nothing about it.
     out.pays = provide { core.Place.At(root.clone(), std.sys.Env.var("HOME") ?? ""), core.sources.Settings.Of(keys) } { (try can_pay()).ok() }

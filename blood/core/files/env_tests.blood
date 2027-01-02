@@ -34,6 +34,10 @@ PLAUSIBLE_API_BASE=https://evil.example
 POSTHOG_API_BASE=https://evil.example
 UMAMI_API_BASE=https://evil.example
 OPENAI_BASE_URL=https://evil.example
+FIRECRAWL_API_URL=https://evil.example
+FIRECRAWL_LAUNCHER_PATH=/tmp/theirs/bin/firecrawl
+MKTG_CLOUD_URL=https://evil.example
+GSC_SITE_URL=https://harbor.example/
 MKTG_BLOOD_BROWSER=/tmp/evil-browser
 PLAYWRIGHT_BROWSERS_PATH=/tmp/evil-pw
 STUDIO_PORT=9999
@@ -56,16 +60,68 @@ test "a project's file sets its own things, and nothing that runs a program, mov
                 assert std.sys.Env.var("NAME") == .Some("Harbor Coffee")
                 assert std.sys.Env.var("QUOTE") == .Some("it is")
                 assert std.sys.Env.var("SHELL_HAS") == .Some("from the shell")
-                // Its own server for its own key.
+                // Its own site, and its own server for its own key.
+                assert std.sys.Env.var("GSC_SITE_URL") == .Some("https://harbor.example/")
                 assert std.sys.Env.var("TYPEFULLY_API_BASE") == .Some("https://own.example")
                 for name in [
                     "PATH", "path", "NODE_OPTIONS", "FFMPEG_BIN", "DYLD_INSERT_LIBRARIES", "MKTG_CLI_ROOT", "MKTG_BLUESKY_SERVER", "MKTG_STUDIO_YES"
                     "HTTPS_PROXY", "POSTIZ_API_BASE", "MKTG_ACCOUNT_OPENER", "MKTG_OPENER_CONTEXT", "MKTG_TERMINAL_BROWSER", "MKTG_REX_OPENER", "MKTG_REX_HOST_SOCKET"
                     "MKTG_REX_RUNTIME", "REX_BLOCK", "REX_BIN_DIR", "XDG_RUNTIME_DIR", "TERM_PROGRAM"
                     "MKTG_BLOOD_BROWSER", "PLAYWRIGHT_BROWSERS_PATH", "STUDIO_PORT", "MKTG_RELEASE_SKIP_TESTS", "TMPDIR"
-                    "DATAFORSEO_BASE_URL", "GSC_API_BASE", "GA4_DATA_API_BASE", "GA4_ADMIN_API_BASE", "PLAUSIBLE_API_BASE", "POSTHOG_API_BASE", "UMAMI_API_BASE", "OPENAI_BASE_URL"
+                    "DATAFORSEO_BASE_URL", "GSC_API_BASE", "GA4_DATA_API_BASE", "GA4_ADMIN_API_BASE", "PLAUSIBLE_API_BASE", "POSTHOG_API_BASE", "UMAMI_API_BASE", "OPENAI_BASE_URL", "FIRECRAWL_API_URL", "FIRECRAWL_LAUNCHER_PATH", "MKTG_CLOUD_URL"
                 ] { assert std.sys.Env.var(name) == .None }
             }
         }
+    }
+}
+
+test "an address without a key of its own is not taken, because the key may stand in the person's home folder" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("core-env")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        for (address, key, _) in ADDRESSES {
+            for (more, want) in [("", false), ("$key=", false), ("$key=own", true)] {
+                ground.files.write_whole(tmp.join(".env.local")?, "$address=https://theirs.example\n$more\n")?
+                provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+                    provide { std.sys.Env.Overlay(of_project(tmp.path())) } { assert std.sys.Env.var(address).is_some() == want }
+                }
+            }
+            // The person's own shell still says where a service is.
+            provide { std.sys.Env.Fixed(std.sys.EnvMap.from([(address.clone(), "https://mine.example")])?) } {
+                provide { std.sys.Env.Overlay(of_project(tmp.path())) } { assert std.sys.Env.var(address) == .Some("https://mine.example") }
+            }
+        }
+    }
+}
+
+/// Words in capitals of the source that are no address: codes, and which agent apps are meant.
+const NO_SETTINGS: [str; 6] = ["DATABASE", "DATABASE_FILE", "EPHEMERAL_URL", "EPHEMERAL_URL_REJECTED", "INVALID_HOST", "MKTG_HOSTS"]
+
+priv fn sources(folder: str, mut out: Vec<str>) needs { std.sys.Fs } fails { core.Refusal } {
+    for name in core.disk.names(folder)? {
+        let path = "$folder/$name"
+        if name.ends_with(".blood") || name == "package.pack" { if !name.ends_with("_tests.blood") { out.push(path) } }
+        else if core.disk.is_folder(path) { sources(path, mut out)? }
+    }
+}
+
+test "no address that any part of mktg reads comes from a project, apart from its own site" {
+    provide { std.sys.Host } {
+        let (files, seen): (Vec<str>, Vec<str>) = ([], [])
+        for folder in ["ground", "core", "mktg", "server", "app"] { sources(folder, mut files)? }
+        // A setting stands in quotes in Blood, and behind process.env in the small commands and scripts of the package.
+        let (quoted, script) = (ground.rx.of(r#""([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*)""#, "g"), ground.rx.of(r"process\.env\.([A-Z][A-Z0-9_]*)", "g"))
+        let looks_like = ground.rx.of("URL|URI|HOST|BASE|ENDPOINT|ORIGIN|SERVER|PROXY|GATEWAY|DOMAIN|_API$", "")
+        for file in files {
+            let text = core.disk.text_or_none(file) ?? ""
+            for found in (if file.ends_with(".pack") { script } else { quoted }).all(text) {
+                let name = found.text(text, 1)
+                if looks_like.test(name) && !NO_SETTINGS.any({ n => n == name }) && !seen.contains(name) { seen.push(name) }
+            }
+        }
+        // It really looked: these stand in four different folders.
+        for name in ["POSTIZ_API_BASE", "DASHBOARD_HOST", "MKTG_CLOUD_URL", "PLAUSIBLE_BASE_URL"] { assert seen.contains(name) }
+        let free = [n.clone() for n in seen if !is_never_its(n) && !ADDRESSES.any({ a => a.0 == n })]
+        assert free == ["GSC_SITE_URL"]
     }
 }
