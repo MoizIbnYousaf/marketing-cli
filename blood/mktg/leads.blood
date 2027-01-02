@@ -9,11 +9,11 @@ const LIST: str = "mktg leads list --json"
 
 bundle Outside = { mktg.seo.Outside, core.gate.Asking, core.leads.Told }
 
-pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { server.table.Inside, mktg.local.Near, std.sys.Dns, std.tasks.Tasks } fails { core.Refusal } {
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { core.calls.Line, server.table.Inside, mktg.local.Near, std.sys.Dns, std.tasks.Tasks } fails { core.Refusal } {
     c.no_more_than(2)?
     let settings = ["$name=$value" for (name, value) in std.sys.Env.vars()]
     provide {
-        core.Place.At(c.shared.cwd.clone(), mktg.place.home()), core.calls.Https, core.calls.Kept, core.sources.Settings.Of(settings), core.sources.Known.Here, core.leads.Told.Nobody
+        core.Place.At(c.shared.cwd.clone(), mktg.place.home()), core.calls.Kept, core.sources.Settings.Of(settings), core.sources.Known.Here, core.leads.Told.Nobody
     } { go(c)? }
 }
 

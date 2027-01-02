@@ -37,7 +37,7 @@ test "a post that was opened for them is asked about, and not opened a second ti
         boxed(root, 1, "yours", before, ",\"openedAt\":\"$before\"")?
         boxed(root, 2, "yours", before, ",\"openedAt\":\"$before\"")?
         let asks = [s.ask.clone() for s in posts(root, root)?.next]
-        assert asks.len() == 1 && asks[0].ends_with(" out?") && !core.sending.needs(root, root)?.view_of().any({ l => l.contains("still wait") })
+        assert asks.len() == 2 && asks[0].ends_with(" out?") && asks[1] == "Write the posts for the next week?" && !core.sending.needs(root, root)?.view_of().any({ l => l.contains("still wait") })
     }
 }
 

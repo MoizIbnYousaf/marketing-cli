@@ -41,6 +41,7 @@ A second full pass through mktg, as a shop owner and as their agent, found 94 th
 
 - The page of a post and Accounts say when Studio has to be open, with the way to the switch.
 - The Brand page speaks plain words. It showed names such as `one_liner`.
+- The checks that read your words start much faster, in Studio and in every `mktg` command that looks at a text.
 - A brand playground with a logo opens in Studio. The card for a phone approval app that does not exist is gone.
 - `mktg studio --port` opens at once when `STUDIO_PORT` names another port. A copy of `marketing.db` without its two side files can be read.
 

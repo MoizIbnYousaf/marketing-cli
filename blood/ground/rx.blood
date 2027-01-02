@@ -106,13 +106,14 @@ priv fn after(s: str, at: u64) -> u64 {
 /// The same pattern in the engine's own words.
 pub fn translated(source: str, flags: str) -> str {
     let many_lines = flags.contains("m")
+    let set = Sets { any_case: flags.contains("i"), all_letters: flags.contains("u") }
     let out = ""
     let in_class = false
     let i: u64 = 0
     while i < source.len() {
         let c = source.byte(i)
         if c == '\\' && i + 1 < source.len() {
-            i = escaped(mut out, source, i + 1, in_class)
+            i = escaped(mut out, source, i + 1, in_class, set)
             continue
         }
         let next = after(source, i)
@@ -126,9 +127,9 @@ pub fn translated(source: str, flags: str) -> str {
         } else {
             in_class = c == '['
             out.push(match c {
-                '.' => if flags.contains("s") { "." } else { "[^$LINE_ENDS]" }
-                '^' => if many_lines { "(?:\\A|(?<=[$LINE_ENDS]))" } else { "\\A" }
-                '$' => if many_lines { "(?=[$LINE_ENDS]|\\z)" } else { "\\z" }
+                '.' => if flags.contains("s") { "." } else { set.caseless("[^$LINE_ENDS]") }
+                '^' => if many_lines { set.caseless("(?:\\A|(?<=[$LINE_ENDS]))") } else { "\\A" }
+                '$' => if many_lines { set.caseless("(?=[$LINE_ENDS]|\\z)") } else { "\\z" }
                 _ => source[i..next].clone()
             })
             if in_class && next < source.len() && source.byte(next) == '^' { out.push("^"); next += 1 }
@@ -138,17 +139,25 @@ pub fn translated(source: str, flags: str) -> str {
     out
 }
 
+/// Under the `i` flag the engine looks for the other case of every letter in a set, each time a pattern is made. Most of the
+/// time of making one went there, for sets that have both cases already or hold no letter.
+@derive(Copy)
+priv struct Sets { any_case: bool, all_letters: bool }
+priv fn Sets.caseless(s: Sets, part: str) -> str { if s.any_case { "(?-i:$part)" } else { part.clone() } }
+/// With `u` the long s and the sign for Kelvin are letters of a word too, as the other case of `s` and `k`.
+priv fn Sets.word(s: Sets, part: str) -> str { if s.all_letters { part.clone() } else { s.caseless(part) } }
+
 /// What stands after a backslash at `i`. Answers where the pattern goes on.
-priv fn escaped(mut out: str, source: str, i: u64, in_class: bool) -> u64 {
+priv fn escaped(mut out: str, source: str, i: u64, in_class: bool, set: Sets) -> u64 {
     match source.byte(i) {
-        's' => out.push(if in_class { SPACES } else { "[$SPACES]" })
-        'S' => out.push(if in_class { NO_SPACES } else { "[^$SPACES]" })
-        'w' => out.push(if in_class { WORD } else { "[$WORD]" })
-        'W' => out.push(if in_class { NO_WORD } else { "[^$WORD]" })
-        'd' => out.push(if in_class { "0-9" } else { "[0-9]" })
-        'D' => out.push(if in_class { NO_DIGIT } else { "[^0-9]" })
-        'b' => out.push(if in_class { "\\x{8}" } else { "(?:(?<=[$WORD])(?![$WORD])|(?<![$WORD])(?=[$WORD]))" })
-        'B' => out.push("(?:(?<=[$WORD])(?=[$WORD])|(?<![$WORD])(?![$WORD]))")
+        's' => out.push(if in_class { SPACES.clone() } else { set.caseless("[$SPACES]") })
+        'S' => out.push(if in_class { NO_SPACES.clone() } else { set.caseless("[^$SPACES]") })
+        'w' => out.push(if in_class { WORD.clone() } else { set.word("[$WORD]") })
+        'W' => out.push(if in_class { NO_WORD.clone() } else { set.word("[^$WORD]") })
+        'd' => out.push(if in_class { "0-9".clone() } else { set.caseless("[0-9]") })
+        'D' => out.push(if in_class { NO_DIGIT.clone() } else { set.caseless("[^0-9]") })
+        'b' => out.push(if in_class { "\\x{8}".clone() } else { set.word("(?:(?<=[$WORD])(?![$WORD])|(?<![$WORD])(?=[$WORD]))") })
+        'B' => out.push(set.word("(?:(?<=[$WORD])(?=[$WORD])|(?<![$WORD])(?![$WORD]))"))
         'v' => out.push("\\x{b}")
         '0' => out.push("\\x{0}")
         '/' => out.push("/")

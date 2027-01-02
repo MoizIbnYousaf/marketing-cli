@@ -337,7 +337,14 @@ test "P0: mktg outbox mark-sent binds --url into yes receipt and preserves --url
     }
 }
 
-test "the yes to a search for companies says what it could cost" {
+/// treg, as far as it says that it knows the token.
+layer core.calls.Line.KnowsTheToken: core.calls.Line {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        if r.url.ends_with("/tools") { ground.web.Answer { status: 200, headers: [], body: std.bytes.of_str("{}") } } else { fail .Refused { why: "a test asked for ${r.url}" } }
+    }
+}
+
+test "the yes to a search for companies says what it could cost, and without a source nobody is asked for one" {
     provide { Machine } {
         let tmp = std.r#test.TempDir.with_prefix("leads-yes")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -345,7 +352,15 @@ test "the yes to a search for companies says what it could cost" {
         for folder in ["shop", "home/.mktg"] { ground.files.make_folder("$at/$folder", 0o777)? }
         ground.files.write_whole("$at/home/.mktg/spending.json", "{\"version\":1,\"limits\":{\"treg\":5.0},\"months\":{},\"open\":{},\"settled\":{}}")?
         provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "$at/home"), ("PATH", "/usr/bin:/bin"), ("TREG_TOKEN", "a-made-up-token")])?) } {
+            // treg does not answer, so there is nothing to buy and no yes to ask for.
             provide { core.Stock.None, core.calls.Line.Cut, core.calls.Kept, mktg.place.At(.Some(at.clone()), "$at/mktg", "", ""), std.sys.Dns.Cut } {
+                let none = match run(["leads", "find", "20 roasters in Ontario that sell online", "--json"], "$at/shop") {
+                    .Say(p) => Said { v: ground.js.or_null(p.text), exit: p.exit }
+                    _ => Said { v: .Null, exit: 255 }
+                }
+                assert none.exit == 3 && none.code() == "MISSING_DEPENDENCY" && !core.disk.exists("$at/shop/marketing/yes.json")
+            }
+            provide { core.Stock.None, core.calls.Line.KnowsTheToken, core.calls.Kept, mktg.place.At(.Some(at.clone()), "$at/mktg", "", ""), std.sys.Dns.Cut } {
                 let need = match run(["leads", "find", "20 roasters in Ontario that sell online", "--json"], "$at/shop") {
                     .Say(p) => Said { v: ground.js.or_null(p.text), exit: p.exit }
                     _ => Said { v: .Null, exit: 255 }

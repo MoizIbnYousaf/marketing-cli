@@ -5,10 +5,10 @@ namespace mktg.aeo
 const NAMES: [str; 16] = ["questions", "try", "agree", "track", "ask", "paste", "save", "read", "look", "sources", "fixes", "brief", "compare", "report", "answers", "fanout"]
 const BARE: str = "mktg aeo --json"
 
-pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { server.table.Inside, mktg.local.Near, std.sys.Dns, std.tasks.Tasks } fails { core.Refusal } {
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { core.calls.Line, server.table.Inside, mktg.local.Near, std.sys.Dns, std.tasks.Tasks } fails { core.Refusal } {
     let settings = ["$name=$value" for (name, value) in std.sys.Env.vars()]
     provide {
-        core.Place.At(c.shared.cwd.clone(), mktg.place.home()), core.calls.Https, core.calls.Kept, core.sources.Settings.Of(settings), core.sources.Known.Here
+        core.Place.At(c.shared.cwd.clone(), mktg.place.home()), core.calls.Kept, core.sources.Settings.Of(settings), core.sources.Known.Here
     } { go(c, c.words.get_cloned(0), c.words.get_cloned(1))? } catch {
         core.growth.NotNow { why } => fail core.invalid(why, [BARE.clone()])
         _ => ?
