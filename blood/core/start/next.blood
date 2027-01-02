@@ -81,7 +81,7 @@ priv fn Known.is_done(k: Known, id: StepId) -> bool needs { std.sys.Clock } {
         .FirstPost => out || k.has_posts || at == .SignIn || (at == .Going && !k.waits_for_us)
         .Connect => out || at != .SignIn
         .FirstGap => !out || k.gap is .None || (k.state is .Some(s) && s.gap_shown)
-        .Week => k.wants_no_posts() || k.has_posts || (k.state is .Some(s) && s.week is .Some(_)) || k.has_answered(.Week) || k.week_is_over()
+        .Week => k.wants_no_posts() || k.posts_rest || k.has_posts || (k.state is .Some(s) && s.week is .Some(_)) || k.has_answered(.Week) || k.week_is_over()
         .Cmo => false
     }
 }

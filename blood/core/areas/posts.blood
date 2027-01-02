@@ -105,6 +105,8 @@ pub fn posts(root: str, home: str) -> Area needs { Reads } fails { core.Refusal 
     if k.waiting.get_cloned(0) is .Some(p) { next.push(waiting_step(p, k.waiting.len())) }
     if queue > 0 { next.push(queue_step(queue)) }
     if k.working.get_view(0) is .Some(p) { next.push(for_cmo("post.ready", "Finish ${p.named()}?", if p.doing == "" { "It is begun and not finished" } else { p.doing.clone() })) }
+    // Each of these is a post that they have seen or asked for. A "later" to posts does not hide it.
+    next = [AreaStep { begun: .Some(true), ..s.clone() } for s in next]
     if all > 0 && k.waiting.len() == 0 && k.working.len() == 0 && !ahead && !rests(root, today) {
         next.push(for_cmo("post.create", "Write the posts for the next week?", if last is .Some(day) { "Nothing is planned after ${on_day(day)}" } else { "Nothing is planned" }))
     }

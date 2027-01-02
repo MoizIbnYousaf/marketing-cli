@@ -47,7 +47,8 @@ const IN_SETUP: [str; 4] = ["brand", "plan", "accounts", "notebook"]
 /// Every part, in the order of the brief. The Notebook rests on the numbers of the others, so it is read last.
 pub fn all(root: str, home: str) -> Vec<Area> needs { Reads } {
     let out = measured(root, home)
-    out.push(core.notebook.area(root, out).as_answered(root))
+    // Nobody can put the Notebook itself off: it asks about one part at a time.
+    out.push(core.notebook.area(root, out).as_answered(root, ground.by_name.ByName.new()))
     out
 }
 
