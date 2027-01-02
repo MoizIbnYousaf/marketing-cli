@@ -21,13 +21,13 @@ You find the few places that matter, write what goes on them, and keep the list.
 
 1. Read `brand/positioning.md`, `brand/audience.md`, `brand/competitors.md` and `brand/voice-profile.md` when they exist. No competitors file? Take those that show up beside them in search, or ask for two names.
 2. Settle the kind of business, because it decides the list: a place people visit, someone who comes to the customer, an online shop, software, an app, a service sold by one person.
-3. See what is there. `mktg notebook look --json` shows what anybody can find about them. `mktg seo overview --json` says who links here (`links.rows`, each with the page it is on, `from`, and the one it leads to, `to`), how many links are dead (`links.broken`, a count and no list), and what asking again costs (`prices.links`). Then search their name with the town or category.
+3. See what is there. `mktg notebook look --json` shows what anybody can find about them. `mktg seo overview --json` says who links here (`links.rows`: `from` is their page, `to` the one here), how many links are dead (`links.broken`, only a count), and what asking again costs (`prices.links`). Then search their name with the town or category.
 4. Is there a `.seo/backlink-targets.json`? Go on from it.
 
 ## In this order
 
 1. **Wrong entries first.** An old phone number, a closed address or a second entry for the same shop loses customers today. Name, address, phone and hours must be the same everywhere, as on the site. For software: the category, the one-line description, plans and price are the same on directories, GitHub and package registries as in `brand/positioning.md`.
-2. **Links that lead nowhere.** Somebody already linked, and the page is gone. Find the address: open each `to` in `links.rows`, and in Search Console look at Links, [Top linked pages](https://support.google.com/webmasters/answer/9049606), and at Pages, "Not found (404)". Both show a part, so `links.broken` can be higher than what you find. Then send each old address to the nearest page that exists.
+2. **Links that lead nowhere.** Somebody already linked, and the page is gone. To find it, open each `to` in `links.rows`, and in Search Console [Links](https://support.google.com/webmasters/answer/9049606) and Pages, "Not found (404)". Each shows a part. Send every old address to the nearest page that exists.
 3. **The places of the starter stack** that fit the business and are missing.
 4. **Pages that AI answers rest on** (`mktg aeo fixes --json`, kind `page`), then pages that already rank for what buyers ask, and name others but not them: Recipe F.
 5. **Something worth linking to**, last: own numbers, a free tool (**free-tool-strategy**), a useful answer for a trade site or a local paper.
