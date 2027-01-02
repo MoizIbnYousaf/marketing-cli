@@ -117,7 +117,7 @@ fn known_with(root: str, home: str, state: Option<State>, lost: bool) -> Known n
     let connected: Vec<str> = []
     for a in accounts { if !connected.contains(a.platform) { connected.push(a.platform.clone()) } }
     let place: Option<str> = if first is .Some(f) && (f.place is .Some(_) || f.not is .Some(_)) { f.place.clone() } else { place_for(profiles, connected) }
-    let at = place_at(place ?? "", connected)
+    let at = place_for_words(place ?? "", connected)
     let boxed: Option<core.sending.Post> = .None
     if first is .Some(f) && f.id is .Some(id) { for p in outbox { if p.id == id { boxed = .Some(p.clone()) } } }
     let live: Option<Live> = if said_live is .Some(_) { said_live.clone() } else { out_already(boxed, own, growth) }

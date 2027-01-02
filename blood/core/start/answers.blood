@@ -158,7 +158,7 @@ priv fn answer_post(s: State, choice: str, said: str, p: Passed) -> Done needs {
         return finish(.Some(kept), Talk { first: .Some(TAKEN_BACK.clone()), mid: true }, [])?
     }
     if is_open || place is .Some(_) {
-        let to = place_at(place ?? "", k.connected)
+        let to = place_for_words(place ?? "", k.connected)
         // "Where?" was asked under these very words, so the name of a place is the yes to them there. It named no price.
         let direct = to is .Some(t) && t.road == .Direct
         if !in_talk && !is_open && direct && costs_at(to) is .None { open.yes = .Some(p.yes(said, at, shown_key(first.text, to, .None), .None)) }
