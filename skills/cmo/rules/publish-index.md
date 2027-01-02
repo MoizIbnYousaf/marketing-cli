@@ -99,9 +99,9 @@ Check the exact linked profile before uploading. For a new single-platform item 
 
 - `error.yes.leaves`: all that would leave. Show the person all of it, word for word, with pictures, accounts, time and price.
 - `error.yes.say`: the question to ask them.
-- `error.yes.command`: what to run when they say yes. Fill in their name and their own words, for example `--yes-by "Ana" --said "Yes, send it"`.
+- `error.yes.command`: what to run when they say yes. Fill in their name and their own words, for example `--yes-by "Ana" --said "Yes, send it"`, and leave the code after `--yes-to` as it is: it says what they saw.
 
-A yes is good for one go and for exactly this. When a word, a picture, an account or the time changed, the answer says what, and you ask again. Never write a yes they did not give: their words stand in `marketing/yes.json`, which they can read. What they approved in Studio, or with `mktg grow approve` on this computer, is a yes already.
+A yes is good for one go and for exactly this. It counts only for what a command has shown, so run the command once without a yes first. When a word, a picture, an account or the time changed, the answer says what, and you ask again. Running a refused command again never helps. Never write a yes they did not give: their words stand in `marketing/yes.json`, which they can read. What they approved in Studio, or with `mktg grow approve` on this computer, is a yes already.
 
 On a Grok Bot, show that exact copy in the chat and wait for the person's own words. An Auto Review card is not this yes. Follow `grok-bot.md`.
 

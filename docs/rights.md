@@ -30,7 +30,7 @@ The first `mktg rights add` creates the register. From then on `mktg publish`, a
 - it is not cleared for that place
 - a required credit is missing from the caption
 
-This also holds for posts that were put in the outbox before the register existed, so record their files too. A refused one waits as `failed`: record the file, then run `mktg outbox retry <id>`.
+This also holds for posts that were put in the outbox before the register existed, so record their files too. `mktg rights add` names them in `heldUp`, each with the file that is missing, and `mktg status` and the brief say it until they can leave. One that was refused at its time waits as `failed`: record the file, then run `mktg outbox retry <id>`.
 
 An item that is already with Postiz or Typefully is reported as already sent, whatever the register says by now.
 

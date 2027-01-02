@@ -5,7 +5,7 @@
 /// person instead of posting twice. Only a platform that knows a repeat is asked again by itself.
 namespace core.sending
 
-pub bundle Loop = { core.platforms.Platforms, ground.files.Turns, std.tasks.Tasks }
+pub bundle Loop = { core.platforms.Platforms, Looks, std.tasks.Tasks }
 
 /// `ran`: false when another run is sending to every account that this one had something for. `changed`: each step, so a
 /// post can be in it twice. `problems`: what could not be written down.
@@ -82,7 +82,7 @@ priv fn jobs(home: str, only: Option<str>, busy: Vec<str>) -> Vec<Job> needs { s
 }
 
 /// The posts of one account.
-priv fn work(home: str, asked: bool, desk: std.sync.Mutex<Desk>) needs { core.platforms.Platforms, ground.files.Turns } {
+priv fn work(home: str, asked: bool, desk: std.sync.Mutex<Desk>) needs { core.platforms.Platforms, Looks } {
     // Whoever starts this has put one there for it.
     let .Some(job) = std.sync.Mutex.with(desk, { mut d => (try d.jobs.pop()).ok() }) else { return }
     let held = sending_to(home, job.account) catch { no => {
@@ -105,7 +105,7 @@ priv fn work(home: str, asked: bool, desk: std.sync.Mutex<Desk>) needs { core.pl
 }
 
 /// One post's turn. It is read again under its own lock: it may have been sent or cancelled since.
-priv fn turn(home: str, id: str, asked: bool, desk: std.sync.Mutex<Desk>) needs { core.platforms.Platforms, ground.files.Turns } fails { core.Refusal } {
+priv fn turn(home: str, id: str, asked: bool, desk: std.sync.Mutex<Desk>) needs { core.platforms.Platforms, Looks } fails { core.Refusal } {
     let m = mine(home, id, 0) catch { no => {
         if no is .Closed { why } { std.sync.Mutex.with(desk, { mut d => d.problems.push(why.clone()) }) }
         return
@@ -128,8 +128,10 @@ pub fn Post.late_words(p: Post) -> str {
 }
 
 /// From `Scheduled` to its answer. The caller has the account too.
-priv fn Mine.sent(m: Mine, p: Post, desk: std.sync.Mutex<Desk>) -> Post needs { core.platforms.Platforms, ground.files.Turns } fails { core.Refusal } {
-    let account = m.may_leave(p) catch { No { why } => return m.change({ mut p => { p.state = .Failed; p.detail = .Some(why.clone()) } })? }
+priv fn Mine.sent(m: Mine, p: Post, desk: std.sync.Mutex<Desk>) -> Post needs { core.platforms.Platforms, Looks } fails { core.Refusal } {
+    let account = m.may_leave(p) catch { No { why, then } => return m.change({ mut p => {
+        if then == .Scheduled { p.again(60_000, why) } else { p.state = then; p.detail = .Some(why.clone()); if then == .Late { p.kept_back = .Some(true) } }
+    } })? }
     let claimed = m.change({ mut p => { p.state = .Sending; p.tries += 1; p.next_try_at = .None; p.detail = .None } })?
     let told = core.platforms.Platforms.send(core.platforms.Job { draft: claimed.draft.clone(), account: account.clone(), key: claimed.id.clone(), created_at: claimed.created_at.clone() })
     let used = m.renewed(told.renewed, account, desk)
@@ -177,9 +179,12 @@ fn Post.wait_ms(p: Post, later_ms: i64) -> i64 {
     std.num.max(std.num.min(later_ms, 24 * HOUR_MS), own)
 }
 
-struct No { why: str }
-/// The account it goes to, when there is one and the files are the very ones the person said yes to.
-priv fn Mine.may_leave(m: Mine, p: Post) -> core.accounts.Account needs { ground.files.Turns } fails { No } {
+/// `then`: `Late` when the person has to say whether it may still go, and `Scheduled` when a minute may help.
+struct No { why: str, then: State = .Failed }
+/// The account it goes to, when there is one and the files are the very ones the person said yes to. Of one that a rule
+/// let go, the rule is asked once more.
+priv fn Mine.may_leave(m: Mine, p: Post) -> core.accounts.Account needs { Looks } fails { No } {
+    if p.again_at is .None { p.still_may()? }
     let all = core.accounts.all(m.home) catch { r => fail No { why: r.message } }
     let account = core.accounts.of(all, p.account.id) ?? fail No { why: "${p.account.name} is no longer connected on ${core.places.name(p.platform)}. Connect it again, then try again." }
     for f in p.draft.media {
@@ -187,6 +192,49 @@ priv fn Mine.may_leave(m: Mine, p: Post) -> core.accounts.Account needs { ground
     }
     if core.rights.problem_of(p.project, p.platform, p.draft) is .Some(why) { fail No { why: "$why Nothing was sent." } }
     account
+}
+pub bundle Looks = { ground.cmem.CMemory, ground.db.Sqlite, ground.files.Turns, ground.text.Icu }
+
+/// What may have changed since the yes, without a word to the outbox: the rule that let it go, and the folder of its
+/// project, where stands which pictures may go out. Once the person says again that it shall go, neither counts.
+fn Post.still_may(p: Post) needs { Looks } fails { No } {
+    let (by_rule, id) = (p.by_rule == .Some(true), studio_post(p.campaign))
+    // One from before it was written down which yes it has. Studio's history knows.
+    let is_open = p.by_rule is .None && id is .Some(_)
+    if (by_rule || is_open || p.draft.media.len() > 0) && !core.disk.is_folder(p.project) {
+        fail No { why: "The folder of its project is not at ${p.project} any more, so nobody can look there whether this may still go out. Shall it go out?", then: .Late }
+    }
+    if !by_rule && !is_open { return }
+    let file = p.rule_in ?? core.tables.file(p.project)
+    if !core.disk.is_file(file) {
+        if is_open { return }
+        fail No { why: "Nobody was asked about this one, and the rule that let it go is not in ${p.project} any more. Shall it go out?", then: .Late }
+    }
+    let why = try { provide { ground.db.Db.Reading(file) } { p.kept_back(id ?? 0, by_rule)? } } catch {
+        core.Refusal { message, .. } => fail No { why: "Nobody could look whether your rule still lets this go out: $message", then: .Scheduled }
+        e => fail No { why: "Nobody could look whether your rule still lets this go out: ${core.sql.refusal(e).message}", then: .Scheduled }
+    }
+    if why is .Some(words) { fail No { why: words, then: .Late } }
+}
+priv fn Post.kept_back(p: Post, id: i64, by_rule: bool) -> Option<str> needs { Looks, ground.db.Db } fails { core.Refusal } {
+    if core.posts.is_by_rule(id)? {
+        if core.posts.held_by_rule(id)? is .Some(why) { return .Some(why) }
+        // They may have ruled out a word of it since.
+        return core.posts.asks_for(core.posts.look_at(p.project).finds(p.draft.words()))
+    }
+    if by_rule && !core.posts.is_known(id)? { .Some("Nobody was asked about this one, and it is not in Studio any more. Shall it go out?") } else { .None }
+}
+/// All that the public reads of it.
+priv fn Draft.words(d: Draft) -> str {
+    let out: Vec<str> = [d.text.clone()]
+    for more in [d.title.clone() ?? "", core.posts.said_in(d.options)] { if more != "" { out.push(more.clone()) } }
+    for m in d.media { if m.alt != "" { out.push(m.alt.clone()) } }
+    std.text.join(out, "\n")
+}
+/// The number of the post in Studio that this was handed over for: see `campaign` in [[core.Job]].
+priv fn studio_post(campaign: str) -> Option<i64> {
+    if !campaign.starts_with("studio-post-") { return .None }
+    if ground.text.count(campaign.split("-")[2]) is .Some(n) { .Some(n.to_i64()) } else { .None }
 }
 priv fn sum_of(path: str) -> Option<str> needs { ground.files.Turns } {
     let open = ground.files.open(path) catch { std.sys.IoError { .. } => return .None }

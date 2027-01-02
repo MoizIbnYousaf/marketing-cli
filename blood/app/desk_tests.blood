@@ -182,3 +182,12 @@ test "a letter is for the card with the keyboard, however it came there" {
     s.look_at_cards(t)
     assert s.desk.has_keys is .None
 }
+
+test "a stricter rule says how many posts wait again that only it had let go" {
+    let what = Decision.Rule { platform: "mastodon", per_day: 0 }
+    for (data, said) in [("{}", ""), ("{\"cameBack\":[3]}", "One post that was on its way needs your yes now."), ("{\"cameBack\":[3,8]}", "2 posts that were on their way need your yes now.")] {
+        let s = with(post(1, .NeedsYou, [version("x", "Hello")]))
+        s.did(what, what.word(200, "{\"ok\":true,\"data\":$data}"), .None)
+        assert (if s.told is .Some(t) { t.text.clone() } else { "" }) == said
+    }
+}

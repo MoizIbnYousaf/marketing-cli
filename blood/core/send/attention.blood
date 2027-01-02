@@ -9,6 +9,8 @@ pub struct Posting {
     pub stuck: Vec<(Post, str)>
     /// Those whose day has come, and that wait for the person to press: they send them themselves, or sign in first.
     pub theirs: Vec<Post>
+    /// Those that wait for their time and cannot leave then, because nobody recorded that a file may go there.
+    pub held_up: Vec<(Post, str)>
     /// Posts that nobody can read any more, of any project: which one, their files do not say.
     pub damaged: Vec<str>
     pub timer: Option<Timer>
@@ -39,6 +41,9 @@ pub fn posting(home: str, root: str) -> Posting needs { std.sys.Clock, std.sys.F
         }
     }
 
+    let held_up: Vec<(Post, str)> = []
+    for p in mine { if p.state is .Scheduled | .SignIn && core.rights.problem_of(here, p.platform, p.draft) is .Some(why) { held_up.push((p.clone(), why)) } }
+
     let used: Vec<str> = [p.account.id.clone() for p in mine]
     let channels = core.disk.json_or_null("$here/marketing/channels.json")
     for place in core.shape.names(channels) {
@@ -50,7 +55,7 @@ pub fn posting(home: str, root: str) -> Posting needs { std.sys.Clock, std.sys.F
     for a in core.accounts.all(home) catch { core.Refusal { .. } => [] } {
         if used.contains(a.id) && !theirs.view_of().any({ p => p.account.id == a.id }) && a.ending(mine) is .Some(e) && e.is_worth_a_word() { endings.push(e) }
     }
-    .{ mine, stuck, theirs, damaged: all.damaged.clone(), timer, endings }
+    .{ mine, stuck, theirs, held_up, damaged: all.damaged.clone(), timer, endings }
 }
 
 priv fn Post.trouble(p: Post) -> Option<str> {
@@ -70,6 +75,7 @@ pub fn needs(home: str, root: str) -> Vec<str> needs { std.sys.Clock, std.sys.Fs
         let how = if p.state == .Yours { "sends it themselves" } else if p.is_nobodys() { "has to connect the place first" } else { "has to sign in again as ${p.account.name} first" }
         out.push("It is the day of the ${p.platform} post, and the person $how: ${p.leads_on()}")
     }
+    for (p, why) in now.held_up { out.push("The ${p.platform} post for ${core.areas.at_time(p.send_at)} has its yes and would not leave. $why") }
     for id in now.damaged { out.push(unreadable(home, id)) }
     if now.timer is .Some(t) { out.push("${t.says}. ${if t.broken { "Do it with" } else { "Ask the person, then" }}: $TURN_ON") }
     for e in now.endings { out.push(e.line()) }

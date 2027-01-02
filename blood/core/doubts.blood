@@ -46,6 +46,8 @@ pub fn mark(agent: str, new: New, dry: bool) -> Doubt needs { core.World } fails
             [.Text(agent.clone()), core.sql.maybe_int(d.post), core.sql.maybe(d.file), core.sql.maybe(d.plan), .Text(d.words.clone()), .Text(d.why.clone()), .Text(d.created_at.clone())])?
         core.agents.works(agent, "Marked what it is not sure of", d.post, mut told)?
         told.tell(.DoubtsChanged)
+        // Nobody has looked at a post that a rule let go, so now somebody has to.
+        if d.post is .Some(_) { let _ = core.posts.after_a_rule(mut told)? }
         Doubt { id: r.int(0, "id"), ..d }
     } }?
 }
@@ -116,17 +118,30 @@ priv fn checked(agent: str, new: New) -> Doubt needs { core.World } fails { core
 
 priv fn stands(d: Doubt) -> bool needs { core.World } fails { core.Refusal } { texts(d)? is .Some(all) && all.any({ t => is_in(t, d.words) }) }
 
+/// Why no rule may let this post go: words in it that the CMO is not sure of, and that nobody called right.
+pub fn against(p: core.posts.Saved) -> Vec<str> needs { ground.db.Db } fails { core.Refusal } {
+    let out: Vec<str> = []
+    for d in read("WHERE post_id = ? AND answer IS NOT 'right' ORDER BY id", [.Int(p.id)])? {
+        if !texts_of(p).any({ t => is_in(t, d.words) }) { continue }
+        out.push(match d.answer {
+            .None => "your CMO is not sure about \"${d.words}\": ${ground.text.without_end(d.why, ".")}"
+            .Some(.Wrong) => "you called \"${d.words}\" wrong, and it still says so"
+            .Some(_) => "you wrote about \"${d.words}\": ${ground.text.without_end(d.said ?? "", ".")}"
+        })
+    }
+    out
+}
+
 /// A page and a text break their lines where they like.
 priv fn is_in(text: str, words: str) -> bool { flat(text).contains(flat(words)) }
 priv fn flat(text: str) -> str { std.text.join([w.clone() for w in ground.rx.of("\\s+", "").split(text) if w != ""], " ") }
 
+priv fn texts_of(p: core.posts.Saved) -> Vec<str> { let out: Vec<str> = [p.title.clone()]; for v in p.versions { out.push(v.text.clone()) }; out }
 /// Every text of the thing. `.None`: there is no such thing.
 priv fn texts(d: Doubt) -> Option<Vec<str>> needs { core.World } fails { core.Refusal } {
     if d.post is .Some(id) {
         let .Some(p) = core.posts.there(id)? else { return .None }
-        let out: Vec<str> = [p.title.clone()]
-        for v in p.versions { out.push(v.text.clone()) }
-        return .Some(out)
+        return .Some(texts_of(p))
     }
     if d.plan is .Some(id) {
         let .Some(m) = core.growth.load(core.Place.root())?.in_plan(id) else { return .None }

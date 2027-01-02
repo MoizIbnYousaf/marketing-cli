@@ -25,8 +25,16 @@ priv fn add(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fai
     let .Some(named) = c.words.get_cloned(1) else { fail core.invalid("Say which file to record", ["mktg rights add clip.mp4 --input '{...}' --dry-run --json"]) }
     let input = c.input()? ?? fail core.invalid("Pass the clearance with --input", ["mktg rights add $named --input '{\"audio\":\"sfx-only\",\"people\":\"none\",\"clearedPlatforms\":[\"instagram\"],\"clearedBy\":\"<who cleared it>\"}' --json"])
     let saved = core.rights.add(c.shared.cwd, named, input, c.shared.dry)?
-    .{ json: std.json.encode(saved), display: .Some("  ${saved.path}: ${saved.sha256[0..12]}${if saved.dry_run { " (dry run)" } else { "" }}") }
+    let held_up = core.rights.held_up(c.shared.cwd, core.sending.read(mktg.place.home())?.posts, saved)?
+    let lines: Vec<str> = ["  ${saved.path}: ${saved.sha256[0..12]}${if saved.dry_run { " (dry run)" } else { "" }}"]
+    if held_up.len() > 0 { lines.push("  Approved, and not going out like this:") }
+    for p in held_up { lines.push("    ${p.id}, ${core.places.name(p.platform)}, ${core.areas.at_time(p.send_at)}: ${p.why}") }
+    .{ json: std.json.encode(Added { sha256: saved.sha256, path: saved.path, asset: saved.asset, dry_run: saved.dry_run, file: saved.file, held_up }), display: .Some(std.text.join(lines, "\n")) }
 }
+/// `held_up`: posts that have their yes, wait in the outbox, and need a record of their own before their time.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Added { sha256: str, path: str, asset: core.rights.Asset, dry_run: bool, file: str, held_up: Vec<core.rights.HeldUp> }
 
 priv fn check(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
     c.no_more_than(2)?

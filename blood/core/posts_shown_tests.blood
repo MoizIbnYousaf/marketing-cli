@@ -1,0 +1,14 @@
+namespace core.posts
+
+test "a day of another year is said with its year, in the question and beside the words" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        for (due, year) in [("1970-06-05T12:00:00.000Z", ""), ("1972-06-05T12:00:00.000Z", ", 1972")] {
+            let p = create(New { due_at: .Some(due.clone()), ..core.draft(["bluesky"]) }, false)?
+            let _ = ready(p.id, "cmo", .None, .None, false)?
+            let (asks, when) = (question_of(p.id, .Approve)?, shown_for(p.id, .Approve)?[0].parts.lookup("when") ?? "")
+            assert when.contains(" Jun 5$year at ") || when.contains(" Jun 4$year at ") || when.contains(" Jun 6$year at ")
+            assert asks == "Shall this go out in public on $when?"
+        }
+    } }
+}

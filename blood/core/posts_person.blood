@@ -76,7 +76,11 @@ priv fn say_yes(id: i64, yes: Yes, ask: core.Ask, mut told: core.Told) -> Post n
         if agent is .Some(_) { fail p.left_for_agent(core.now()) }
         p.still_here(.Whole, .None, core.now())?
     }
-    if p.already_approved()? { return p.shown(core.now())? }
+    if p.already_approved()? {
+        // Only a rule had let it go. Now it is their yes, and no change of the rule takes it back.
+        if is_by_rule(id)? { told_yes(p, agent, ask, "approved it", mut told)? }
+        return p.shown(core.now())?
+    }
     for v in p.versions {
         if v.has_left() { continue }
         v.has_a_place("Change it with PATCH /api/posts/$id, then mark it ready again")?
@@ -101,13 +105,15 @@ priv fn say_yes(id: i64, yes: Yes, ask: core.Ask, mut told: core.Told) -> Post n
     p.give_approval(core.now())?
     if open { undo.settled = core.requests.settle(id, mut told)? }
     p.set_undo(undo)
-    if agent is .Some(name) && ask.in_their_words() is .Some(words) {
-        let _ = tell(id, name, "approved", words, .None, core.now(), mut told)?
-        core.agents.works(name, "Passed on your yes to \"${p.title}\"", .Some(id), mut told)?
-    } else {
-        let _ = tell(id, YOU, "approved", if late { "said to try again now" } else { "approved it for ${date_text(due)}${if open { ", as it was" } else { "" }}" }, .None, core.now(), mut told)?
-    }
+    told_yes(p, agent, ask, if late { "said to try again now" } else { "approved it for ${date_text(due)}${if open { ", as it was" } else { "" }}" }, mut told)?
     p.kept(mut told)?
+}
+/// The line in the history that says whose yes it is: see [[whose_yes]].
+priv fn told_yes(p: Saved, agent: Option<str>, ask: core.Ask, theirs: str, mut told: core.Told) needs { core.World } fails { core.Refusal } {
+    if agent is .Some(name) && ask.in_their_words() is .Some(words) {
+        let _ = tell(p.id, name, "approved", words, .None, core.now(), mut told)?
+        core.agents.works(name, "Passed on your yes to \"${p.title}\"", .Some(p.id), mut told)?
+    } else { let _ = tell(p.id, YOU, "approved", theirs, .None, core.now(), mut told)? }
 }
 
 /// They asked for a change, and nobody has handed it in. Only the person lets the post go without it, and an agent that
@@ -294,11 +300,11 @@ priv fn Saved.put_back(mut p: Saved, b: Before) {
 
 pub fn remove(id: i64, ask: core.Ask) needs { core.World } fails { core.Refusal } {
     if !(ask.who is .Agent { name: .None }) { let _ = signer(ask)? }
-    let over = core.change<Vec<str>, core.Refusal>(ask.dry) { mut told => take_away(id, mut told)? }?
+    let over = core.change<Vec<str>, core.Refusal>(ask.dry) { mut told => take_away(id, ask, mut told)? }?
     if !ask.dry { let_go_of(over) }
 }
 
-priv fn take_away(id: i64, mut told: core.Told) -> Vec<str> needs { core.World } fails { core.Refusal } {
+priv fn take_away(id: i64, ask: core.Ask, mut told: core.Told) -> Vec<str> needs { core.World } fails { core.Refusal } {
     let p = load(id)?
     if p.status == .Publishing { fail leaving_now() }
     let now = core.now()
@@ -314,5 +320,9 @@ priv fn take_away(id: i64, mut told: core.Told) -> Vec<str> needs { core.World }
     core.requests.go_with(id, mut told)?
     let _ = core.sql.run("DELETE FROM posts WHERE id = ?", [.Int(id)])?
     told.tell(.PostChanged { id })
+    let was_out: Vec<str> = [called(v.platform) for v in p.versions if v.delivery.state == .Sent]
+    let words: Vec<str> = ["${called(v.platform)}${if v.delivery.url is .Some(link) { ", $link" } else { "" }}\n${v.text}" for v in p.versions]
+    let about = "${core.activity.by_whom(ask)} deleted the post \"${p.title}\" and its history${if was_out.len() > 0 { ". It is out on ${std.text.join(was_out, ", ")}, and stays there" } else { "" }}"
+    core.activity.gone(ground.text.first_units(about, 500), .Some(ground.text.first_units(std.text.join(words, "\n\n"), 8_000)), .Some(id), mut told)?
     over
 }

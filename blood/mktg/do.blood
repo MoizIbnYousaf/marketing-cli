@@ -8,7 +8,7 @@ struct Rows { actions: Vec<Row> }
 
 pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.local.Near, server.table.Inside } fails { core.Refusal } {
     for name in c.flags.keys_view() {
-        if !["--list", "--as", "--confirm", "--json", "--yes-by", "--said"].any({ k => k == name }) { fail core.invalid("mktg studio do does not know $name", ["mktg studio do --help"]) }
+        if !["--list", "--as", "--confirm", "--json", "--yes-by", "--said", "--yes-to"].any({ k => k == name }) { fail core.invalid("mktg studio do does not know $name", ["mktg studio do --help"]) }
     }
     // `--json` in front of the input is the one that every command has, and left the input as a word.
     let words = c.rest()
@@ -27,7 +27,7 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.local.Near, serve
     let body = std.json.object()
     if c.text("--as") is .Some(you) { body.push("agent", .Str { value: you }) }
     for i in 0..keys.len() { body.push(keys[i], values[i]) }
-    if c.yes().passed is .Some(p) { body.push("yesBy", .Str { value: p.by.clone() }); body.push("said", .Str { value: p.said.clone() }) }
+    if c.yes().passed is .Some(p) { body.push("yesBy", .Str { value: p.by.clone() }); body.push("said", .Str { value: p.said.clone() }); if p.to is .Some(code) { body.push("yesTo", .Str { value: code.clone() }) } }
     let said = mktg.local.call(mktg.local.Ask { method: "POST", path: at(action), body: .Some(body.finish()), dry: c.shared.dry, confirm: c.has("--confirm") }, c.shared.cwd)?
     .{ json: ground.js.compact(said) }
 }
@@ -88,7 +88,7 @@ priv fn takes(a: std.json.Value) -> str {
     let must = core.shape.list(input, "required")
     if input.get_view("properties") is .Some(.Object { keys, .. }) {
         for k in keys.view_of() {
-            if ["agent", "yesBy", "said"].any({ own => own == k }) { continue }
+            if ["agent", "yesBy", "said", "yesTo"].any({ own => own == k }) { continue }
             if !must.any({ m => m.as_str() == .Some(k.clone()) }) { free.push("$k?") } else if k == "id" { ids.push(k.clone()) } else { needed.push(k.clone()) }
         }
     }

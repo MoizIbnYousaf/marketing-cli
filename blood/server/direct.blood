@@ -24,6 +24,7 @@ priv fn waiting(p: std.json.Value) -> core.Waiting {
     core.Waiting {
         id: core.shape.said(p, "id"), campaign: core.shape.said(p, "campaign"), platform: core.shape.said(p, "platform"), account: core.shape.text(p, "account"), state: core.posts.word<core.Stage>(core.shape.said(p, "state")) ?? .Unclear
         detail: core.shape.text(p, "detail"), url: core.shape.text(p, "url"), changed_at: core.shape.said(p, "changedAt")
+        kept_back: p.get_view("keptBack") is .Some(.Bool { value: true })
     }
 }
 priv fn find(all: Vec<core.Waiting>, id: str) -> Option<core.Waiting> {

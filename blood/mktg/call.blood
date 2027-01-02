@@ -134,7 +134,7 @@ pub fn Call.rest(c: Call) -> Vec<str> {
 
 /// What was typed, with the yes that an agent passes on when there is one.
 pub fn Call.yes(c: Call) -> core.gate.Typed {
-    let passed: Option<core.gate.Passed> = if c.has("--yes-by") || c.has("--said") { .Some(core.gate.Passed { by: c.text("--yes-by") ?? "", said: c.text("--said") ?? "" }) } else { .None }
+    let passed: Option<core.gate.Passed> = if c.has("--yes-by") || c.has("--said") { .Some(core.gate.Passed { by: c.text("--yes-by") ?? "", said: c.text("--said") ?? "", to: c.text("--yes-to") }) } else { .None }
     .{ argv: c.shared.argv.clone(), input: c.shared.input.clone(), is_json: c.shared.json, passed }
 }
 

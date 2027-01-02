@@ -29,7 +29,7 @@ It says how far each brand is and names the next command, and so does every answ
 4. **See it.** Look at the pictures, then `build --input` with what you chose. Once more without a website for the canvas of all three.
 5. **The plan.** `mktg teardown propose`, then `mktg grow plan`.
 
-**Money.** Say the price once, in credits, for all brands together, and wait for a yes. That number is the `--max-credits` of every run, with their yes: `--yes-by "<their name>" --said "<their words>"`. If the person says no, or wants it free, add `--level free`: [what each level finds](references/levels.md).
+**Money.** Start each `mktg teardown run` with its `--max-credits` and without a yes: it asks nothing yet and answers `NEEDS_YES` with the price. Say it once, in credits, for all brands together, and wait for a yes. Then run each `error.yes.command` with their name and words. If the person says no, or wants it free, add `--level free`: [what each level finds](references/levels.md).
 
 ## The three brands
 

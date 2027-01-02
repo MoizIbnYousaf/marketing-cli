@@ -37,10 +37,10 @@ When a command answers `NEEDS_YES` (exit 2):
 
 1. Show the person all of `error.yes.leaves`, word for word: the exact copy, pictures, account, time, and price.
 2. Ask `error.yes.say`. Wait for their own words in this chat.
-3. Only then run `error.yes.command` with `--yes-by "<their name>" --said "<their words>"`.
+3. Only then run `error.yes.command` with `--yes-by "<their name>" --said "<their words>"`. Leave the code after `--yes-to` as it is: it says what they saw.
 4. If a word, a picture, an account, the time, or the price changed, ask again. The old yes does not cover the new thing.
 
-Never invent a yes, never reuse an earlier yes, and never treat "Allow once" on a Grok Bot card as `--said`. Their words stand in `marketing/yes.json`.
+Never invent a yes, never reuse an earlier yes: each answer has a code of its own, and an old one is refused. Never treat "Allow once" on a Grok Bot card as `--said`. Their words stand in `marketing/yes.json`.
 
 A dry run (`mktg publish ... --dry-run --json`) changes nothing and needs no yes. `--confirm` without their yes must stop at `NEEDS_YES` and send nothing.
 

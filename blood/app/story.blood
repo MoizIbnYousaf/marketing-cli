@@ -193,6 +193,7 @@ priv fn doc(s: Studio, mut v: ui.View<Msg>, post: Post, version: Version, room: 
     }
     underlined(s, mut v, post, version, room)
     since_you(s, mut v, post, version, room)
+    careful(mut v, look, version.careful)
     notes(mut v, look, version.notes)
     doubt_notes(s, mut v, s.doubts_on_post(post.id), room, ui.Insets { left: 12.0, top: 12.0, right: 0.0, bottom: 0.0 })
     if post.checks.len() == 0 { return }

@@ -207,6 +207,18 @@ pub fn Rules.check(r: Rules, file: str, text: str, forbidden: Forbidden, options
     page.said
 }
 
+/// What only the person can let stand in words that go out: what they, their notes on the market or their brand ruled
+/// out, and a number of customers or a result without a source beside it. All of it is an error of [[Rules.check]] too.
+/// The rest of that is about style, and for whoever writes.
+pub fn Rules.for_the_person(r: Rules, text: str, forbidden: Forbidden) -> Vec<Hit> needs { ground.text.Icu } {
+    let out = forbidden.against(text)
+    for line in text.split("\n") {
+        if r.source.test(line) || !r.claims.needs_proof(line) { continue }
+        out.push(Hit { rule: .UnsupportedClaim, message: "Customer count or result with no source", phrase: ground.text.first_units(ground.text.trim(line), 120), replacement: "" })
+    }
+    out
+}
+
 /// Words that may not be there.
 priv fn Rules.words(r: Rules, mut page: Page, line: str, sharp: Severity, forbidden: Forbidden) needs { ground.text.Icu } {
     let shown = page.shown.clone()

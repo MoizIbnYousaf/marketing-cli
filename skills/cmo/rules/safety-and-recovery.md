@@ -14,7 +14,7 @@
 
 First keep what waits from leaving, then ask what they meant: one post, all posts, or the checks that run by themselves. Stopping needs no yes.
 
-- `mktg outbox --json` names every post that waits. `mktg outbox cancel <id> --confirm` takes one out, and `mktg outbox timer off --confirm` stops the `launchd` timer on macOS (on Linux, stop or disable the `cron` or `systemd --user` timer running `mktg outbox run --timer --json`).
+- `mktg outbox --json` names every post that waits. `mktg outbox cancel <id> --confirm` takes one out (one of Studio's is kept there as an idea), and `mktg outbox timer off --confirm` stops the `launchd` timer on macOS (on Linux, stop or disable the `cron` or `systemd --user` timer running `mktg outbox run --timer --json`).
 - What they approved in Studio: `mktg studio do post.hold`. It is work again and needs a new yes.
 - Tell them what is out already. `mktg outbox take-down <id>` takes a post off its platform again, with their yes.
 
@@ -22,14 +22,14 @@ First keep what waits from leaving, then ask what they meant: one post, all post
 
 LLMs are blind past training cutoff. Before asserting anything about competitors, pricing, adoption, or category shifts:
 1. Check `brand/landscape.md` freshness (`<= 14 days` for market claims).
-2. Read `## Claims Blacklist` (`mktg brand claims --json`). Blacklisted claims are a **hard gate**: refuse even under pressure and use "What To Say Instead".
+2. Read `## Claims Blacklist` (`mktg brand claims --json`). Blacklisted claims are a **hard gate**: refuse even under pressure and use "What To Say Instead". `mktg lint copy` refuses them in files. In a post or a campaign they stand beside the question for the yes (`careful`), and no permission given beforehand holds: reword it before you ask.
 3. If `landscape.md` is missing or stale (>14d), warn and offer `landscape-scan` before campaigns or positioning work.
 4. For pages use Firecrawl, for numbers treg (`rules/ecosystem.md`), or your own web search without them. A number nobody measured stays `unknown`. An estimate gets a `~` and says whose it is.
 
 ## Content & Legal Safety
 - Never fabricate quotes, testimonials, statistics, or legal approval (`legalApproval: "not-claimed"` default).
 - Flag copyright, trademark, music-license, or likeness items for human review.
-- Record each picture, film and sound in `marketing/assets/rights.json` with `mktg rights add` before it goes out. Once that file exists, `mktg publish` and the outbox refuse what is missing from it, on hold, not cleared for that place, or whose credit is not in the caption. Never lift a hold (`"holds": []`) without its owner's word.
+- Record each picture, film and sound in `marketing/assets/rights.json` with `mktg rights add` before it goes out. Once that file exists, `mktg publish` and the outbox refuse what is missing from it, on hold, not cleared for that place, or whose credit is not in the caption. `heldUp` in the answer names approved posts that now need a record too: clear them before their time. Never lift a hold (`"holds": []`) without its owner's word.
 
 ## Error Recovery Matrix
 
@@ -41,7 +41,7 @@ LLMs are blind past training cutoff. Before asserting anything about competitors
 | Skill prereq missing | `mktg skill check <name> --json` | Name missing prereq and offer smallest fix. |
 | Rate limit (Postiz 429, hourly cap) | HTTP 429 + `Retry-After` | Report exact sent/waiting counts + reset time; route waiting items to `direct` where the account is connected, then Typefully, rest to `file`; preserve sent-markers for resume, and leave out of the re-run what went another way. |
 | Sent-marker / unconfirmed | `status: "skipped"` or `"Unconfirmed"` | Never auto-clear or re-send blindly. Show file/draft ID and let user check provider. |
-| Claims Blacklist hit | `mktg brand claims` / `mktg lint copy` | Refuse blacklisted claim; show approved alternative. |
+| Claims Blacklist hit | `mktg brand claims` / `mktg lint copy` / `careful` on a post or in `error.yes.leaves` | Refuse blacklisted claim; show approved alternative. |
 | Banned or retired brand wording | `brand/claims.md` / `mktg lint copy` / `mktg lint media` | Refuse the phrase; use the replacement from the table. Check covers and films too. |
 | Gate 3/4 fail | `content-reviewer` / `seo-analyst` < 8/10 | Loop back with exact Before/After fixes. |
 | Corrupt state file | JSON parse error | Back up `.bak` (except Postiz sent-marker: stop, exit 4, preserve!). |

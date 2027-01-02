@@ -177,6 +177,8 @@ priv fn walk(from: Node, move_: str) -> Option<Node> needs { core.Asks, core.Str
             let gone: Vec<str> = if from.flight is .Some(_) { [] } else { claims()? }
             cut_off(gone)?
             follow(Listed { posts: from.outside.posts.clone(), since: core.THE_END, gone })?
+            // Somebody cancelled it out there, so it is left out. It is gone from there, and an undo lets it go again.
+            if from.post.approved_at is .Some(_) && core.posts.load(1)?.status == .Idea { n.says(.None, false); n.before_fresh = true }
         }
         "goes" | "fails" | "unclear" | "cancelled" => {
             // The outbox by itself, or somebody in a terminal.

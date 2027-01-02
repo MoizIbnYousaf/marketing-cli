@@ -260,7 +260,7 @@ Nothing goes public, is sent to people or costs money without a yes from you tha
 | You approve a move with `mktg grow` on this computer | Its files, as they are |
 | You type `yes` in your terminal | What you were just shown |
 | You say yes to your agent, and it passes that on with your name and your words | What it showed you |
-| You let a platform go out by itself, in Studio's rules | Posts there, up to the number a day you set, as long as none names a price, comes after a failure, or has no date |
+| You let a platform go out by itself, in Studio's rules | Posts there, up to the number a day you set, as long as none names a price, comes after a failure, has no date, is in doubt, or says what you ruled out. Make the rule stricter, and what only it had let go waits for you again |
 | You set `MKTG_STANDING_YES` for a script or a CI job | One place, up to a number a day |
 
 A yes is good for one go. When a word, a picture, an account, the time or the price changes, you are asked again and told what changed. Reading, dry runs, drafts on your computer and files need no yes.
@@ -274,7 +274,7 @@ export MKTG_STANDING_YES="Ana: typefully, 3 a day"   # your name, one place, the
 mktg publish --adapter typefully --confirm --json
 ```
 
-It never holds for anything that costs money, and it cannot be set in a project's `.env.local`. [What this protects you from, and what not](SECURITY.md#your-yes).
+It never holds for anything that costs money or says what you ruled out, and it cannot be set in a project's `.env.local`. [What this protects you from, and what not](SECURITY.md#your-yes).
 
 ## Agent apps
 

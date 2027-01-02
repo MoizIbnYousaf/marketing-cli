@@ -27,7 +27,7 @@ pub fn log(a: server.asked.Asked) -> http.Response needs { core.World } fails { 
 struct Removed { id: i64, deleted: bool = true }
 pub fn remove(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
     let id = a.id()?
-    core.activity.remove(id, a.dry)?
+    core.activity.remove(id, a.ask(a.agent_if_named()?))?
     a.changed(200, std.json.encode(Removed { id }))?
 }
 

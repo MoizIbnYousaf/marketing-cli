@@ -54,9 +54,9 @@ priv fn named(all: [Marks], what: str) -> Option<Marks> {
 // --- The record
 
 @derive(std.Copy, std.Eq, std.Show)
-pub enum How { InStudio, PassedOn, Typed, Move, Standing }
+pub enum How { InStudio, PassedOn, Typed, Move, Standing, ByRule }
 pub fn How.words(h: How) -> str {
-    match h { .InStudio => "in Studio", .PassedOn => "passed on by an agent", .Typed => "typed in a terminal", .Move => "approved move", .Standing => "standing" }
+    match h { .InStudio => "in Studio", .PassedOn => "passed on by an agent", .Typed => "typed in a terminal", .Move => "approved move", .Standing => "standing", .ByRule => "a rule in Studio, nobody was asked" }
 }
 
 /// `about`: what it was for, in words for the person. `covers`: one mark for each thing.
@@ -167,13 +167,23 @@ priv fn shown_file(p: Place, subject: str) -> str needs { ground.hash.CommonCryp
     "${match p { .Project { root } => root.clone(), .Computer { home } => home.clone() }}/.mktg/yes/${hashed(subject)[0..16]}.json"
 }
 
+/// `strict`: a yes to this was refused, or something else was shown before it and never answered. Then nobody can tell
+/// what the next yes is about, unless it says so with its [[code]].
+@derive(std.Json)
+pub struct Shown { pub marks: Vec<Marks>, pub strict: bool }
+
 /// `None`: nothing was, or it cannot be read. Then the person is asked as if for the first time.
-pub fn shown(p: Place, subject: str) -> Option<Vec<Marks>> needs { ground.hash.CommonCrypto, std.sys.Fs } {
-    ground.js.decoded<Vec<Marks>>(core.disk.text_or_none(shown_file(p, subject)) ?? return .None)
+pub fn shown(p: Place, subject: str) -> Option<Shown> needs { ground.hash.CommonCrypto, std.sys.Fs } {
+    ground.js.decoded<Shown>(core.disk.text_or_none(shown_file(p, subject)) ?? return .None)
 }
-pub fn keep_shown(p: Place, subject: str, marks: Vec<Marks>) needs { ground.files.Turns } fails { core.Refusal } {
+pub fn keep_shown(p: Place, subject: str, s: Shown) needs { ground.files.Turns } fails { core.Refusal } {
     let path = shown_file(p, subject)
-    put(p, path, ground.js.of(marks.clone())) catch { std.sys.IoError { kind, .. } => fail core.io(path, core.disk.why(kind)) }
+    put(p, path, ground.js.of(s)) catch { std.sys.IoError { kind, .. } => fail core.io(path, core.disk.why(kind)) }
+}
+/// What the command for the yes carries, so that the yes is to exactly this and not to what was shown before it. Only
+/// what `mktg` shows has one. `used`: how many yeses to some of it there were, because each is good for one go.
+pub fn code(p: Place, subject: str, covers: Vec<str>, used: u64) -> str needs { ground.hash.CommonCrypto } {
+    hashed("[${std.json.encode(p.record())},${std.json.encode(subject)},${std.json.encode(covers)},$used]")[0..8].clone()
 }
 pub fn clear_shown(p: Place, subject: str) needs { ground.hash.CommonCrypto, std.sys.Fs } { ground.files.clear(shown_file(p, subject)) }
 

@@ -23,7 +23,7 @@ mktg <command> [subcommand] [--json] [--dry-run] [--fields <dot.path>]
 | `--fields` | Dot-notation field filter (e.g. `brandSummary.populated,integrations`) |
 | `--input <json>` | Raw JSON payload for mutating commands. `--input -` reads stdin |
 | `--dry-run` / `--confirm` (cmd) | Preview without side effects / run what cannot be undone here |
-| `--yes-by` / `--said` (cmd) | Pass on the person's yes: their name / their own words |
+| `--yes-by` / `--said` / `--yes-to` (cmd) | Pass on the person's yes: their name / their own words / the code of what they saw, which `error.yes.command` has |
 | `--ndjson` (cmd) | Streaming newline-delimited JSON for list/batch commands |
 | `--verbose` / `--full` (cmd) | Expanded item shapes / full schema dump |
 | `--cwd <path>` | Override target project root (exits 2 if missing) |
@@ -211,7 +211,7 @@ A ledger row is `scheduled` only with an external id, and `published` only with 
 Status enum (definitions in `skills/cmo/rules/publish-index.md`): `queued-local` (native queue, NOT sent) | `yours` (direct hand-off, the person posts it) | `draft-external` (external draft, NOT scheduled) | `sent` (confirmed sent/scheduled) | `written-file` | `failed` (check provider if Unconfirmed) | `skipped`. `published` counts `sent` only. Any `failed` item exits `4`.
 
 ### Their Yes
-Nothing goes public, is sent to people, changes an account or costs money without a yes that covers exactly that. `publish`, `outbox`, `tool`, `teardown run`, `voice say`, `transcribe --with elevenlabs` and `release` then exit 2 with `NEEDS_YES` and do nothing. Show the person all of `error.yes.leaves`, ask `error.yes.say`, and run `error.yes.command` with their name and their own words. Never make up a yes. It is good for one go: when anything changed, the answer says what, and you ask again. `marketing/yes.json` keeps what was agreed.
+Nothing goes public, is sent to people, changes an account or costs money without a yes that covers exactly that. `publish`, `outbox`, `tool`, `teardown run`, `voice say`, `transcribe --with elevenlabs` and `release` then exit 2 with `NEEDS_YES` and do nothing. Show the person all of `error.yes.leaves`, ask `error.yes.say`, and run `error.yes.command` with their name and their own words. Never make up a yes. It is good for one go: when anything changed, the answer says what, and you ask again. Run a refused command again and it is refused again: only the new `error.yes.command` takes their new yes. `marketing/yes.json` keeps what was agreed.
 
 `mktg seo`, `mktg aeo` and `mktg leads` spend only inside the monthly limit that the person sets in Studio.
 

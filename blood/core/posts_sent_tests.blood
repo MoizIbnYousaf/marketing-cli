@@ -162,13 +162,16 @@ test "what happens outside Studio shows up, and nothing goes in again by itself"
         let _ = core.hand_over()?
         core.outside_says(core.outbox_id(1), .Cancelled, .None)
         core.look_at_outbox()?
-        assert core.stored("SELECT p.status, v.delivery_needs, v.delivery_detail FROM posts p JOIN post_versions v")? == "failed retry It was cancelled outside Studio. Try again if it should still go out."
-        assert core.stored("SELECT who || ' ' || text FROM post_events ORDER BY id DESC LIMIT 1")? == "Studio saw that the Bluesky version was cancelled outside Studio"
+        // Somebody stopped it. Nothing failed, and nobody is asked to send it again.
+        assert core.stored("SELECT p.status, p.due_at, v.delivery_state, v.delivery_needs FROM posts p JOIN post_versions v")? == "idea - none -"
+        assert core.stored("SELECT who || ' ' || text FROM post_events ORDER BY id DESC LIMIT 2")? == "Studio left it out and kept it as an idea; Studio saw that the Bluesky version was cancelled outside Studio"
         // Reading the same list once more changes nothing.
         let before = core.everything_stored()?
         core.look_at_outbox()?
         assert core.everything_stored()? == before && core.hand_over()? == 0
-        let _ = again(post.id, "bluesky", .None, core.YOU)?
+        // The person can take that back.
+        assert undo(post.id, core.YOU)?.status == .Scheduled
+        std.sys.Clock.TestControl.advance(std.time.seconds(60))
         assert core.hand_over()? == 1 && in_outbox() == "cancelled scheduled"
         core.outside_says(core.outbox_id(2), .Sent, .None)
         core.look_at_outbox()?

@@ -1,0 +1,33 @@
+namespace core.activity
+
+test "an agent that deletes leaves a line, and a line with their yes or about a deletion stays" {
+    provide { std.os.Libc, std.sys.Host, std.sys.ProcSys, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("activity")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { ground.db.Db.Open(":memory:"), core.Place.At(tmp.path(), tmp.path()), core.Seal.With(std.Redacted.new<str>("made up")), core.HarborOnDisk } {
+            core.tables.bring_up()?
+            let codex = core.Ask { who: .Agent { name: .Some("codex") } }
+            let own = log(.{ kind: "custom", summary: "Two new pages", files_changed: ground.js.list([]), meta: .Null }, false)?
+            passed_on(.{ agent: "codex", who: "Sam", said: "yes, that one", back: .None }, [.{ what: "post 1", parts: Map.new() }], .None)
+            let yes = list("", "", 1, 0)?[0].clone()
+            assert yes.yes is .Some(_)
+            assert core.no((try remove(yes.id, codex))) == "CONFLICT Line ${yes.id} says what the person said yes to, so it stays"
+            remove(own.id, codex)?
+            let gone = list("", "", 1, 0)?[0].clone()
+            assert gone.summary == "codex took a line out of the activity: \"Two new pages\"" && list("", "", 9, 0)?.len() == 2
+            assert core.no((try remove(gone.id, codex))).contains("says what was deleted, so it stays")
+
+            // A post is gone for good, and what it said is still there to read.
+            let p = core.posts.create(core.draft(["bluesky"]), false)?
+            core.posts.remove(p.id, core.Ask { dry: true, ..codex.clone() })?
+            assert list("", "", 9, 0)?.len() == 3
+            core.posts.remove(p.id, codex)?
+            let last = list("", "", 1, 0)?[0].clone()
+            assert last.summary == "codex deleted the post \"${p.title}\" and its history" && (last.detail ?? "").contains(p.versions[0].text) && core.shape.number(last.meta, "postId") == .Some(p.id.to_f64())
+            // It is the person's own page.
+            let all = list("", "", 9, 0)?
+            for line in all { remove(line.id, core.YOU)? }
+            assert list("", "", 9, 0)?.is_empty()
+        }
+    }
+}

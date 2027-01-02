@@ -5,21 +5,28 @@
 namespace core.posts
 
 const LOOK_FIRST: str = "It may be out already. Look there before anything is sent again."
-const CANCELLED_ELSEWHERE: str = "It was cancelled outside Studio. Try again if it should still go out."
 
 /// One platform's version as [[core.Sender]] takes it.
 fn Saved.job(p: Saved, v: SavedVersion, adapter: str, due_at: str, account: core.Account) -> core.Job needs { ground.db.Db } fails { core.Refusal } {
     core.Job {
         campaign: p.campaign(), platform: v.platform.clone(), adapter: adapter.clone(), title: if v.platform == "youtube" { .Some(p.title.clone()) } else { .None }
         text: v.text.clone(), due_at: due_at.clone(), media: std.json.encode(p.media), options: ground.js.compact(v.options)
-        account: account.clone(), replaces: v.delivery.reference.clone(), yes: yes_to(p.id)?
+        account: account.clone(), replaces: v.delivery.reference.clone(), yes: yes_to(p.id)?, by: if is_by_rule(p.id)? { .Rule } else { whose_yes(p.id)? }
     }
 }
 
 /// The newest yes to a post, as its history tells it: "post 3: you approved it for ...".
 priv fn yes_to(id: i64) -> str needs { ground.db.Db } fails { core.Refusal } {
-    let r = core.sql.rows("SELECT who, text FROM post_events WHERE post_id = ? AND (kind = 'approved' OR (kind = 'action' AND text LIKE 'scheduled it for % without asking,%')) ORDER BY id DESC LIMIT 1", [.Int(id)])?
+    let r = newest_yes(id)?
     if r.rows.len() == 0 { "post $id" } else { "post $id: ${r.text(0, "who")} ${r.text(0, "text")}" }
+}
+priv fn newest_yes(id: i64) -> ground.db.Rows needs { ground.db.Db } fails { core.Refusal } {
+    core.sql.rows("SELECT who, text FROM post_events WHERE post_id = ? AND (kind = 'approved' OR $BY_A_RULE) ORDER BY id DESC LIMIT 1", [.Int(id)])?
+}
+/// The person's own, or the one that an agent passed on for them.
+priv fn whose_yes(id: i64) -> core.By needs { ground.db.Db } fails { core.Refusal } {
+    let r = newest_yes(id)?
+    if r.rows.len() > 0 && core.named_in(r.text(0, "text")) is .Some(who) { .PassedOn { who } } else { .Person }
 }
 
 /// Where a version is after an answer.
@@ -74,15 +81,18 @@ fn Saved.record(mut p: Saved, i: u64, b: Became, adapter: Option<str>, at: str, 
 
 /// Brings a version in line with its post in the outbox, which somebody may have sent, cancelled or tried
 /// again outside Studio. `true` when something changed. The caller saves.
-fn Saved.bring_in_line(mut p: Saved, i: u64, found: core.Waiting, mut told: core.Told) -> bool needs { ground.db.Db } fails { core.Refusal } {
+fn Saved.bring_in_line(mut p: Saved, i: u64, found: core.Waiting, mut told: core.Told) -> bool needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
     let d = p.versions[i].delivery.clone()
     let .Some(answer) = found.stands() else {
-        // Nothing waits any more, and it did not go out. Only the person says if it still should.
-        p.versions[i].delivery = SavedDelivery {
-            state: .Failed, needs: .Some(.Retry), reference: .None, detail: .Some(CANCELLED_ELSEWHERE), at: .Some(found.changed_at.clone()), ..d
-        }
-        p.settle()
+        // Somebody stopped it, so nothing failed. It is left out, as with a press in Studio, and nobody is asked to send it
+        // again. Only a new yes, or the undo, lets it go.
+        let before = p.clone()
+        p.versions[i].delivery = NOT_SENT.clone()
         let _ = tell(p.id, STUDIO, "skipped", "saw that the ${called(p.versions[i].platform)} version was cancelled outside Studio", .None, found.changed_at, mut told)?
+        if p.versions.all({ v => v.delivery.state == .None }) {
+            p.wait_again(before)
+            p.becomes_an_idea(STUDIO, mut told)?
+        } else { p.settle() }
         return true
     }
     let b = became(answer, true, .None)

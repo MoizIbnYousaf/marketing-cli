@@ -117,6 +117,28 @@ priv fn media_of(item: core.roads.Item) -> Vec<str> {
     out
 }
 
+/// Settings that say where an item goes, when, and with which files. Any other may be words that somebody reads.
+const NO_WORDS: [str; 21] = [
+    "from", "to", "cc", "bcc", "reply_to", "platforms", "providers", "account", "publish_at", "plan_at", "date", "mediaPath", "mediaPaths", "media_paths"
+    "mediaUrl", "mediaUrls", "media_ids", "part_media_ids", "part_media_paths", "social_set_id", "filename"
+]
+/// What the person ruled out and what nobody can prove, in all that people would read of an item.
+priv fn finds(look: core.posts.Look, road: str, item: core.roads.Item) -> Vec<str> needs { ground.text.Icu } {
+    let words: Vec<str> = [if road == "resend" { core.readable.text("mail.html", item.content) } else { item.content.clone() }]
+    for name in core.shape.names(item.metadata) { if !NO_WORDS.any({ n => n == name }) { words.append_move(texts_in(core.shape.child(item.metadata, name))) } }
+    look.finds(std.text.join(words, "\n"))
+}
+priv fn Campaign.careful(c: Campaign) -> Vec<str> needs { ground.text.Icu, std.sys.Fs } {
+    let (out, look): (Vec<str>, core.posts.Look) = ([], core.posts.look_at(c.root))
+    for g in c.groups {
+        for i in 0..g.entries.len() {
+            let found = finds(look, g.road, g.entries[i].item)
+            if found.len() > 0 { out.push("Item $i (${g.road}): ${core.posts.in_a_line(found)}.${if leaves(g.road) { " The person is asked about it, also where they said yes beforehand." } else { "" }}") }
+        }
+    }
+    out
+}
+
 /// Gaps in an email that are worth reading before it goes. They never hold it up.
 priv fn Campaign.gaps(c: Campaign) -> Vec<str> {
     let out: Vec<str> = []
@@ -200,16 +222,17 @@ pub struct Report {
 }
 
 /// `asked`: the run that the person was asked about.
-priv fn Campaign.run(c: Campaign, confirm: bool, asked: [core.roads.Result], tell: |str, core.roads.Told| from { tell }) -> Report needs { Sends } {
+priv fn Campaign.run(c: Campaign, confirm: bool, asked: [core.roads.Result], by_rule: bool, tell: |str, core.roads.Told| from { tell }) -> Report needs { Sends } {
     core.calls.know_everybody(c.home)
     let out = Report { campaign: c.name.clone(), adapters: [], total_items: 0, published: 0, drafts: 0, queued_local: 0, written_files: 0, failed: 0, dry_run: !confirm, warnings: c.paths() }
     for w in c.gaps() { out.warnings.push(w.clone()) }
     for w in c.credits() { out.warnings.push(w.clone()) }
+    for w in c.careful() { out.warnings.push(w.clone()) }
     if !confirm { out.preview = .Some(c.shown()) }
     for g in c.groups {
         let was: Option<core.roads.Result> = .None
         for a in asked { if a.adapter == g.road { was = .Some(a.clone()) } }
-        let r = core.roads.Run { root: c.root.clone(), campaign: c.name.clone(), items: [e.item.clone() for e in g.entries], confirm }
+        let r = core.roads.Run { root: c.root.clone(), campaign: c.name.clone(), items: [e.item.clone() for e in g.entries], confirm, by_rule }
         let id = g.road.clone()
         let done = match id {
             "direct" => core.direct.publish(c.home, r, was, { t => tell(id, t) })
@@ -230,7 +253,7 @@ priv fn Campaign.run(c: Campaign, confirm: bool, asked: [core.roads.Result], tel
     out
 }
 /// What it would do. Writes nothing.
-pub fn Campaign.dry(c: Campaign, tell: |str, core.roads.Told| from { tell }) -> Report needs { Sends } { c.run(false, [], tell) }
+pub fn Campaign.dry(c: Campaign, tell: |str, core.roads.Told| from { tell }) -> Report needs { Sends } { c.run(false, [], false, tell) }
 
 /// Sends it, once the person has said yes to all that leaves this computer. An item that cannot go stops all of them, so
 /// that a yes is given once and for the whole; the answer is then the dry run that says why.
@@ -239,9 +262,9 @@ pub fn Campaign.send(c: Campaign, typed: core.gate.Typed, tell: |str, core.roads
     if !paths.is_empty() { fail core.invalid("Nothing was sent. ${std.text.join(paths, " ")}", ["mktg publish --dry-run --json shows what each item would send"]) }
     // Told before anything else of the campaign is out.
     if c.groups.any({ g => g.road == core.native.ID }) { core.native.sound(c.root)? }
-    if !c.groups.any({ g => leaves(g.road) }) { return c.run(true, [], tell) }
+    if !c.groups.any({ g => leaves(g.road) }) { return c.run(true, [], false, tell) }
     let May { yes, asked } = c.may_go(typed) catch { Stopped { report } => return report.clone(), _ => ? }
-    let done = c.run(true, asked, tell)
+    let done = c.run(true, asked, yes.is_by_rule(), tell)
     yes.came("${done.published} sent, ${done.drafts} drafts, ${done.failed} failed")
     done
 }
@@ -251,7 +274,7 @@ struct Stopped { report: Report }
 priv fn Campaign.may_go(c: Campaign, typed: core.gate.Typed) -> May needs { Sends, core.gate.Asking } fails { core.Refusal, Stopped } {
     let (asked, stopped): (Vec<core.roads.Result>, Option<Report>) = ([], .None)
     let yes = core.gate.Ask { place: .Project { root: c.root.clone() }, subject: "publish ${c.name}", kind: .Sends, say: "Shall I send this, exactly as it is here?", about: c.about() }.granted(typed, { =>
-        let would = c.run(false, [], { _, _ => () })
+        let would = c.run(false, [], false, { _, _ => () })
         asked = would.adapters.clone()
         if would.failed == 0 { return try c.seen(would.adapters) }
         stopped = .Some(would)
@@ -266,6 +289,7 @@ priv fn Campaign.seen(c: Campaign, plans: [core.roads.Result]) -> core.gate.Seen
     let out: Vec<core.yes.Leaving> = []
     let (places, words): (Vec<str>, Vec<str>) = ([], [])
     let files: Vec<str> = if c.file is .Some(f) { [f.clone()] } else { [] }
+    let look = core.posts.look_at(c.root)
     for g in c.groups {
         if !leaves(g.road) { continue }
         for p in plans {
@@ -280,7 +304,10 @@ priv fn Campaign.seen(c: Campaign, plans: [core.roads.Result]) -> core.gate.Seen
                 if t.is_there() { continue }
                 // The person sends it everywhere themselves.
                 if g.road == "direct" && yours.len() == to.len() { continue }
-                out.push(c.leaving(g.road, item, t)?)
+                let one = c.leaving(g.road, item, t)?
+                let found = finds(look, g.road, item)
+                if found.len() > 0 { one.parts.insert(core.gate.CAREFUL.clone(), core.posts.in_a_line(core.posts.as_sentences(found))) }
+                out.push(one)
             }
         }
     }

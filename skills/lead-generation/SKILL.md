@@ -101,7 +101,7 @@ Could not open any page? Say so. Leave the table empty and do not fill it from m
 
 Each column is a question: `mktg leads column "Do they ship to the US?" --json`. Ask only what a check or a message needs.
 
-1. `mktg leads fill --dry-run --json` says the price. Tell the person, and after their yes run it with `--yes-by "<their name>" --said "<their words>"`. It stops at the limit they set for each source, and only they raise it.
+1. `mktg leads fill --dry-run --json` says the price, and `mktg leads fill --json` answers `NEEDS_YES` with it. Tell the person, and after their yes run `error.yes.command` with their name and words. It stops at the limit they set for each source, and only they raise it.
 2. Firecrawl reads the company's own site. treg answers what is not on it: size, open roles, tools, news. Both are asked at once.
 3. A cell marked `open` waits for you: `mktg leads show <id> --json` has the text of the pages. Answer with `mktg leads answer`, the page and the sentence that shows it. A `quote` that is not on the page is refused. When nobody can open the page, the answer is kept as a guess, and `why` says so. Nobody knows? Answer `null`.
 4. A cell marked `differs` has two answers. Open both pages and say which is right. Never pick one silently.

@@ -74,7 +74,7 @@ Before you save `made`, a reader who did not write it goes through it: a new age
 
 The copy check catches customer counts outside the proof, and words the owner ruled out. It cannot tell whether "the best in town" or a quoted customer is true, so `approve` lists those lines. Show them to the owner beside the proof.
 
-When the owner dislikes a word ("I'm sick of seamless"), save it with `mktg grow avoid`. It is then refused in everything after.
+When the owner dislikes a word ("I'm sick of seamless"), save it with `mktg grow avoid`. From then on `mktg lint copy`, `grow made` and `start week` refuse it. A post or a campaign that says it all the same always waits for their yes, with the word beside the question.
 
 ## Putting it out
 

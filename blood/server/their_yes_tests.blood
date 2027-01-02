@@ -43,13 +43,18 @@ test "an agent passes on a yes once, for what was shown" {
             let other = agent_does("post.approve", "$input$THEIR_WORDS", project)
             assert other.status == 403 && other.body_text()?.contains("\"changed\":[\"LinkedIn, from \\\"Autumn menu\\\": text\"]")
 
-            assert agent_does("post.approve", "$input$THEIR_WORDS", project).status == 200
+            // The same yes once more is still the refused one. Their new one carries the code of these words.
+            let refused = agent_does("post.approve", "$input$THEIR_WORDS", project)
+            let asks = core.shape.child(core.shape.child(ground.js.or_null(refused.body_text()?), "error"), "yes")
+            assert refused.status == 403 && core.shape.said(asks, "command").ends_with(" --yes-to ${core.shape.said(asks, "code")}")
+            let theirs = ",\"yesTo\":\"${core.shape.said(asks, "code")}\"$THEIR_WORDS"
+            assert agent_does("post.approve", "$input$theirs", project).status == 200
             assert core.posts.load(post.id)?.status == .Scheduled
             let first = yes_lines()[0].clone()
             assert first.summary == "codex passed on a yes from Sam: \"yes, that one\"" && first.yes is .Some(y) && y.agent == "codex" && y.who == "Sam"
             assert (first.detail ?? "").contains("Three new teas.")
             // Used up, and it is approved already.
-            assert agent_does("post.approve", "$input$THEIR_WORDS", project).status != 200
+            for again in [theirs, THEIR_WORDS.clone()] { assert agent_does("post.approve", "$input$again", project).status != 200 }
             assert yes_lines().len() == 1
         }
     }

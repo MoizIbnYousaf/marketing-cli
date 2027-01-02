@@ -40,7 +40,10 @@ priv fn one(home: str, project: str, r: core.roads.Run, i: u64, asked: Option<st
     let would = std.text.join([p.intent(plan.now) for p in plan.posts], " ")
     let mark = mark_of(item, plan.posts)
     if asked is .Some(was) && was != mark { fail no("This changed after the person was asked. By now: $would Show them that, and ask again.") }
-    if r.confirm { return deliver(home, i, plan, has_timer)? }
+    if r.confirm {
+        if r.by_rule { for p in mut plan.posts { p.new.rule_in = .Some(core.studio.file(project)) } }
+        return deliver(home, i, plan, has_timer)?
+    }
     // A post that nobody can read any more may be this very one. Only the person can tell.
     let words: Vec<str> = [would]
     for id in (core.sending.read(home) catch { why => fail unusable(why) }).damaged { words.push(core.sending.unreadable(home, id)) }
