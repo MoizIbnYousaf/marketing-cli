@@ -43,10 +43,12 @@ pub fn around(program: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
 const PACK_INDEX: str = ".pack-index"
 const SAMPLE_BYTES: u64 = 4_096
 
-/// Fast deterministic fingerprint of the embedded pack (size + head/middle/tail samples) so warm CLI runs avoid copying
-/// and SHA-256 hashing all 2 MB of `package.pack` on every startup.
+/// Fast deterministic fingerprint of the embedded pack (version + size + head/middle/tail samples) so warm CLI runs avoid
+/// copying and SHA-256 hashing all 2 MB of `package.pack` on every startup. The version is in it because a release may
+/// change a few letters outside of the samples and keep the size.
 priv fn pack_id(start: u64, size: u64) -> str needs { ground.cmem.CMemory, ground.hash.CommonCrypto } {
-    let sample = std.bytes.Bytes.with_capacity(SAMPLE_BYTES * 3 + 32)
+    let sample = std.bytes.Bytes.with_capacity(SAMPLE_BYTES * 3 + 64)
+    sample.push_bytes(std.bytes.of_str(mktg.rex_plugin.PLUGIN_VERSION).view_of())
     sample.push_u64(size)
     if size <= SAMPLE_BYTES * 3 {
         sample.push_bytes(ground.cmem.bytes_at(start, size))

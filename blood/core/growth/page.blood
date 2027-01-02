@@ -118,7 +118,7 @@ pub fn Growth.page(g: Growth, today: str) -> str needs { ground.text.Icu } {
     if g.plan_view() is .Some(plan) {
         out.append_move(["## The plan", ""])
         if plan.say is .Some(say) { out.push("**${core.say.sentence(say)}** For ${core.say.sentence(plan.for_whom ?? "")}"); out.push("") }
-        for i in 0..plan.moves.len() { let m = plan.moves[i]; out.push("${i + 1}. ${m.title}: ${planned_words(m.state)}") }
+        for i in 0..plan.moves.len() { let m = plan.moves[i]; out.push("${i + 1}. ${m.title}: ${if is_half_done(m.state, m.source, m.takes) { "my part is done, the rest is yours" } else { planned_words(m.state) }}") }
         out.append_move(["", "[The whole plan, with who each move worked for](plan.html)", ""])
     }
     let current: Vec<Move> = if g.open() is .Some(i) { [g.moves[i].clone()] } else { [] }

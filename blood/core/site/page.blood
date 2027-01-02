@@ -66,6 +66,9 @@ pub fn read(html: str, address: str, headers: Vec<(str, str)>) -> Page needs { g
     // What we are inside of that nobody sees, and the last tag that opened.
     let unseen: Vec<str> = []
     let (last, is_facts) = ("", false)
+    // An open h1: how many headings and how many letters came before it, and whether a picture or a name for one stands in it.
+    let main: Option<(u64, u64)> = .None
+    let pictured = false
     let p = core.site.html.pieces(html)
     while p.next() is .Some(piece) {
         match piece {
@@ -83,12 +86,18 @@ pub fn read(html: str, address: str, headers: Vec<(str, str)>) -> Page needs { g
                 }
             }
             .Close { name } => {
+                if name == "h1" && main is .Some(before) {
+                    // One that shows nothing is no heading.
+                    if !pictured && core.site.html.one_line(core.site.html.decode(text[before.1..text.len()].clone())) == "" { page.headings.truncate(before.0) }
+                    main = .None
+                }
                 if OWN_LINE.contains(" $name ") { text.push(" ") }
                 leave(mut unseen, name)
             }
             .Open { name, given, closed } => {
                 if OWN_LINE.contains(" $name ") { text.push(" ") }
                 last = name.clone()
+                if name is "img" | "svg" | "picture" | "video" | "canvas" | "object" || (main is .Some(_) && is_named(name, given)) { pictured = true }
                 if keeps_back(name, given) { page.kept_back += 1 }
                 let script_type = if name == "script" { std.text.ascii_lower_str(core.site.html.said(given, "type")) } else { "" }
                 is_facts = name == "script" && script_type == "application/ld+json"
@@ -152,7 +161,7 @@ pub fn read(html: str, address: str, headers: Vec<(str, str)>) -> Page needs { g
                             if !core.site.html.has(given, "alt") { page.no_alt += 1 }
                         }
                     }
-                    _ => { if name.len() == 2 && name.byte(0) == 'h' && name.byte(1) >= '1' && name.byte(1) <= '6' { page.headings.push((name.byte(1) - '0').to_u64()) } }
+                    _ => { if name.len() == 2 && name.byte(0) == 'h' && name.byte(1) >= '1' && name.byte(1) <= '6' { if name == "h1" { main = .Some((page.headings.len(), text.len())); pictured = is_named(name, given) } ; page.headings.push((name.byte(1) - '0').to_u64()) } }
                 }
             }
         }
@@ -186,6 +195,9 @@ pub fn read(html: str, address: str, headers: Vec<(str, str)>) -> Page needs { g
     page.empty = page.words < 20 && page.headings.is_empty() && page.images == 0 && scripts && (for_app || !linked)
     page
 }
+/// It has a name without words in it, such as a link with a logo from CSS. What JavaScript puts in the place of a tag of its
+/// own, such as `<my-logo>`, nobody can see here.
+priv fn is_named(tag: str, given: [(str, str)]) -> bool { tag.contains("-") || ["aria-label", "aria-labelledby", "alt", "title"].any({ n => core.site.html.said(given, n) != "" }) }
 priv fn in_headers(headers: Vec<(str, str)>) -> Option<str> {
     for (name, value) in headers {
         if name != "link" { continue }

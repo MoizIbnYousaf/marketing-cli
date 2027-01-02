@@ -15,7 +15,7 @@ mktg rights check marketing/video/launch/final.mp4 --platform youtube --caption 
 | `audio` | `music`, `sfx-only`, `voice`, `none` or `unknown` |
 | `thirdParty` | Each outside element: `what`, `license`, and the `credit` line the caption must carry |
 | `people` | `none`, `present` or `unknown`, with an optional `peopleNote` |
-| `clearedPlatforms` | Places this file may go. `youtube` and `youtube-shorts` are different places |
+| `clearedPlatforms` | Places this file may go. `youtube` and `youtube-shorts` are different places. A name mktg does not know is refused. For a Postiz channel that is not in the list, write `postiz:` and its id, such as `postiz:skool` |
 | `holds` | Each hold has a `reason` and an `owner`. Any hold stops every place |
 | `clearedBy` / `clearedAt` | Who cleared it, and when. Required when any place is cleared |
 
@@ -39,7 +39,7 @@ An item that is already with Postiz or Typefully is reported as already sent, wh
 `mediaUrl` for Postiz, `picture_urls`, `video_url` and `cover_url` in `metadata.settings.<platform>`, a picture in the Postiz settings, and Typefully `media_ids` and `part_media_ids` have no bytes here to hash. With a register they are refused until the address itself, or `typefully:<id>`, is recorded:
 
 ```bash
-mktg rights add https://harbor.example/tea.jpg --input '{"audio":"none","people":"none","clearedPlatforms":["instagram"],"clearedBy":"Ana"}' --json
+mktg rights add https://harbor.example/tea.jpg --input '{"audio":"none","people":"none","clearedPlatforms":["instagram"],"clearedBy":"<who cleared it>"}' --json
 ```
 
 Such a record is about the address. What lies there may change, so attach the file itself where the place takes one. An address with a signature or a key in it is refused.

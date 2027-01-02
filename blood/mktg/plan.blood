@@ -41,7 +41,7 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fail
 
 priv fn task_of(s: core.areas.TodayStep, order: u64) -> core.tasks.Task {
     let category: core.tasks.Category = match s.area { "setup" => .Setup, "plan" => .Grow, "posts" => .Distribute, "brand" => .Populate, _ => .Execute }
-    .{ id: "${s.area}-${order + 1}", order, category, action: s.ask.clone(), command: s.how.clone(), reason: s.why.clone() }
+    .{ id: "${s.area}-${order + 1}", order, category, action: s.ask.clone(), command: core.areas.to_type(s.how), reason: s.why.clone() }
 }
 
 priv fn complete(c: mktg.call.Call, root: str) -> mktg.output.Done

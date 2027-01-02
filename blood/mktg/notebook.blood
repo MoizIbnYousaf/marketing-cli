@@ -27,7 +27,12 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { core.fetch.Web, ground
 
     if step == "write" {
         let page = core.notebook.write(root, home, input, via, dry) catch { r => fail with_fixes(r, [core.notebook.WRITE]) }
-        return .{ json: std.json.encode(Written { saved: if dry { "Nothing was saved (dry run). It would be saved like this" } else { "The Notebook is saved" }, rev: page.rev, dry_run: dry }) }
+        // The first gap interrupts the set-up. Once it is written down, the posts of the first week come next.
+        let setup = core.start.setup(root, home)
+        let me: Option<core.start.Me> = if c.text("--as") is .Some(_) { .Some(core.start.Me { agent: via.clone() }) } else { .None }
+        let next: Option<core.next.Step> = if !dry && setup.step.id == .Week { .Some(mktg.start.signed(setup.next, me)) } else { .None }
+        let help: Vec<str> = if next is .Some(n) && n.command is .Some(command) { [command.clone()] } else { [] }
+        return .{ json: std.json.encode(Written { saved: if dry { "Nothing was saved (dry run). It would be saved like this" } else { "The Notebook is saved" }, rev: page.rev, dry_run: dry, next }), help }
     }
     let part = c.words.get_cloned(1) ?? ""
     let who = core.notebook.Speaker { by: .None, via: .Some(via) }
@@ -61,7 +66,7 @@ struct Would { would: str, dry_run: bool }
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
-struct Written { saved: str, rev: f64, dry_run: bool }
+struct Written { saved: str, rev: f64, dry_run: bool, @std.Json(omit_empty) next: Option<core.next.Step> = .None }
 
 /// A refusal that names no way out gets the call to fill in, and one about a file says only what is wrong with it.
 priv fn with_fixes(move r: core.Refusal, fixes: Vec<str>) -> core.Refusal {
@@ -75,7 +80,7 @@ priv fn after(done: core.notebook.Noted) -> mktg.output.Done { of(std.json.encod
 priv fn stands(c: mktg.call.Call, root: str, home: str) -> mktg.output.Done needs { mktg.shell.Here } {
     let now = core.notebook.read_now(root, home, !c.shared.dry)
     let steps = core.areas.next_steps(root, home, .Some("notebook"))
-    let help: Vec<str> = [s.how.clone() for s in steps]
+    let help: Vec<str> = [core.areas.to_type(s.how) for s in steps]
     let display: Option<str> = if c.shared.json { .None }
         else if now.notebook is .Some(v) { .Some(v.drawn(.Terminal, now.looking)) }
         else if steps.get_view(0) is .Some(s) { .Some("${s.ask}\n${s.why}") }

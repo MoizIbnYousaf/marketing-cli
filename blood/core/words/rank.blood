@@ -183,6 +183,8 @@ priv fn heard(asks: [Ask], words: [core.ask.Word], rare: [f64], spoken: str, no:
         let plain = core.ask.plain(ask.say)
         if !no && core.ask.says_no(plain) { continue }
         let whole = spoken.contains(plain)
+        if !whole && core.ask.is_to_post(plain) && core.ask.wants_written(spoken) { continue }
+        if core.ask.is_a_post(plain) && core.ask.wants_ads(spoken) { continue }
         let of = core.ask.words(ask.say).len()
         if of == 0 { if whole { out.push(Heard { ask: ask.clone(), whole, enough: false, value: 5.0 }) }; continue }
         let lower = std.text.lower(ask.say)

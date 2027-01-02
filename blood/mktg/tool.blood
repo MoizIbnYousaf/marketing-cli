@@ -24,11 +24,12 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here, std.s
     core.resource_id(name, "tool")?
     let tool = for t in tools { if t.name == name { break t.clone() } } else { fail core.not_found("tool '$name'", ["mktg tool --list"]) }
 
-    let words: Vec<str> = [args[i].clone() for i in 1..args.len() if args[i] != "--"]
+    let words: Vec<str> = if asks_help(args) { ["--help"] } else { [args[i].clone() for i in 1..args.len() if args[i] != "--"] }
     let js = std.sys.which("bun", .BinaryOnly) ?? std.sys.which("node", .BinaryOnly) ?? fail core.missing("mktg tool needs Bun or Node, and neither is on this computer", ["Install Node from https://nodejs.org, or Bun from https://bun.sh"])
     let runner = core.tools.Runner { js, folder, env: mktg.place.settings_of_programs() }
     let asked = core.tools.asked(name, words)
     let kind = tool.kind(asked.words)
+    if asks_help(args) || words.is_empty() { return go(c, runner, tool, words)? }
     if c.shared.dry { words.push("--dry-run") }
     let .Some(kind) = (if words.contains("--dry-run") { Option<core.gate.Kind>.None } else { kind }) else { return go(c, runner, tool, words)? }
 
@@ -44,7 +45,7 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here, std.s
             .Spends => "Shall I do this in $name? It is about money, and the amount is above."
         }
     }.granted(typed, { =>
-        let leaves = runner.leaves(tool, kind, asked, words, keys) catch { core.tools.Failed { why } => return .Err(core.invalid(why, [])) }
+        let leaves = runner.leaves(tool, kind, asked, words, keys) catch { why => return .Err(why.of(tool)) }
         if kind == .Sends && core.tools.who_said_no(c.shared.cwd, leaves) is .Some(why) { return .Err(core.invalid(why, [])) }
         .Ok(core.gate.Seen { leaves: [leaves] })
     })?
@@ -69,12 +70,18 @@ priv fn go(c: mktg.call.Call, r: core.tools.Runner, t: core.tools.Tool, words: V
         let argv = [r.js.clone(), r.path(t)].to_vec()
         for w in words { argv.push(w.clone()) }
         let code = mktg.place.beside(argv, [])
+        // It has said why on the line above.
+        if code == core.tools.NO_KEY { fail t.lacks("") }
         if code != 0 { fail core.invalid("exit $code", []) }
         return .{ json: std.json.encode(Ended { tool: t.name.clone(), exit_code: 0 }) }
     }
-    let text = ground.text.trim(r.call(t, words) catch { core.tools.Failed { why } => fail core.invalid(why, []) })
+    let text = ground.text.trim(r.call(t, words) catch { why => fail why.of(t) })
     .{ json: if text == "" { "{}" } else if ground.js.or_none(text) is .Some(v) { ground.js.compact(v) } else { std.json.encode(Said { stdout: text }) } }
 }
+
+/// `mktg tool dub --help`: the commands of Dub, in the words of its tool. Nothing else of the line is passed on, so
+/// nothing runs.
+pub fn asks_help(args: [str]) -> bool { args.len() > 1 && args.to_vec().any({ a => a == "--help" || a == "-h" }) && args[0] != "list" && !args[0].starts_with("-") }
 
 /// The yes is for mktg. No tool may take a name for an id.
 priv fn without_yes(args: Vec<str>) -> Vec<str> {

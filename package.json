@@ -1,15 +1,17 @@
 {
   "name": "marketing-cli",
-  "version": "0.19.0",
+  "version": "0.19.1",
   "description": "Turns your agent app, such as Claude Code or Codex, into the marketing officer of a business you run alone: 43 skills, and a local Studio where you say yes or no.",
   "type": "module",
   "exports": {
     ".": "./.opencode/plugins/marketing-cli.js",
+    "./server": "./.opencode/plugins/marketing-cli.js",
     "./package.json": "./package.json"
   },
   "bin": {
     "mktg": "bin/mktg.sh"
   },
+  "preferUnplugged": true,
   "pi": {
     "extensions": [
       "./.pi/extensions/marketing-cli.ts"
@@ -19,13 +21,15 @@
     ]
   },
   "optionalDependencies": {
-    "@moizibnyousaf/marketing-cli-darwin-arm64": "0.19.0",
-    "@moizibnyousaf/marketing-cli-linux-x64": "0.19.0",
-    "@moizibnyousaf/marketing-cli-linux-arm64": "0.19.0"
+    "@moizibnyousaf/marketing-cli-darwin-arm64": "0.19.1",
+    "@moizibnyousaf/marketing-cli-linux-x64": "0.19.1",
+    "@moizibnyousaf/marketing-cli-linux-arm64": "0.19.1"
   },
   "files": [
     "bin/mktg.cjs",
     "bin/mktg.sh",
+    "bin/package.json",
+    "bin/why.sh",
     "data/hosts.json",
     "skills",
     "skills-manifest.json",

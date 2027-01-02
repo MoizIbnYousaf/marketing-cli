@@ -79,6 +79,7 @@ priv fn say_yes(id: i64, yes: Yes, ask: core.Ask, mut told: core.Told) -> Post n
     if p.already_approved()? { return p.shown(core.now())? }
     for v in p.versions {
         if v.has_left() { continue }
+        v.has_a_place("Change it with PATCH /api/posts/$id, then mark it ready again")?
         let now = v.goes_out()?
         // Who named no line did not say what they saw. Then the words are what the yes is about.
         if yes.goes_out.any({ g => { let (platform, seen) = g; platform == v.platform && seen != now } }) {

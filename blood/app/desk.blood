@@ -318,6 +318,7 @@ pub fn Studio.did(mut s: Studio, what: Decision, word: Word, before: Option<Post
         let _ = s.desk.busy.remove(post)
         return
     }
+    if what is .Approve { .. } { s.review_answered(post, word.is_kept()) }
     if word is .Kept { problem } {
         if s.desk.leaving == .Some(post) { s.desk.leaving = .None }
         if s.desk.as_it_is == .Some(post) { s.desk.as_it_is = .None }

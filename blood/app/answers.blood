@@ -152,8 +152,7 @@ priv fn Studio.hear(mut s: Studio, line: str) {
             if ev.payload.step != "cmo" { s.setup.walked = true }
             if ev.payload.first_post is .Some(fp) && fp.state != "waits" { s.setup.connect_another = false }
             s.setup.over = false
-            s.setup.reading = .None
-            s.setup.now = .Some(ev.payload)
+            s.setup_moved(ev.payload)
         } else if !s.asks.contains(.Start) {
             s.asks.push(.Start)
         }

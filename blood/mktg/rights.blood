@@ -23,7 +23,7 @@ priv fn list(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fa
 priv fn add(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
     c.no_more_than(2)?
     let .Some(named) = c.words.get_cloned(1) else { fail core.invalid("Say which file to record", ["mktg rights add clip.mp4 --input '{...}' --dry-run --json"]) }
-    let input = c.input()? ?? fail core.invalid("Pass the clearance with --input", ["mktg rights add $named --input '{\"audio\":\"sfx-only\",\"people\":\"none\",\"clearedPlatforms\":[\"instagram\"],\"clearedBy\":\"Ana\"}' --json"])
+    let input = c.input()? ?? fail core.invalid("Pass the clearance with --input", ["mktg rights add $named --input '{\"audio\":\"sfx-only\",\"people\":\"none\",\"clearedPlatforms\":[\"instagram\"],\"clearedBy\":\"<who cleared it>\"}' --json"])
     let saved = core.rights.add(c.shared.cwd, named, input, c.shared.dry)?
     .{ json: std.json.encode(saved), display: .Some("  ${saved.path}: ${saved.sha256[0..12]}${if saved.dry_run { " (dry run)" } else { "" }}") }
 }

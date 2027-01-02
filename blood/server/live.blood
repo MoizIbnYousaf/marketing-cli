@@ -11,8 +11,13 @@ pub shareable service Audience {
     fn record_line(line: str)
     /// Returns all recorded `(said_seq, json_line)` events after `since_seq`.
     fn recent_since(since_seq: u64) -> Vec<(u64, str)>
-    /// Waits up to `timeout_ms` until `said()` advances past `since_seq`, returning the current `said()`.
-    fn wait_change(since_seq: u64, timeout_ms: u64) -> u64
+    /// Waits up to `timeout_ms` until `said()` advances past `since_seq`, returning the current `said()`. `is_yours`: a
+    /// page in the person's own browser waits, see [[server.guard.is_connected]].
+    fn wait_change(since_seq: u64, timeout_ms: u64, is_yours: bool) -> u64
+    /// How many pages in a browser wait like that, or did a moment ago. One that nobody sees does not wait.
+    fn looking() -> u64
+    /// The same, and only the person's own. Any other page can be one that an agent opened for itself.
+    fn looking_themselves() -> u64
     /// How many that were. A page remembers it, and asks again when it missed some.
     fn said() -> u64
     /// How many of them were changes of the store.
@@ -48,6 +53,10 @@ struct Line { conn: http.ConnId, waiting: Vec<http.SseFrame>, told: u64, is_vide
 const PING_NS: u64 = 5_000_000_000
 /// A page that does not read any more is let go. It opens a new stream, and asks for what it missed.
 const MOST_WAITING: u64 = 1_000
+/// So often a page that waits for a change looks by itself.
+const LOOK_AGAIN_NS: u64 = 250_000_000
+/// A page that had its answer asks again within this.
+const COMES_AGAIN_NS: u64 = 1_000_000_000
 pub layer Audience.Kept: Audience needs { ground.text.Icu, std.sys.Clock, std.sys.Net } {
     let n: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
     let of_rows: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
@@ -61,10 +70,16 @@ pub layer Audience.Kept: Audience needs { ground.text.Icu, std.sys.Clock, std.sy
     let recent: std.sync.Mutex<Vec<(u64, str)>> = std.sync.Mutex.new<Vec<(u64, str)>>([])
     let video: std.sync.Mutex<Option<server.audio.KeptSync>> = std.sync.Mutex.new<Option<server.audio.KeptSync>>(.None)
     let is_over: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
-    let changed: std.sync.WaitFlag = std.sync.WaitFlag.new()
+    // One turn for each page that waits. A `WaitFlag` stays raised from the first change on, so a wait on it would
+    // come back at once for ever, and a page that is only open would keep a processor busy.
+    let asleep: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let changed: std.sync.Semaphore = std.sync.Semaphore.new(0)
+    let looked: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let asleep_yours: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let looked_yours: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
     fn tell(kind: str, is_stored: bool) {
-        let _ = n.fetch_add(1, .AcqRel)
-        changed.notify_all()
+        let _ = n.fetch_add(1, .SeqCst)
+        changed.release(asleep.load(.SeqCst))
         if server.awake.MOVES.any({ m => m == kind }) { let _ = of_rows.fetch_add(1, .Relaxed) }
         if is_stored {
             let _ = of_store.fetch_add(1, .Relaxed)
@@ -89,20 +104,30 @@ pub layer Audience.Kept: Audience needs { ground.text.Icu, std.sys.Clock, std.sy
             out
         })
     }
-    fn wait_change(since_seq: u64, timeout_ms: u64) -> u64 {
+    fn wait_change(since_seq: u64, timeout_ms: u64, is_yours: bool) -> u64 {
         let cur = n.load(.Acquire)
         if cur != since_seq || is_over.load(.Acquire) { return cur }
         let deadline = std.sys.Clock.now() + timeout_ms * 1_000_000u64
-        while !is_over.load(.Acquire) {
+        // Before the next look at `n`: a change from now on leaves a turn for this page.
+        let _ = asleep.fetch_add(1, .SeqCst)
+        if is_yours { let _ = asleep_yours.fetch_add(1, .SeqCst) }
+        defer {
+            let now = std.sys.Clock.now()
+            looked.store(now, .Release)
+            let _ = asleep.fetch_sub(1, .SeqCst)
+            if is_yours { looked_yours.store(now, .Release); let _ = asleep_yours.fetch_sub(1, .SeqCst) }
+        }
+        while n.load(.SeqCst) == since_seq && !is_over.load(.Acquire) {
             let now_ns = std.sys.Clock.now()
             if now_ns >= deadline { break }
             let rem = deadline - now_ns
-            let _ = changed.wait_timeout(if rem > 250_000_000u64 { 250_000_000u64 } else { rem })
-            let now_seq = n.load(.Acquire)
-            if now_seq != since_seq || is_over.load(.Acquire) { return now_seq }
+            // Woken or not, it looks again. A turn that another page took costs a quarter of a second at most.
+            let _ = changed.acquire_timeout(1, std.time.Duration { ns: std.num.min(rem, LOOK_AGAIN_NS).to_i64() })
         }
         n.load(.Acquire)
     }
+    fn looking() -> u64 { open_of(asleep.load(.SeqCst), looked.load(.Acquire), std.sys.Clock.now()) }
+    fn looking_themselves() -> u64 { open_of(asleep_yours.load(.SeqCst), looked_yours.load(.Acquire), std.sys.Clock.now()) }
     fn said() -> u64 { n.load(.Relaxed) }
     fn stored() -> u64 { of_store.load(.Relaxed) }
     fn moves() -> u64 { of_rows.load(.Relaxed) }
@@ -145,7 +170,7 @@ pub layer Audience.Kept: Audience needs { ground.text.Icu, std.sys.Clock, std.sy
         })
     }
     fn hangs_up(conn: http.ConnId) { std.sync.Mutex.with(pages, { mut v => v = [l.clone() for l in v if l.conn != conn] }) }
-    fn ends() { is_over.store(true, .Release); changed.notify_all() }
+    fn ends() { is_over.store(true, .Release); changed.release(asleep.load(.SeqCst)) }
 }
 
 pub layer Screens: core.Live needs { Shows } {
@@ -188,7 +213,15 @@ struct Done { action: str, agent: Option<str> }
 @derive(std.Json)
 struct Connected { channel: str, said: u64 }
 
+/// The pages that wait now, or the one that had its answer a moment ago.
+priv fn open_of(waiting: u64, last: u64, now: u64) -> u64 { if waiting > 0 { waiting } else if last > 0 && now < last + COMES_AGAIN_NS { 1 } else { 0 } }
+
+/// The pages that go where Studio sends them: the window, and a stream of events.
 pub fn listeners() -> u64 needs { http.SseHub } { http.SseHub.subscriber_count(ALL) }
+/// Every page that is open, so also one in a browser, which stays where the person has gone.
+pub fn pages() -> u64 needs { Audience, http.SseHub } { listeners() + Audience.looking() }
+/// Those in which the person can be. A page that an agent opened for itself keeps theirs from nobody.
+pub fn their_pages() -> u64 needs { Audience, http.SseHub } { listeners() + Audience.looking_themselves() }
 
 /// `channel`: [[ALL]], or the id of one job.
 pub fn open(meta: http.RequestMeta, channel: str) -> http.Outcome needs { Audience, http.SseHub, std.sys.Clock } {

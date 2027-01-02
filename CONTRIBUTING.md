@@ -7,7 +7,7 @@
 Prerequisites:
 - **Blood `0.0.26`** (pinned in [`blood/workspace.blood`](blood/workspace.blood)), on `PATH` (`export PATH="$HOME/.blood/bin:$PATH"`)
 - **Clang 16+** (with `zlib`, `libcurl`, `sqlite3`, and `icu` system libraries; on Linux, [`scripts/install-linux.sh`](scripts/install-linux.sh) checks what is required)
-- **Node.js `>= 20.9.0`** (for the 6 repository hygiene scripts and standalone `tools/clis/` scripts)
+- **Node.js `>= 20.9.0`** (for the repository hygiene scripts and standalone `tools/clis/` scripts)
 - **Bun `>= 1.1.0`** (optional, for `scripts/check-brand-io.ts` and `scripts/verify-installs.ts`)
 
 Fork the repo, clone it, and fetch the Blood workspace packages:
@@ -23,7 +23,7 @@ Verify everything works:
 
 ```bash
 ./blood/check.sh                 # blood check, ./blood/lint.sh, blood test, and builds blood/bin/{mktg,mktg-studio,studio}
-./blood/bin/mktg --version       # Prints mktg v0.11.0
+./blood/bin/mktg --version       # The version in package.json
 ./blood/bin/mktg doctor --json   # Health report
 ```
 
@@ -53,12 +53,12 @@ blood/
   lint.sh                  Blood source lint rules
   ground/                  OS, SQLite, HTTPS (libcurl), locks, time, regex, hashes, desktop, FFI
   core/                    Business rules, SQLite store, brand files, copy lint, outbox, accounts, yes-gate, SEO, AEO, film, page check
-  mktg/                    CLI entrypoint, 46 command handlers, embedded packs (inside.pack, package.pack)
+  mktg/                    CLI entrypoint, command handlers (`mktg schema --json` lists them), embedded packs (inside.pack, package.pack)
   server/                  Marketing Studio HTTP API, SSE events, background workers, sandboxed preview serving
   app/                     Native macOS (AppKit / Metal) and Linux headless / Rex pixel Studio window
 rex/                       Portable Rex terminal integration (mktg.lua, mktg_radar.lua, mktg-radar-open, setup-rex.sh)
 skills/                    43 SKILL.md folders following the drop-in contract (indexed by skills-manifest.json)
-data/                      Host metadata (hosts.json), published file hashes, and Slop Sans font data
+data/                      Host metadata (hosts.json) and the hashes of published skill files (published-files.json)
 tools/clis/                12 zero-dependency standalone MIT Node CLIs (indexed by tools/clis/manifest.json)
 scripts/                   CI hygiene guards (check-*.mjs, derive-counts.cjs, verify-bundle.mjs, check-brand-io.ts), install verifier, Linux bootstrap, Rex smoke & C tests
 docs/                      Contracts, exit codes, packaging matrix, agent setup prompt, guides, screenshots
@@ -86,7 +86,9 @@ Skills follow a drop-in contract. No Blood CLI code changes are needed.
 2. Create `skills/<skill-name>/SKILL.md` with the required frontmatter (`name`, `description`).
 3. Add the entry to `skills-manifest.json` with category, layer, and tier.
 4. Run `node scripts/derive-counts.cjs` to sync derived manifest counts and descriptions.
-5. Validate with `./blood/bin/mktg skill validate skills/<skill-name> --json`, `bun scripts/check-brand-io.ts`, and all 6 repository hygiene guards.
+5. Copy each file you added or changed into its part of `blood/mktg/package.pack`. The program carries the skills in it, and no script writes it. `node scripts/check-package-pack.mjs` names every part that differs.
+6. Run `node scripts/build-grok-bot-template.mjs` when you changed a skill that the Grok Bot template packs.
+7. Validate with `./blood/bin/mktg skill validate skills/<skill-name> --json`, `bun scripts/check-brand-io.ts`, and the [hygiene guards](#what-ci-checks).
 
 > [!WARNING]
 > Never hardcode skill counts in tests or documentation. Read from `skills-manifest.json` or sync with `node scripts/derive-counts.cjs`.
@@ -148,12 +150,13 @@ clang -Iblood/app -Wall -Wextra -Werror -fsanitize=address,undefined scripts/tes
 
 The [PR checks workflow](.github/workflows/pr-checks.yml) runs on every push to `main` and every pull request:
 
-1. **Skill, manifest, and bundle hygiene guards (6 Node guards + Brand I/O):**
+1. **Skill, manifest, and bundle hygiene guards:**
    - `node scripts/check-versions.mjs`
    - `node scripts/check-em-dash.mjs`
    - `node scripts/check-json-duplicates.mjs`
    - `node scripts/check-hidden-content.mjs`
    - `node scripts/derive-counts.cjs --check`
+   - `node scripts/check-package-pack.mjs`
    - `node scripts/verify-bundle.mjs --source-only`
    - `bun scripts/check-brand-io.ts`
    - `node scripts/build-grok-bot-template.mjs --check`
@@ -163,10 +166,13 @@ The [PR checks workflow](.github/workflows/pr-checks.yml) runs on every push to 
    - `sh -n install.sh`
    - `sh -n scripts/install-linux.sh`
    - `sh -n scripts/check-install-sh-hosted.sh`
+   - `sh -n scripts/check-linux-portable.sh`
+   - `sh -n scripts/smoke-older-linux.sh`
+   - `sh -n blood/prepare-portable-libs.sh`
    - `node --check rex/mktg-radar-open`
 3. **Linux release portability:**
    - `sh scripts/check-linux-portable.sh blood/bin/mktg`
-   - `sh scripts/smoke-debian13.sh blood/bin/mktg` (needs Docker and a built Linux binary)
+   - `sh scripts/smoke-older-linux.sh blood/bin/mktg` (needs Docker and a built Linux binary)
    - `sh scripts/check-install-sh-hosted.sh` reports whether marketing-cli.com still serves this repo's `install.sh`
 4. **Rex SHM C tests (ASan/UBSan):**
    - `clang -Iblood/app -Wall -Wextra -Werror -fsanitize=address,undefined scripts/test-rex-shm.c -lz -o /tmp/test-rex-shm && /tmp/test-rex-shm`
@@ -184,7 +190,7 @@ All required checks must pass before merging.
 Before opening a pull request, verify:
 
 - [ ] `(cd blood && blood pkg fetch)` (on fresh clone) and `./blood/check.sh` pass (`blood check`, `./blood/lint.sh`, `blood test`, and binary builds)
-- [ ] All 6 Node hygiene guards pass (`check-versions.mjs`, `check-em-dash.mjs`, `check-json-duplicates.mjs`, `check-hidden-content.mjs`, `derive-counts.cjs --check`, `verify-bundle.mjs --source-only`)
+- [ ] The Node hygiene guards pass (`check-versions.mjs`, `check-em-dash.mjs`, `check-json-duplicates.mjs`, `check-hidden-content.mjs`, `derive-counts.cjs --check`, `check-package-pack.mjs`, `verify-bundle.mjs --source-only`)
 - [ ] `bun scripts/check-brand-io.ts` passes
 - [ ] `sh -n scripts/install-linux.sh`, `node --check rex/mktg-radar-open`, and the Rex SHM C sanitizer test pass
 - [ ] `./blood/bin/mktg doctor --json` shows no regressions

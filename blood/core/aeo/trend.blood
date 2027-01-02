@@ -135,6 +135,7 @@ priv fn trend_from(previous: Option<Run>, current: Run, found: Paired, s: Setup)
     out.named = MetricDelta.of_change(named_in(found.all, s.brand.name, true))
     out.cited = MetricDelta.of_change(cited_in(found.all, s.brand.domain, true))
     out.recommended = MetricDelta.of_change(recommended_in(found, s.brand.name, true))
+    if found.says_counting() != "" { out.say.push(". ${found.says_counting()}") }
     out
 }
 

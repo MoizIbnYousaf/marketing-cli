@@ -38,7 +38,7 @@ pub fn read(path: str, file: str, count: u64) -> Vec<Seen> needs { Tools } fails
 
 priv fn frames(path: str, file: str, count: u64) -> Vec<Seen> needs { Tools } fails { core.Refusal } {
     core.media.tools()?
-    let probe = core.media.probe(path) catch { core.media.Unread { why } => fail core.io(file, why) }
+    let probe = core.media.probe(path) catch { why => fail why.of(file) }
     if probe.video is .None { fail core.invalid("'$file' has no video stream.", []) }
     let seconds = probe.duration_sec ?? 1.0
     let folder = std.path.join(std.sys.temp_dir(), "mktg-ocr-${std.sys.Clock.wall().ns}")

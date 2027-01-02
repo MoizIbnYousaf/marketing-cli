@@ -150,11 +150,16 @@ priv fn history(root: str, name: str) -> mktg.output.Done needs { std.sys.Clock,
     .{ json: std.json.encode(History { total: all.len(), history: all, summary: if name == "" { .Some(of_each) } else { .None } }) }
 }
 
-priv fn log(c: mktg.call.Call, root: str, name: str) -> mktg.output.Done needs { ground.hash.CommonCrypto, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { core.Refusal } {
-    if name == "" { fail core.invalid("Missing skill name", ["Usage: mktg skill log <name> [success|partial|failed]"]) }
+priv fn log(c: mktg.call.Call, root: str, typed: str) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
+    // An agent app lists a skill of the plugin as "marketing-cli:brand-voice".
+    let asked = ground.text.without_start(typed, "marketing-cli:")
+    if asked == "" { fail core.invalid("Missing skill name", ["Usage: mktg skill log <name> [success|partial|failed]"]) }
+    let all = mktg.skills.all(root)?
+    let is_added = all.external.view_of().any({ e => core.shape.said(e, "name") == asked })
+    let name = if all.get(asked) is .Some((today, _)) { today } else if is_added { asked.clone() } else { fail mktg.skills.unknown(all, asked) }
     let result = c.words.get_cloned(2) ?? "success"
     if !core.runs.is_result(result) { fail core.invalid("'$result' is not a result", ["mktg skill log $name <success|partial|failed>"]) }
-    let r = core.runs.Record { skill: name.clone(), timestamp: core.now(), event: "completed", result: .Some(result), brand_files_changed: [] }
+    let r = core.runs.Record { skill: name, timestamp: core.now(), event: "completed", result: .Some(result), brand_files_changed: [] }
     if !c.shared.dry { core.runs.add(root, r)? }
     .{ json: std.json.encode(r) }
 }

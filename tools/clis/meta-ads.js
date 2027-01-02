@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 
 const rawArgs = process.argv.slice(2)
+// No command, or --help: how to use it, and nothing else.
+const asksHelp = rawArgs.length === 0 || rawArgs.includes('--help') || rawArgs.includes('-h')
 const TOKEN = process.env.META_ACCESS_TOKEN
 const DEFAULT_ACCOUNT_ID = process.env.META_AD_ACCOUNT_ID
 const BASE_URL = 'https://graph.facebook.com/v18.0'
 
-if ((!TOKEN) && rawArgs.length > 0) {
-  console.error(JSON.stringify({ error: 'META_ACCESS_TOKEN environment variable required' }))
-  process.exit(1)
+if ((!TOKEN) && !asksHelp) {
+  console.error(JSON.stringify({ error: 'META_ACCESS_TOKEN is not set' }))
+  process.exit(3)
 }
 
 
@@ -65,7 +67,7 @@ function parseArgs(args) {
 }
 
 const args = parseArgs(rawArgs)
-const [cmd, sub, ...rest] = args._
+const [cmd, sub, ...rest] = asksHelp ? [] : args._
 
 function getAccountId() {
   const id = args['account-id'] || DEFAULT_ACCOUNT_ID
@@ -187,7 +189,9 @@ async function main() {
       }
   }
 
-  if (result?.error && rawArgs.length > 0) process.exitCode = 1
+  if (asksHelp) result = { usage: result.usage }
+  else if (/^Unknown .*(command|action)\b/.test(result?.error)) process.exitCode = 2
+  else if (result?.error) process.exitCode = 1
   console.log(JSON.stringify(result, null, 2))
 }
 

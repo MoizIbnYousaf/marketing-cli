@@ -1,0 +1,31 @@
+namespace mktg.route
+
+/// The closest skill for each of these, and "" where that is a guess of little worth.
+priv fn answers(asked: [str]) -> Vec<str> needs { mktg.shell.Here } fails { core.Refusal } {
+    let skills = core.library.skills(core.skills.of_package("..")?, core.skills.finder("/nowhere", ".."), "/nowhere")
+    let out: Vec<str> = []
+    for prompt in asked {
+        let places = core.rank.skills(prompt, skills)
+        let closest: Vec<core.rank.Place> = [places[i].clone() for i in 0..std.num.min(3u64, places.len())]
+        out.push(if best(closest) is .Some(top) && sure_of(top) != .None { skills[top.skill].name.clone() } else { "" })
+    }
+    out
+}
+
+test "what a shop owner asks for in everyday words goes to the skill that does it" {
+    provide { std.os.Libc, std.sys.Host, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, mktg.place.Files, mktg.inside.Files, core.Stock.None } {
+        provide { mktg.place.At(.Some(".."), "", "", "") } {
+            let cases: [(str, str)] = [
+                ("I want more people to find my shop on Google", "seo-audit"), ("how do I show up on Google", "seo-audit"), ("find leads on google", "lead-generation"), ("set up google ads for my shop", "ads")
+                ("write a post for Instagram about our new coffee", "social-campaign"), ("write a LinkedIn post", "social-campaign"), ("post to linkedin", "postiz"), ("post this to linkedin", "postiz"), ("write a blog post about coffee", "seo-content")
+                ("make a picture for an instagram post", "image-gen"), ("how do I get reviews", "off-page-seo"), ("how do I get more reviews from customers", "off-page-seo"), ("review my brand files", "document-review")
+                ("promote my instagram post with ads", "ads"), ("boost a facebook post", ""), ("promote my instagram post without ads", "social-campaign"), ("write a facebook post to boost sales", "social-campaign")
+                ("make a newsletter signup gift", "lead-magnet"), ("a freebie to get email signups", "lead-magnet"), ("write a newsletter", "email-sequences")
+            ]
+            let got = answers([c.0.clone() for c in cases])?
+            let wrong: Vec<str> = []
+            for i in 0..got.len() { if got[i] != cases[i].1 { wrong.push("${cases[i].0}: ${got[i]}") } }
+            assert wrong == []
+        }
+    }
+}

@@ -33,6 +33,27 @@ test "a body is refused in the words agents know" {
     }
 }
 
+/// What is wrong with this body of an action.
+priv fn to_action(name: str, body: str) -> str needs { ground.cmem.CMemory, server.table.Inside } {
+    for a in server.table.read().actions {
+        if a.name != name { continue }
+        let _ = read(std.bytes.of_str(body), core.shape.child(ground.js.ours(a.line), "input")) catch { core.Refusal { message, .. } => return message }
+        return "ok"
+    }
+    "no such action"
+}
+
+test "a field that takes more than one kind says which" {
+    provide { ground.cmem.CMemory, server.table.Inside } {
+        assert to_action("source.limit", "{\"source\":\"treg\"}") == "limit: Invalid input: expected number or null, received undefined"
+        assert to_action("rule.sender", "{\"platform\":\"x\"}") == "adapter: Invalid input: expected string or null, received undefined"
+        for body in ["{}", "{\"part\":\"nope\"}"] {
+            let words = to_action("notebook.answer", body)
+            assert words.contains("part: Invalid option: expected one of \"search\"|") && words.contains("|\"friends\"|\"customers\"")
+        }
+    }
+}
+
 test "a free object takes anything, and one of several shapes takes only those" {
     provide { ground.cmem.CMemory, server.table.Inside } {
         let log = "POST /api/activity/log"

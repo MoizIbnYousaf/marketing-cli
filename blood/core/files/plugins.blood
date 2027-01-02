@@ -20,6 +20,8 @@ pub fn apps() -> Vec<App> {
 }
 
 const NAME: str = "marketing-cli"
+/// What OpenCode fetched, from the home folder on. While it is there OpenCode never looks for a newer one.
+pub const OPENCODE: str = ".cache/opencode/packages/marketing-cli@latest"
 
 /// The plugin in one app. One that a person switched off is `installed` and not `on`. `version`: `.None` when the app
 /// writes down none that we can read. `skills`: its folder of skills, when that can be known.
@@ -48,7 +50,7 @@ pub fn of(app: str, home: str, moved: bool) -> Plugin needs { std.sys.Env, std.s
     }
 }
 
-/// Whether the app finds this skill in its plugin. OpenCode keeps its packages where nobody can look, so its word counts.
+/// Whether the app finds this skill in its plugin. OpenCode only fetches it on its next start, so its word counts.
 pub fn Plugin.has(p: Plugin, skill: str) -> bool needs { std.sys.Fs } {
     if !p.on { return false }
     if p.skills is .Some(dir) { core.disk.exists("$dir/$skill/SKILL.md") } else { p.unseen }
@@ -131,7 +133,13 @@ priv fn opencode(home: str) -> Plugin needs { std.sys.Fs } {
         let text = ground.rx.of("^\\s*\\/\\/.*$", "gm").replace_all(core.disk.text_or_none("$home/.config/opencode/$file") ?? "") { _ => "" }
         let .Some(found) = list.first(text, 0) else { continue }
         let inside = found.text(text, 1)
-        for q in quoted.all(inside) { if ours.test(q.text(inside, 1)) { return .{ installed: true, on: true, unseen: true } } }
+        for q in quoted.all(inside) {
+            let named = q.text(inside, 1)
+            if !ours.test(named) { continue }
+            // One that the person holds at a version, or has from elsewhere, lies in another folder.
+            let version: Option<str> = if named == NAME || named == "$NAME@latest" { version_in("$home/$OPENCODE/node_modules/$NAME/package.json") } else { .None }
+            return .{ installed: true, on: true, version, unseen: true }
+        }
     }
     .{}
 }

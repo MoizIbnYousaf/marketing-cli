@@ -194,13 +194,14 @@ priv fn append_unique(mut base: Vec<core.searches.Search>, extra: [core.searches
     }
 }
 
+priv fn as_tool(plan: core.sources.Plan) -> core.sources.Question { .Tool { tool: plan.call.tool.clone(), input: plan.call.input.clone() } }
 priv fn ask_tool_keywords(plan: core.sources.Plan) -> Bought<core.sources.Got<Vec<core.searches.Search>>> needs { Buying } fails { core.Refusal } {
-    bought(core.sources.ask(.Tool { tool: plan.call.tool.clone(), input: plan.call.input.clone() }, FROM, 30, { v => core.searches.read_labs_keywords(v) })?)
+    bought(core.sources.ask(as_tool(plan), FROM, 30, { v => core.searches.read_labs_keywords(v) })?)
 }
 
+priv fn wildcard_plan(wq: WildcardQuery, country: str, limit: u64) -> core.sources.Plan { core.searches.keyword_suggestions(wq.anchor, country, limit, .Some(wildcard_filters(wq))) }
 priv fn find_wildcard_ideas(root: str, country: str, wq: WildcardQuery, limit: u64) -> Bought<Vec<Idea>> needs { Buying } fails { core.Refusal } {
-    let plan = core.searches.keyword_suggestions(wq.anchor, country, limit, .Some(wildcard_filters(wq)))
-    match ask_tool_keywords(plan)? {
+    match ask_tool_keywords(wildcard_plan(wq, country, limit))? {
         .No(no) => .No(no)
         .Got(got) => {
             let matched = [i.clone() for i in got.value if matches_wildcard(wq, i.words)]
@@ -407,9 +408,8 @@ pub fn localize_ideas(root: str, national: [core.searches.Search], loc: LocalLoc
     }
 }
 
-/// Fetches batch metrics (volume, difficulty, CPC, intent) for specific keywords and updates `.seo/ideas.json`.
-pub fn check_metrics(root: str, raw: [str]) -> Bought<Vec<Idea>> needs { Buying } fails { core.Refusal } {
-    let s = read(root)?
+/// The keywords to measure: those that were given, or the searches that are followed.
+priv fn to_measure(raw: [str], s: Settings) -> Vec<str> needs { ground.text.Icu } {
     let words: Vec<str> = []
     for t in raw {
         let w = as_search(t)
@@ -421,8 +421,14 @@ pub fn check_metrics(root: str, raw: [str]) -> Bought<Vec<Idea>> needs { Buying 
             if w != "" && !words.contains(w) { words.push(w) }
         }
     }
-    if words.len() == 0 { fail core.invalid("Give keywords to look up, or follow some first", ["mktg seo metrics \"coffee beans,espresso\" --dry-run --json"]) }
     words.truncate(100)
+    words
+}
+/// Fetches batch metrics (volume, difficulty, CPC, intent) for specific keywords and updates `.seo/ideas.json`.
+pub fn check_metrics(root: str, raw: [str]) -> Bought<Vec<Idea>> needs { Buying } fails { core.Refusal } {
+    let s = read(root)?
+    let words = to_measure(raw, s)
+    if words.len() == 0 { fail core.invalid("Give keywords to look up, or follow some first", ["mktg seo metrics \"coffee beans,espresso\" --dry-run --json"]) }
     match bought(core.sources.ask(metrics_for(words, s.country), FROM, 30, { v => core.searches.read_keyword_metrics(v) })?) {
         .No(no) => .No(no)
         .Got(got) => {

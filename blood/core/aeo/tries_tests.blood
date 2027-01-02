@@ -17,6 +17,7 @@ layer Line.Trying: core.calls.Line needs { Trying } {
     fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
         let catalog = "{\"results\":[{\"id\":\"cloro.chatgpt\",\"provider_display\":\"cloro\",\"capability\":\"ai.chatgpt.scrape\",\"method\":\"POST\",\"cost\":{\"usd\":0.002,\"type\":\"per_call\"},\"input\":{\"body\":{\"prompt\":{\"required\":true},\"country\":{\"required\":false},\"include\":{\"required\":false}}}}]}"
         let said = if r.url.ends_with("/tools") { "{}" } else if r.url.contains("/catalog/search") { catalog } else { Trying.take(if r.body is .Bytes { data } { std.text.from_utf8_lossy(data) } else { "" }) }
+        if said == "lost" { fail .NoAnswer { why: "timeout", timeout: true } }
         ground.web.Answer { status: 200, headers: [("x-treg-cost-micro", "2000")], body: std.bytes.of_str(said) }
     }
 }
@@ -35,7 +36,7 @@ test "questions are tried once before the yes, and no check, score or file in Gi
             assert !shut.can_ask() && !shut.is_done() && !shut.list.prices[0].fixes.is_empty()
             let _ = core.spending.set_limit("dataforseo", .Some(5.0), { _ => () })?
             let p = plan_try(root, n, .Claude, .None)?
-            assert p.can_ask() && p.list.questions == 10 && p.list.prices.len() == 1 && p.list.say.starts_with("10 questions to Claude. ") && !p.list.say.contains("once more")
+            assert p.can_ask() && p.list.questions == 10 && p.list.prices.len() == 1 && p.list.say.starts_with("10 questions to Claude. ") && p.list.say.ends_with(CLAUDE_VARIES) && !p.list.say.contains("once more")
             assert Trying.bodies().is_empty()
 
             let done = try_all(root, n, p)?
@@ -83,15 +84,20 @@ test "ChatGPT is priced for two and asked once more when it did not look on the 
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = "${tmp.path()}/shop"
         provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { let _ = propose(root, asked_for(), false)? }
-        let replies = ["{\"result\":{\"markdown\":\"From memory: Roast Lane.\",\"web_search\":false}}", "{\"result\":{\"markdown\":\"Found: Harbor Coffee.\",\"web_search\":true}}"]
+        let replies = ["lost", "{\"result\":{\"markdown\":\"From memory: Roast Lane.\",\"web_search\":false}}", "{\"result\":{\"markdown\":\"Found: Harbor Coffee.\",\"web_search\":true}}"]
         provide { core.Place.At(root, tmp.path()), core.calls.Kept, core.sources.Settings.Of(["TREG_TOKEN=treg-not-real"]), core.sources.Known.Here, Trying.Made(replies.to_vec()) } { provide { Line.Trying } {
             let _ = core.spending.set_limit("treg", .Some(1.0), { _ => () })?
             let n = now(root)?
             let p = plan_try(root, n, .ChatGpt, .Some("Where do I get good beans?"))?
             let one = price_of(.ChatGpt, 1, "Where do I get good beans?", "CA", mut [])?
             assert p.list.questions == 1 && p.list.prices[0].from[0].most == one.from[0].most * 2.0 && p.list.say.contains("once more")
+            assert !p.list.say.contains("may have been paid") && !p.list.say.contains("Claude")
+            // The answer gets lost, and the price of the same question says so.
+            let _ = try_all(root, n, p)?
+            p = plan_try(root, n, .ChatGpt, .Some("Where do I get good beans?"))?
+            assert p.list.say.ends_with("It may have been paid. Ask the same again within a day, and it is not paid twice")
             let done = try_all(root, n, p)?
-            assert Trying.bodies().len() == 2 && done.cost.lookup("treg") == .Some(0.004) && done.tries[0].names == ["Harbor Coffee"] && done.tries[0].searched == .Some(true)
+            assert Trying.bodies().len() == 3 && done.cost.lookup("treg") == .Some(0.004) && done.tries[0].names == ["Harbor Coffee"] && done.tries[0].searched == .Some(true)
         } }
     }
 }
@@ -107,6 +113,39 @@ test "a source that says no stops the rest, and nothing of it is kept" {
             let n = now(root)?
             let done = try_all(root, n, plan_try(root, n, .Claude, .Some("Where do I get good beans?"))?)?
             assert done.tries.len() + done.stopped.len() == 1 && !core.disk.exists("$root/.aeo/tries/${n.today}.json") && !plan_try(root, n, .Claude, .Some("Where do I get good beans?"))?.is_done()
+        } }
+    }
+}
+
+test "lost answers of a check are fetched again also where nothing is left under the limit, and are paid once" {
+    provide { Computer, std.tasks.Tasks = std.tasks.PoolTasks, SilentWatch } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-lost")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/shop"
+        let replies = ["lost", "lost", "{\"result\":{\"markdown\":\"Roast Lane.\",\"web_search\":true}}"]
+        provide { core.Place.At(root, tmp.path()), core.calls.Kept, core.sources.Settings.Of(["TREG_TOKEN=treg-not-real"]), core.sources.Known.Here, Trying.Made(replies.to_vec()) } { provide { Line.Trying } {
+            let n = says_yes(root)?
+            let .Some(s) = n.program.agreed.clone() else { assert false; return }
+            let _ = core.spending.set_limit("treg", .Some(1.0), { _ => () })?
+            // Enough for two of the five.
+            let one = plan_ask(n.program, s, n.runs, n.today, .Some(.ChatGpt), true)?.list.totals[0].most / 5.0
+            let _ = core.spending.set_limit("treg", .Some(core.money.clean(one * 2.0)), { _ => () })?
+            let lost = ask_all(root, plan_ask(n.program, s, n.runs, n.today, .Some(.ChatGpt), true)?, s)?
+            assert lost.failed == 2 && lost.answered == 0 && Trying.bodies().len() == 2
+
+            // The person wants to spend no more, and what is paid already still comes back.
+            let _ = core.spending.set_limit("treg", .Some(0.001), { _ => () })?
+            let runs = now(root)?.runs
+            let again = plan_ask(n.program, s, runs, n.today, .Some(.ChatGpt), true)?
+            assert again.can_ask() && again.list.left == 5 && again.list.say.contains("so it will stop before the end") && again.list.say.ends_with("Ask the same again within a day, and it is not paid twice")
+            // Where every one of them is out already, nothing stops it.
+            assert !totals_of(again.list.prices, true)?[0].say.contains("will stop")
+            let back = ask_all(root, again, s)?
+            // The same two went out again, and no third one.
+            let (sent, twice) = (Trying.bodies(), Trying.bodies())
+            twice.sort()
+            assert back.answered == 2 && sent.len() == 4 && twice[0] == twice[1] && twice[2] == twice[3] && core.spending.budget("treg")?.used == 0.004
+            assert !plan_ask(n.program, s, now(root)?.runs, n.today, .Some(.ChatGpt), true)?.can_ask()
         } }
     }
 }

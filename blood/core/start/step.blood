@@ -123,16 +123,19 @@ fn put_in_outbox(text: str, g: Going) -> core.roads.Told needs { Walks } {
     let item = core.roads.Item { content: text.clone(), metadata: ground.js.of(g) }
     core.direct.publish(core.Place.home(), .{ root: core.Place.root(), campaign: CAMPAIGN, items: [item], confirm: true }, .None, { _ => () }).results[0].clone()
 }
+fn core.sending.Post.is_of(p: core.sending.Post, root: str) -> bool needs { std.sys.Fs } { ground.files.real(p.project) == ground.files.real(root) }
 fn core.roads.Told.id(t: core.roads.Told) -> Option<str> { if t.posts is .Some(all) && all.get_cloned(0) is .Some(p) { .Some(p.id.clone()) } else { .None } }
 
 /// Lies in the outbox like every other post of theirs, so that its page can be opened with the words in it. Nothing
 /// leaves this computer. `.None` when they do not send it themselves, it lies there already, or the outbox does not take
-/// it: then they hear what to paste.
+/// it: then they hear what to paste. One that lies there for another folder is not this business's post.
 priv fn Known.lay_out(k: Known) -> Option<str> needs { Walks } {
     let p = k.post ?? return .None
     let at = p.place ?? return .None
     if at.road == .Direct || p.id is .Some(_) || k.too_long is .Some(_) { return .None }
-    put_in_outbox(p.text, Going { publish_at: "now", platforms: [at.id.clone()], account: .Bool { value: false } }).id()
+    let id = put_in_outbox(p.text, Going { publish_at: "now", platforms: [at.id.clone()], account: .Bool { value: false } }).id() ?? return .None
+    if core.sending.one(core.Place.home(), id) is .Some(there) && !there.is_of(k.root) { return .None }
+    .Some(id)
 }
 
 // --- After the step

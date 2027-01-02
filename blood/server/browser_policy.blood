@@ -5,6 +5,8 @@
 /// 2. `server.actions` and `server.routes` for HTTP cookie-authenticated browser requests, preventing direct DevTools
 ///    or browser-agent bypasses against `/api/actions/...`, `/api/settings/env`, or legacy mutation routes while
 ///    leaving in-process `server.near.Near` (native macOS and Rex terminal Studio) untouched.
+/// The one exception is a page in the person's own browser, see [[server.guard.is_connected]]: what is pressed there goes
+/// the way of the window, except for a key.
 namespace server.browser_policy
 
 /// Every action name forbidden from executing in Browser Marketing Studio.
@@ -38,6 +40,9 @@ pub fn is_terminal_only_action(name: str) -> bool {
         _ => false
     }
 }
+
+/// What carries a key or a password. No browser takes it, not even the person's own.
+pub fn is_secret(name: str) -> bool { name == "settings/env" || name == "account.connect" }
 
 /// Every direct legacy HTTP route forbidden for cookie-authenticated browser mutations.
 pub fn is_terminal_only_route(route_name: str) -> bool {
@@ -81,14 +86,15 @@ pub fn handoff_command(page: str, post_id: Option<u64>, rex: bool) -> str {
     }
 }
 
-/// Structured 403 refusal for browser-originated mutations that belong strictly in terminal or native Studio.
+/// Structured 403 refusal for browser-originated mutations that are the person's. A page of a connected browser sends
+/// its presses another way, see [[server.near.at_once]].
 pub fn terminal_only_refusal(what: str, page: str, post_id: Option<u64>) -> core.Refusal {
     let native_cmd = handoff_command(page, post_id, false)
     let rex_cmd = handoff_command(page, post_id, true)
     core.Refusal {
         code: "TERMINAL_ONLY"
         exit: 2
-        message: "My yes stays mine: $what can only run in terminal or native Marketing Studio, not in the browser."
+        message: if is_secret(what) || what.ends_with("/settings/env") { "A key or a password is a secret: it goes in through terminal or native Marketing Studio, never through a browser." } else { "My yes stays mine: $what is for the person, in terminal or native Marketing Studio or in a browser they connected." }
         fixes: [
             "Open native Studio: $native_cmd"
             "Or open terminal Studio: $rex_cmd"

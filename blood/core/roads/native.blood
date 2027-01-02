@@ -174,7 +174,7 @@ pub struct Put {
 /// Adds a channel, or changes the one with the same id, or with the same place and profile.
 pub fn put(root: str, given: std.json.Value, dry: bool) -> Put needs { Keeps } fails { core.Refusal } {
     let lacks: Vec<str> = [name.clone() for name in ["identifier", "name", "profile"] if ground.text.trim(core.shape.said(given, name)) == ""]
-    if lacks.len() > 0 { fail core.invalid("--input needs text for ${std.text.join(lacks, ", ")}", ["See: mktg schema publish --json"]) }
+    if lacks.len() > 0 { fail core.invalid("A channel needs text for ${std.text.join(lacks, ", ")}", ["See: mktg studio do --list queue.channel --json"]) }
     let place = core.shape.said(given, "identifier")
     core.resource_id(place, "provider") catch { r => fail unfit(r.message) }
     if !PLACES.any({ p => p == place }) { fail unfit("Unsupported native provider '$place'. Use one of: ${std.text.join(PLACES.to_vec(), ", ")}") }

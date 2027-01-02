@@ -47,12 +47,13 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { Computer } fails { cor
     // An empty word stands there when a flag was given an empty value, which is said where the flag is read.
     let is_one_word = c.words.len() > 0 && !c.words[1..c.words.len()].any({ w => w != "" })
     if is_one_word && !FOR_A_PROGRAM.any({ f => c.has(f) }) {
-        match c.words[0] { "brief" => return brief(c), "who" => return who(c)?, "take" => return take(c)?, "leave" => return leave(c)?, "listen" => return if c.has("--follow") || c.has("--since") || c.has("--rex") { follow(c)? } else { listen(c)? }, _ => {} }
+        match c.words[0] { "brief" => return brief(c), "who" => return who(c)?, "take" => return take(c)?, "leave" => return leave(c)?, "listen" => return if c.has("--follow") || c.has("--rex") { follow(c)? } else { listen(c)? }, "doubt" => return doubt(c)?, "sure" => return sure(c)?, _ => {} }
     }
     if c.words.len() > 1 && !FOR_A_PROGRAM.any({ f => c.has(f) }) {
-        // Two words that name a thing. A prompt that begins with one of them has none of these flags.
-        if c.words[0] == "doubt" && ["--post", "--file", "--move", "--why"].any({ f => c.has(f) }) { return doubt(c)? }
-        if c.words[0] == "sure" && c.has("--as") { return sure(c)? }
+        // Two words that name a thing. A prompt that begins with one of them has none of these flags, no number alone, and no
+        // quotes around the rest of it.
+        if c.words[0] == "doubt" && (["--as", "--post", "--file", "--move", "--why"].any({ f => c.has(f) }) || (c.words.len() == 2 && c.words[1].contains(" "))) { return doubt(c)? }
+        if c.words[0] == "sure" && (c.has("--as") || (c.words.len() == 2 && number(c.words.get_cloned(1)) is .Some(_))) { return sure(c)? }
     }
     for flag in OF_THE_ROLE { if c.has(flag) { fail core.invalid("$flag goes with the words take, listen, leave, doubt and sure", ["mktg cmo take --as <name>"]) } }
     prompt(c)?

@@ -19,7 +19,7 @@ priv fn made_list(s: Studio, mut v: ui.View<Msg>, room: f32) {
         let known = s.made_now.list
         top(mut v, look, "What your CMO made", if known is .Some(all) { all.says() } else { "Made for you" }, [], column)
         let .Some(all) = known else { unread(s, mut v); return }
-        if all.made.len() == 0 { v.spacer("a", .Fill, .Fixed(28.0)); paragraph(mut v, "none", NOTHING_MADE, look.ink_3); return }
+        if all.made.len() == 0 { v.spacer("a", .Fill, .Fixed(28.0)); paragraph(mut v, "none", if s.is_web { "Every page, picture and video your CMO makes opens here." } else { NOTHING_MADE }, look.ink_3); return }
         let across: u64 = if v.vp().w <= SMALL { 1 } else { TILES }
         let wide = (column - TILE_GAP * (across - 1).to_f32()) / across.to_f32()
         v.col( "tiles", ui.Box { w: .Fill, h: .Hug, gap: TILE_ROOM, pad: ui.Insets { left: 0.0, top: 28.0, right: 0.0, bottom: 0.0 } }) { mut v =>
@@ -182,7 +182,7 @@ priv fn made_line(s: Studio, mut v: ui.View<Msg>, m: MadeOpen, said: Vec<Remark>
             if said.len() > 0 { opens(mut v, look, "said", "Notes ${said.len()}", "", s.made_now.panel == .Said, .Made { what: .Panel { which: .Said } }) }
             if m.before is .Some(_) { opens(mut v, look, "changed", "Changes ${m.changes.len()}", "", s.made_now.panel == .Changed, .Made { what: .Panel { which: .Changed } }) }
             if said.is_empty() && m.before is .None && !says.is_empty() {
-                let hint = if says == PRESS_PART { "Tap to give feedback" } else if says == TRY_IT && std.os.linux() { "Try a link" } else { says.clone() }
+                let hint = if says == PRESS_PART { "Tap to give feedback" } else if says == TELL_THERE || says == CONNECT_FIRST { "Tell your CMO in your agent app" } else if says == TRY_IT && std.os.linux() { "Try a link" } else { says.clone() }
                 let space = room - (if m.is_page() { 160.0f32 } else { 22.0f32 })
                 if space > 60.0 { cut(mut v, "says", hint, space, TEXT, 13.0, look.ink_3) }
             }
@@ -195,13 +195,13 @@ priv fn made_line(s: Studio, mut v: ui.View<Msg>, m: MadeOpen, said: Vec<Remark>
         if said.len() > 0 { opens(mut v, look, "said", "You said ${many(said.len(), "thing")}", said[0].stands, s.made_now.panel == .Said, .Made { what: .Panel { which: .Said } }) }
         if m.before is .Some(_) { opens(mut v, look, "changed", "Your CMO changed ${many(m.changes.len(), "thing")}", "", s.made_now.panel == .Changed, .Made { what: .Panel { which: .Changed } }) }
         // What stands at the right keeps its room.
-        let kept: f32 = v.measure_text("Say something about all of it", ui.Font.sized(13.0, TEXT)) + (if may_ask { 18.0 + v.measure_text("Put it on your website", ui.Font.sized(13.0, TEXT)) } else { 0.0 }) + 18.0
+        let kept: f32 = (if s.is_tab { 0.0 } else { v.measure_text("Say something about all of it", ui.Font.sized(13.0, TEXT)) }) + (if may_ask { 18.0 + v.measure_text("Put it on your website", ui.Font.sized(13.0, TEXT)) } else { 0.0 }) + 18.0
         let taken: f32 = (if said.len() > 0 { 190.0f32 } else { 0.0f32 }) + (if m.before is .Some(_) { 200.0f32 } else { 0.0f32 })
         v.row("hint", ui.Box { w: .Fill, h: .Fixed(LINE), align: .Center }) { mut v =>
             v.describe(0u8, "status")
             if !says.is_empty() && left - kept - taken > 60.0 { cut(mut v, "says", says, left - kept - taken, TEXT, 13.0, look.ink_3) }
         }
-        link_of(mut v, "all", "Say something about all of it", TEXT, 13.0, look.ink_2, .Made { what: .About })
+        if !s.is_tab { link_of(mut v, "all", "Say something about all of it", TEXT, 13.0, look.ink_2, .Made { what: .About }) }
         if may_ask { link_of(mut v, "site", "Put it on your website", TEXT, 13.0, look.ink_2, .Made { what: .AskOntoSite }) }
     }
     line(mut v, "under-line", look)
@@ -212,6 +212,8 @@ fn hint_of(s: Studio, m: MadeOpen, is_known: bool) -> str {
     if !s.made_now.stands.is_empty() { return "${s.made_now.stands}. Enter says something about it." }
     if m.is_page() && s.made_now.tries { return TRY_IT.clone() }
     if m.look == "faults" { return FAULTS.clone() }
+    if s.is_tab { return if s.can_connect { CONNECT_FIRST.clone() } else { TELL_THERE.clone() } }
+    if s.is_web && m.is_page() { return "" }
     if m.is_page() && s.made_now.pages.stands(m.address()) == .Silent { return NO_PARTS.clone() }
     if is_known { return "" }
     if m.kind == "video" { return "Press any frame to say what should change." }

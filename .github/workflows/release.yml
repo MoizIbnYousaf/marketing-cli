@@ -69,9 +69,10 @@ jobs:
           sh -n blood/prepare-portable-libs.sh
           sh -n scripts/install-linux.sh
           sh -n scripts/check-linux-portable.sh
-          sh -n scripts/smoke-debian13.sh
+          sh -n scripts/smoke-older-linux.sh
           sh -n scripts/check-install-sh-hosted.sh
           sh -n bin/mktg.sh
+          sh -n bin/why.sh
           node --check bin/mktg.cjs scripts/postinstall.cjs scripts/verify-bundle.mjs rex/mktg-radar rex/mktg-radar-open
 
   build:
@@ -249,7 +250,7 @@ jobs:
           )
           if [ "$PLATFORM" = "linux" ]; then
             sh scripts/check-linux-portable.sh "${SMOKE_DIR}/${STAGE}/bin/mktg"
-            sh scripts/smoke-debian13.sh "${SMOKE_DIR}/${STAGE}/bin/mktg"
+            sh scripts/smoke-older-linux.sh "${SMOKE_DIR}/${STAGE}/bin/mktg"
           fi
 
           PKG_DIR="platform-packages/${TARGET}"

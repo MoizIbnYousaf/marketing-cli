@@ -12,9 +12,11 @@
 namespace mktg.rex_plugin
 
 pub const CREATOR: str = "com.moiz.mktg"
-pub const API_REVISION: u64 = 69
+/// The newest revision this plugin was tried with. Rex names the newest and, since 1.1.0-preview.5, the
+/// oldest one it speaks. The plugin answers with the newest that both know.
+pub const API_NEWEST: u64 = 77
 pub const API_OLDEST: u64 = 64
-pub const PLUGIN_VERSION: str = "0.19.0"
+pub const PLUGIN_VERSION: str = "0.19.1"
 
 // --- Offer schema types
 
@@ -118,7 +120,7 @@ priv fn build_drop_list(drops: Vec<str>) -> str {
     ",\"drop\":[${std.text.join(ds, ",")}]"
 }
 
-pub fn welcome_json(o: Offer) -> str {
+pub fn welcome_json(o: Offer, revision: u64) -> str {
     let flavors = ""
     for f in o.flavors {
         if !flavors.is_empty() { flavors.push(",") }
@@ -134,7 +136,7 @@ pub fn welcome_json(o: Offer) -> str {
         methods.push("${std.json.encode(m.name)}:{\"description\":${std.json.encode(m.about)},\"input_schema\":$in_schema$out_part${build_actions(m, o.title)}}")
     }
     let api = if methods.is_empty() { "" } else { ",\"api\":{\"methods\":{$methods}}" }
-    "{\"type\":\"welcome\",\"api_revision\":$API_REVISION,\"version\":${std.json.encode(o.version)},\"creators\":[{\"name\":${std.json.encode(o.creator)},\"title\":${std.json.encode(o.title)},\"description\":${std.json.encode(o.about)},\"flavors\":[$flavors]$api}]}"
+    "{\"type\":\"welcome\",\"api_revision\":$revision,\"version\":${std.json.encode(o.version)},\"creators\":[{\"name\":${std.json.encode(o.creator)},\"title\":${std.json.encode(o.title)},\"description\":${std.json.encode(o.about)},\"flavors\":[$flavors]$api}]}"
 }
 
 /// Validates block creation options against the flavor's schema fields.
@@ -200,6 +202,8 @@ pub enum Message {
 
 pub struct Hello {
     pub api: u64 = 0
+    /// 0 when this Rex does not say it.
+    pub oldest: u64 = 0
     pub version: str = ""
     pub state_dir: str = ""
     pub scratch_dir: str = ""
@@ -336,6 +340,7 @@ priv fn Plugin.meet(mut p: Plugin) -> str needs { std.sys.Poll, std.os.Libc } {
         if c.str_or("type", "")? != "hello" { return "Rex first control message was not hello" }
         p.hello = Hello {
             api: c.u64_or("api_revision", 0)?
+            oldest: c.u64_or("api_min_revision", 0)?
             version: c.str_or("rex_version", "")?
             state_dir: c.str_or("state_dir", "")?
             scratch_dir: c.str_or("scratch_dir", "")?
@@ -345,13 +350,17 @@ priv fn Plugin.meet(mut p: Plugin) -> str needs { std.sys.Poll, std.os.Libc } {
         true
     } catch { std.json.Bad { .. } => false }
     if !ok { return "Rex hello message could not be parsed" }
-    if p.hello.api < API_OLDEST {
-        let why = "${p.offer.title} needs Rex API revision $API_OLDEST or newer. Rex ${p.hello.version} has ${p.hello.api}."
+    let why = if p.hello.api < API_OLDEST {
+        "${p.offer.title} needs Rex API revision $API_OLDEST or newer. Rex ${p.hello.version} has ${p.hello.api}."
+    } else if p.hello.oldest > API_NEWEST {
+        "Rex ${p.hello.version} needs plugins with API revision ${p.hello.oldest} or newer, and this mktg has $API_NEWEST. Update mktg: mktg update --upgrade"
+    } else { "" }
+    if !why.is_empty() {
         p.send("{\"type\":\"bye\",\"reason\":${std.json.encode(why)}}")
         p.ended = why.clone()
         return why
     }
-    p.send(welcome_json(p.offer))
+    p.send(welcome_json(p.offer, std.num.min(p.hello.api, API_NEWEST)))
     p.speak()
     ""
 }

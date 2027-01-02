@@ -242,3 +242,11 @@ pub fn done(app: server.routes.App, c: Call, slow: bool) -> Option<http.Response
         } catch { r => .Some(server.answer.refused(r)) }
     }
 }
+
+/// One call of a browser tab, which has no second worker: what needs nobody else first, as in the window, then the rest.
+/// `is_yours`: the person's own browser, see [[server.guard.is_connected]].
+pub fn at_once(app: server.routes.App, c: Call, is_yours: bool) -> Option<http.Response> needs { server.addresses.Others, server.setup.Last, server.turns.Turns } {
+    let may = try server.routes.tab_may(app, c.wish, is_yours)
+    if may is .Err(r) { return .Some(server.answer.refused(r)) }
+    if done(app, c, false) is .Some(r) { .Some(r) } else { done(app, c, true) }
+}

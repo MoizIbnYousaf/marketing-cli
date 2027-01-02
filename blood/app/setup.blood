@@ -171,9 +171,21 @@ pub fn Studio.take_start(mut s: Studio, body: str) -> bool {
     if view.step != "cmo" { s.setup.walked = true }
     if view.first_post is .Some(fp) && fp.state != "waits" { s.setup.connect_another = false }
     s.setup.over = false
-    s.setup.reading = .None
+    s.setup_reads_on(view.step)
     s.setup.now = .Some(view)
     true
+}
+
+/// What they gave is written down before it is read, so news of the first step comes while the reading goes on.
+priv fn Studio.setup_reads_on(mut s: Studio, step: str) { if step != "begin" || !s.is_doing({ d => d is .SetupBegin { .. } }) { s.setup.reading = .None } }
+
+/// The set-up has moved on. What they were told about their address came with the answer to their press alone, and it
+/// stays as long as the question does.
+pub fn Studio.setup_moved(mut s: Studio, now: StartView) {
+    let view = now.clone()
+    s.setup_reads_on(view.step)
+    if view.step == "begin" && view.next.question is .Some(_) && view.next.say is .None && s.setup.now is .Some(was) && was.step == "begin" && was.next.question is .Some(_) { view.next.say = was.next.say.clone() }
+    s.setup.now = .Some(view)
 }
 
 pub fn Studio.setup_settled(mut s: Studio, what: Decision, word: Word) {
@@ -608,8 +620,10 @@ priv fn setup_begin_body(s: Studio, mut v: ui.View<Msg>, now: StartView, room: f
         else if now.next.question is .Some(q) && !q.ask.is_empty() { q.ask.clone() }
         else if now.next.say is .Some(said) && !said.is_empty() { said.clone() }
         else { "My notes were damaged, so I read once more. Your own words stay." }
+    let heard = if asks && now.next.say is .Some(said) { said.clone() } else { "" }
+    if heard != "" { paragraph(mut v, "heard", heard, look.ink_2) }
     paragraph(mut v, "prompt", prompt, look.ink)
-    if now.problem is .Some(p) && asks { paragraph(mut v, "why", "Why: $p", look.ink_3) }
+    if now.problem is .Some(p) && asks && heard == "" { paragraph(mut v, "why", "Why: $p", look.ink_3) }
     if asks || s.setup.telling_business {
         entry_with(s, mut v, Typing { what: SETUP_SAY, name: "Your business", hint: "A sentence, or your site" }, "Go on", true, .Setup { what: .BeginTyped })
     } else {

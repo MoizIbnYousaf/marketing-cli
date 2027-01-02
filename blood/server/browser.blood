@@ -10,6 +10,10 @@ pub struct Env {
     pub port: u16
     pub native_open: bool
     pub said_now: u64
+    /// The person's own browser asks, see [[server.guard.is_connected]]. What is pressed there is their word, as in the window.
+    pub is_yours: bool = false
+    /// Studio can open a page here, and so connect a browser.
+    pub can_connect: bool = false
 }
 
 pub shareable service Host {
@@ -26,12 +30,14 @@ pub shareable service Host {
         host: str,
         ask: |server.near.Call| -> Option<http.Response>,
     ) -> http.Response
-    /// Processes one JSON input event (`POST /api/studio/event`) and returns a `BWOP` batch.
+    /// Processes one JSON input event (`POST /api/studio/event`) and returns a `BWOP` batch. `connect`: opens that page in
+    /// the person's own browser, connected. False: it cannot.
     fn handle_event(
         env: Env,
         body: [u8],
         ask: |server.near.Call| -> Option<http.Response>,
         news_since: |u64| -> (u64, Vec<(u64, str)>),
+        connect: |str| -> bool,
     ) -> http.Response
     /// Long-polls for live cross-client updates (`GET /api/studio/poll`) and returns a `BWOP` batch or `NOOP`.
     fn handle_poll(
@@ -59,7 +65,7 @@ pub layer Host.TerminalOnly: Host {
     fn render_page(_env: Env, _path: str, _query: str, _host: str, _ask: |server.near.Call| -> Option<http.Response>) -> http.Response {
         http.Response.text(503, "Browser Studio host not attached")
     }
-    fn handle_event(_env: Env, _body: [u8], _ask: |server.near.Call| -> Option<http.Response>, _news_since: |u64| -> (u64, Vec<(u64, str)>)) -> http.Response {
+    fn handle_event(_env: Env, _body: [u8], _ask: |server.near.Call| -> Option<http.Response>, _news_since: |u64| -> (u64, Vec<(u64, str)>), _connect: |str| -> bool) -> http.Response {
         server.answer.problem(503, "STUDIO_NOT_OPEN", "Browser Studio host is not attached", "Run mktg studio")
     }
     fn handle_poll(_env: Env, _sid: str, _since_seq: u64, _ask: |server.near.Call| -> Option<http.Response>, _news_since: |u64| -> (u64, Vec<(u64, str)>), _wait_change: |u64, u64| -> u64) -> http.Response {
@@ -78,7 +84,7 @@ pub layer Host.None: Host {
     fn render_page(_env: Env, _path: str, _query: str, _host: str, _ask: |server.near.Call| -> Option<http.Response>) -> http.Response {
         http.Response.text(503, "Browser Studio host not attached")
     }
-    fn handle_event(_env: Env, _body: [u8], _ask: |server.near.Call| -> Option<http.Response>, _news_since: |u64| -> (u64, Vec<(u64, str)>)) -> http.Response {
+    fn handle_event(_env: Env, _body: [u8], _ask: |server.near.Call| -> Option<http.Response>, _news_since: |u64| -> (u64, Vec<(u64, str)>), _connect: |str| -> bool) -> http.Response {
         server.answer.problem(503, "STUDIO_NOT_OPEN", "Browser Studio host is not attached", "Run mktg studio")
     }
     fn handle_poll(_env: Env, _sid: str, _since_seq: u64, _ask: |server.near.Call| -> Option<http.Response>, _news_since: |u64| -> (u64, Vec<(u64, str)>), _wait_change: |u64, u64| -> u64) -> http.Response {

@@ -32,10 +32,10 @@ priv fn stands(c: mktg.call.Call, root: str) -> mktg.output.Done needs { mktg.sh
     let view = g.view(today)
     let steps = core.areas.next_steps(root, mktg.place.home(), .Some("plan"))
     if steps.get_cloned(0) is .Some(top) && top.area != "plan" {
-        view.next = .{ step: top.area.clone(), who: if top.who == "person" { "owner" } else { "agent" }, say: top.ask.clone(), how: [top.why.clone()], skills: .Some([top.skill.clone()]), command: .Some(top.how.clone()) }
-        return .{ json: std.json.encode(view), help: [top.how], display: if c.shared.json { .None } else { .Some("${top.ask}\n${top.why}") } }
+        view.next = .{ step: top.area.clone(), who: if top.who == "person" { "owner" } else { "agent" }, say: top.ask.clone(), how: [top.why.clone()], skills: .Some([top.skill.clone()]), command: .Some(core.areas.to_type(top.how)) }
+        return .{ json: std.json.encode(view), help: [core.areas.to_type(top.how)], display: if c.shared.json { .None } else { .Some("${top.ask}\n${top.why}") } }
     }
-    let next: Vec<str> = if steps.get_cloned(0) is .Some(top) { [top.how] } else { [view.next.command.clone() ?? "mktg grow --json"] }
+    let next: Vec<str> = if steps.get_cloned(0) is .Some(top) { [core.areas.to_type(top.how)] } else { [view.next.command.clone() ?? "mktg grow --json"] }
     if c.shared.json { .{ json: std.json.encode(view), help: next } } else { .{ json: std.json.encode(view), display: .Some(on_screen(g, today, c.shared)) } }
 }
 

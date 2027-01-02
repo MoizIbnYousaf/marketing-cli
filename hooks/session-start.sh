@@ -15,6 +15,8 @@ if [ -n "$plugin" ] && [ -n "$cli" ] && [ "${plugin%.*}" != "${cli%.*}" ]; then
   older=$(printf '%s\n%s\n' "$cli" "$plugin" | sort -t. -k1,1n -k2,2n | head -n 1)
   if [ "$older" = "$cli" ]; then
     fix="npm i -g marketing-cli@latest"
+    # npm puts a link to mktg.sh on the PATH. This one is from the installer, and npm would add a second copy.
+    case $(readlink "$(command -v mktg)") in */marketing-cli/bin/mktg) fix="curl -fsSL https://www.marketing-cli.com/install.sh | sh" ;; esac
   else
     # Without the first half, Claude Code says the old version is the latest.
     fix="claude plugin marketplace update marketing-cli && claude plugin update marketing-cli@marketing-cli"

@@ -1,0 +1,125 @@
+/// How this copy of marketing-cli came here, and the command that puts a newer one in its place. A command that fits
+/// another kind of copy leaves this one old and adds a second one.
+namespace core.installed
+
+const NEWEST: str = "marketing-cli@latest"
+const INSTALLER: str = "curl -fsSL https://www.marketing-cli.com/install.sh"
+const PROGRAMS: str = "/@moizibnyousaf/"
+
+/// `command`: for a person to read, empty when nobody can tell. `words`: the same for [[ground.programs]], to run in
+/// `folder`. They are empty when only the person runs it, and `why` has the reason.
+pub struct Way {
+    pub command: str = "", pub words: Vec<str> = [], pub folder: str = "", pub why: str = ""
+    /// The folder of marketing-cli, where the newer one is afterwards. Empty: pnpm says where it put it.
+    pub copy: str = ""
+}
+
+/// What to do about it: the one command, or where nobody can tell, the command of each kind.
+pub fn Way.by_hand(w: Way) -> Vec<str> {
+    if w.command != "" { return ["Run it yourself: ${w.command}"] }
+    if w.folder != "" { return ["Add $NEWEST there, with the package manager of that project"] }
+    ["With npm: npm i -g $NEWEST", "With pnpm: pnpm add -g $NEWEST", "With Bun: bun add -g $NEWEST", "With the installer: $INSTALLER | sh", "In a project: add $NEWEST there, with the package manager of that project"]
+}
+
+/// `program`: this one, where it really lies.
+pub fn way(program: str, home: str) -> Way needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    for (place, runner) in [("/_npx/", "npx"), ("/bunx-", "bunx"), ("/pnpm/dlx/", "pnpm dlx"), ("/dlx-", "yarn dlx")] {
+        if program.contains(place) { return .{ command: "$runner $NEWEST", why: "This copy was only fetched for one run" } }
+    }
+    if program.contains("/.yarn/unplugged/") { return .{ command: "yarn up marketing-cli", why: "Yarn keeps this copy for your project" } }
+    if before(program, "/install/global/node_modules/") is .Some(bun) { return run("bun add -g $NEWEST", "", "$bun/install/global") }
+    if before(program, "/yarn/global/node_modules/") is .Some(yarn) { return run("yarn global add $NEWEST", "", "$yarn/yarn/global") }
+    let shared = program.contains("/links$PROGRAMS")
+    if shared || ground.rx.of("/global/v?[0-9]+/", "").test(program) {
+        // One program can be the copy of this computer and of the project here.
+        let here = shared && core.disk.exists("node_modules/marketing-cli")
+        if !here && of_pnpm() is .Some(copy) && starts(copy, program) { return Way { command: "pnpm add -g $NEWEST", words: "pnpm add -g $NEWEST".split(" ") } }
+        return unclear()
+    }
+    // Here the program lies in a store of its own, which a link in the project leads to.
+    for store in [".pnpm", ".bun", ".store"] { if before(program, "/node_modules/$store/") is .Some(project) { return in_project(project) } }
+    // npm -g keeps the program inside this package, others beside it.
+    for mark in ["/node_modules/marketing-cli/node_modules$PROGRAMS", "/node_modules$PROGRAMS"] {
+        let .Some(folder) = before(program, mark) else { continue }
+        // A package that needs this one brought it along, and that is not ours to change.
+        if folder.contains("/node_modules/") { return unclear() }
+        if lists(folder, "dependencies") || lists(folder, "devDependencies") { return in_project(folder) }
+        return if ground.text.before(folder, "/lib") is .Some(prefix) { of_npm(prefix) } else { unclear() }
+    }
+    if ground.text.before(program, "/bin/mktg") is .Some(folder) { return of_installer(folder, program, home) }
+    unclear()
+}
+priv fn unclear() -> Way { .{ why: "mktg cannot tell how this copy was installed" } }
+priv fn before(path: str, mark: str) -> Option<str> { if ground.text.place(path, mark) is .Some(at) { .Some(path[0..at].clone()) } else { .None } }
+/// `holds`: the folder whose `node_modules` has marketing-cli.
+priv fn run(command: str, folder: str, holds: str) -> Way { .{ command: command.clone(), words: command.split(" "), folder: folder.clone(), copy: "$holds/node_modules/marketing-cli" } }
+
+/// The npm that answers here may belong to another Node, and would put the newer one there.
+priv fn of_npm(prefix: str) -> Way needs { std.sys.Fs, std.sys.Process } {
+    let theirs = ground.text.trim(asked("npm", ["prefix", "-g"]))
+    if theirs != "" && ground.files.real(theirs) != prefix {
+        return .{ command: "npm i -g --prefix ${core.say.shell_word(prefix)} $NEWEST", why: "This copy is in $prefix, and the npm here installs to $theirs" }
+    }
+    run("npm i -g $NEWEST", "", "$prefix/lib")
+}
+
+const LOCKS: [(str, str); 6] = [("package-lock.json", "npm"), ("npm-shrinkwrap.json", "npm"), ("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"), ("bun.lock", "bun"), ("bun.lockb", "bun")]
+
+priv fn in_project(folder: str) -> Way needs { std.sys.Fs } {
+    let managers: Vec<str> = []
+    for (lock, manager) in LOCKS { if core.disk.is_file("$folder/$lock") && !managers.contains(manager) { managers.push(manager.clone()) } }
+    let dev = lists(folder, "devDependencies")
+    let asks = listed(folder, if dev { "devDependencies" } else { "dependencies" })
+    if managers.len() != 1 || asks is .None { return .{ folder: folder.clone(), why: "This copy belongs to $folder, and mktg cannot tell which package manager that project uses" } }
+    let add = match managers[0] { "npm" => "npm i", other => "$other add" }
+    let only_dev = if !dev { "" } else if managers[0] is "npm" | "pnpm" { " --save-dev" } else { " --dev" }
+    // `^` and `~` stay as the project has them.
+    let newest = for sign in ["^", "~"] { if (asks ?? "").starts_with(sign) { break "marketing-cli@${sign}latest" } } else { NEWEST.clone() }
+    let out = run("$add$only_dev $newest", folder, folder)
+    out.command = "cd ${core.say.shell_word(folder)} && $add$only_dev ${core.say.shell_word(newest)}"
+    out
+}
+priv fn listed(folder: str, group: str) -> Option<str> needs { std.sys.Fs } { core.shape.text(core.shape.child(core.disk.json_or_null("$folder/package.json"), group), "marketing-cli") }
+priv fn lists(folder: str, group: str) -> bool needs { std.sys.Fs } { listed(folder, group) is .Some(_) }
+
+/// Somebody who works on mktg itself has a program in such a place too, and their own way to build it.
+priv fn of_installer(folder: str, program: str, home: str) -> Way needs { std.sys.Env, std.sys.Fs } {
+    if core.shape.said(core.disk.json_or_null("$folder/package.json"), "name") != "marketing-cli" || core.disk.exists("$folder/.git") { return unclear() }
+    if ground.files.real("$home/.local/share/marketing-cli") == folder && ground.files.real("$home/.local/bin/mktg") == program {
+        // Which app gets a plugin is not part of this.
+        return .{ command: "$INSTALLER | sh", words: ["sh", "-c", "$INSTALLER | MKTG_NO_PLUGINS=1 sh"], copy: folder.clone() }
+    }
+    let linked = if core.ready.program("mktg") is .Some(at) && ground.files.real(at) == program { " --bin-dir ${core.say.shell_word(std.path.parent(at) ?? "")}" } else { "" }
+    .{ command: "$INSTALLER | sh -s -- --dir ${core.say.shell_word(folder)}$linked", why: "The installer put this copy into a folder that you chose" }
+}
+
+/// Where pnpm has the copy of this computer.
+priv fn of_pnpm() -> Option<str> needs { std.sys.Process } {
+    for list in core.shape.items(ground.js.or_null(asked("pnpm", ["ls", "-g", "--depth", "0", "--json", "marketing-cli"]))) {
+        let path = core.shape.said(core.shape.child(core.shape.child(list, "dependencies"), "marketing-cli"), "path")
+        if path != "" { return .Some(path) }
+    }
+    .None
+}
+
+/// Whether this is the program that the `copy` of pnpm starts. It can keep those of projects in the same store.
+priv fn starts(copy: str, program: str) -> bool needs { std.sys.Fs } {
+    let parts: Vec<str> = program.split(PROGRAMS)
+    ground.files.real("${ground.text.without_end(ground.files.real(copy), "/marketing-cli")}$PROGRAMS${parts[parts.len() - 1]}") == program
+}
+
+priv fn asked(program: str, args: [str]) -> str needs { std.sys.Process } { ground.programs.run(program, args, 30_000, .None).out }
+
+/// The same with the version that is out. Some package managers leave out a version of the last days when they are asked for
+/// `latest`, and put an older one there without a word. Asked for its number, they take it or say why not.
+pub fn Way.to(w: Way, latest: str) -> Way {
+    .{ command: exact(w.command, latest), words: [exact(word, latest) for word in w.words], folder: w.folder.clone(), why: w.why.clone(), copy: w.copy.clone() }
+}
+
+priv fn exact(text: str, latest: str) -> str { text.replace("@latest", "@$latest").replace("@^latest", "@^$latest").replace("@~latest", "@~$latest") }
+
+/// The version that is here now, whatever the command said. Empty when there is none.
+pub fn Way.version(w: Way) -> str needs { std.sys.Fs, std.sys.Process } {
+    let copy = if w.copy != "" { w.copy.clone() } else { of_pnpm() ?? "" }
+    core.shape.said(core.disk.json_or_null("$copy/package.json"), "version")
+}

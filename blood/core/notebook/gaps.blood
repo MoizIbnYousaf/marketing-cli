@@ -45,9 +45,16 @@ priv fn closed_to_search(w: core.site.walk.Walk, can_change: bool, today: str) -
     })
 }
 
-priv fn no_address(name: str, today: str) -> Found {
+priv fn no_address(name: str, can_change: bool, today: str) -> Found {
     let line = core.say.one_line(name, 40)
     let called = if may_stand(name) && line != "" { line } else { "your project" }
+    if can_change {
+        return .{
+            part: "page", verdict: .Missing, why: "The site in this folder has no public address that I know of.", costs: "Somebody who hears of $called has nowhere to go."
+            seen: .Nothing { looked: "a public address for $called, in this folder and in what you told me", url: .None, at: today.clone() }
+            offer: offer("page", "A public address for $called", .{ ours: "Get the site in this folder ready to go online, and show you where it can go.", needs: "You put it online and tell me its address.", minutes: 10.0 }, "Somebody who opens its address can say what it is for", "It is online already. Then I only need its address")
+        }
+    }
     .{
         part: "page", verdict: .Missing, why: "I found no page for $called.", costs: "Somebody who hears of it has nowhere to go."
         seen: .Nothing { looked: "an address for $called, in this folder and in what you told me", url: .None, at: today.clone() }
@@ -135,7 +142,7 @@ priv fn closed_to_assistants(w: core.site.walk.Walk, can_change: bool, today: st
 
 /// Every rule that is true, the gravest first, and one for each part.
 fn SiteSeen.gaps(s: SiteSeen, today: str) -> Vec<Found> {
-    let .Some(w) = s.walk else { return [no_address(s.name, today)] }
+    let .Some(w) = s.walk else { return [no_address(s.name, s.can_change, today)] }
     let faults = core.seo.find_faults(w)
     let out: Vec<Found> = []
     for one in [closed_to_search(w, s.can_change, today), dead_links(w, faults, s.can_change, today), one_name(w, faults, s.can_change, today), closed_to_assistants(w, s.can_change, today)] {

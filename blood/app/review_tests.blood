@@ -275,3 +275,30 @@ test "review keyboard shortcuts bind p to Pin instead of global PointAt" {
     on(mut s, .Review { what: .ClearMarks }, mut cmds)
     assert s.marks_for(1, "instagram").len() == 0
 }
+
+test "words that stood there before a refused yes stay with their card, and words about the next card with that one" {
+    for (before, after, is_back) in [("Half a line", "Half a line", true), ("", "Half a line", false), ("", "", true)] {
+        let s = review_fixture()
+        let cmds = ui.Cmds.new<Msg>()
+        let _ = s.typed.insert(REVIEW_FIELD.clone(), before.clone())
+        on(mut s, .Review { what: .Approve }, mut cmds)
+        let _ = s.typed.insert(REVIEW_FIELD.clone(), after.clone())
+        s.review_answered(1, false)
+        assert (s.review.active_post == .Some(1)) == is_back && s.typed.lookup(REVIEW_FIELD) == .Some(after.clone())
+    }
+}
+
+test "a yes that is kept stays counted, and one that is refused brings its card back" {
+    for is_kept in [true, false] {
+        let s = review_fixture()
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Review { what: .Approve }, mut cmds)
+        assert s.review.passed_count == 1
+        s.review_answered(1, is_kept)
+        assert s.review.passed_count == (if is_kept { 1 } else { 0 })
+        assert (s.review.active_post == .Some(1)) == !is_kept
+        // An answer that comes twice takes nothing back twice.
+        s.review_answered(1, false)
+        assert s.review.passed_count == (if is_kept { 1 } else { 0 })
+    }
+}

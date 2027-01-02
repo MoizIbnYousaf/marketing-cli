@@ -125,7 +125,7 @@ struct NewPost { post: str = "<the new text>", said: str = SAID }
 @derive(std.Json)
 struct NewWhom { @std.Json(rename: "for") whom: str = "<who it is for, in their words>", said: str = SAID }
 
-priv fn Known.source(k: Known) -> Source { if k.state is .Some(s) { s.source.clone() } else { Source {} } }
+priv fn Known.source(k: Known) -> Source { if k.state is .Some(s) { s.heard() } else { Source {} } }
 
 priv fn Known.begin(k: Known) -> core.next.Step {
     if k.lost {
@@ -134,16 +134,26 @@ priv fn Known.begin(k: Known) -> core.next.Step {
         return again
     }
     let unread: Option<str> = if k.state is .Some(s) && s.read is .None { s.source.url.clone() } else { .None }
-    if unread is .None && k.readable {
+    let why: Option<str> = if k.state is .Some(s) { s.unread.clone() } else { .None }
+    if why is .None && k.state is .Some(s) && (unread is .Some(_) || s.source.said is .Some(_)) {
+        let on = run(.Begin, "agent", START)
+        // Studio may show this while the first run still reads.
+        on.say = .Some("I read about your business first. Nothing goes out without your yes.")
+        on.do = ["Run the command. It goes on where somebody stopped"]
+        return on
+    }
+    if why is .None && k.readable {
         let read = run(.Begin, "agent", "mktg start . --json")
         read.say = .Some("I read your project first. Nothing goes out without your yes.")
         return read
     }
     let profile: Option<str> = if unread is .Some(url) { profile_place(url) } else { .None }
-    ask(.Begin, "Business", if profile is .Some(name) { cannot_read(name) } else if unread is .Some(_) { NOT_READABLE } else { WHAT_DO_YOU_SELL }, [
+    let next = ask(.Begin, "Business", if profile is .Some(name) { cannot_read(name) } else if unread is .Some(_) { NOT_READABLE } else { WHAT_DO_YOU_SELL }, [
         answer("I tell you now", "One sentence is enough", TELL, Words {})
         answer("I have a site", "I read it myself", TELL, Words { said: "<its address>" })
     ])
+    if unread is .Some(url) && why is .Some(reason) && reason != "" { next.say = .Some(tried(url, reason)) }
+    next
 }
 /// "Instagram" for the address of a profile there: such a page shows nothing to a program.
 fn profile_place(address: str) -> Option<str> {
@@ -181,7 +191,8 @@ priv fn Known.write_post(k: Known) -> str {
 
 priv fn Known.brand(k: Known) -> core.next.Step {
     let next = run(.Brand, "agent", BRAND)
-    next.say = .Some(first_look(k.card, k.source(), k.worth_fixing, k.has_posts))
+    let problem: Option<str> = if k.state is .Some(s) && s.read is .Some(r) { r.site_problem.clone() } else { .None }
+    next.say = .Some(first_look(k.card, k.source(), k.worth_fixing, k.has_posts, problem))
     next.do = ["Say the lines above now", if k.has_words { READ_WORDS } else { NO_WORDS }, "Fill in every <...>. End each line with (from: <where>) or (guess: <why>)"]
     if !k.has_posts { next.do.push(k.write_post()) }
     if k.said_goal is .Some(goal) { next.do.push("The goal in their own words: \"$goal\"") }
@@ -274,7 +285,7 @@ priv fn Known.where_to(k: Known, post: PostNow, say: Option<str>) -> core.next.S
     let places = places_to_ask(k.connected, not, by_hand)
     let answers: Vec<core.next.Answer> = []
     for p in places {
-        let means = if k.connected.contains(p.id) { "I post it for you" } else { match p.road { .Window => "It opens with the post in it", .ByHand => "You paste it, four presses", .Direct => "One press, then I post it" } }
+        let means = if k.connected.contains(p.id) { "I post it for you" } else { match p.road { .Window => "It opens with the post in it", .ByHand => "You paste it, ${core.by_hand.count(p.id)} presses", .Direct => "One press, then I post it" } }
         answers.push(post.reply(p.name, means, p.id))
     }
     answers.push(if by_hand { post.reply("It is up already", "On a door, or in a chat", "out") } else { post.reply("I post by hand", "In a chat, or on paper", "by-hand") })

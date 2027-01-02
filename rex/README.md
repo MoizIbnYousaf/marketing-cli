@@ -1,6 +1,6 @@
 # Marketing Studio for Rex
 
-Open full-pixel Retina Marketing Studio directly inside Rex. On Rex 1.1+ (API rev 64-69), `mktg rex-plugin` runs as a lean, zero-proxy compiled Blood supervisor (`com.moiz.mktg`) that launches `studio --rex-block` and hands the authenticated `rex.data.terminal` Unix socket straight to `studio` via `SCM_RIGHTS` (`sendmsg`), so zero pixel bytes ever pass through the supervisor.
+Open full-pixel Retina Marketing Studio directly inside Rex. On Rex 1.1+ (API rev 64-77), `mktg rex-plugin` runs as a lean, zero-proxy compiled Blood supervisor (`com.moiz.mktg`) that launches `studio --rex-block` and hands the authenticated `rex.data.terminal` Unix socket straight to `studio` via `SCM_RIGHTS` (`sendmsg`), so zero pixel bytes ever pass through the supervisor.
 
 On Rex 1.0.1 (API rev 31), `rex/mktg.lua` automatically falls back to `mktg studio --rex --project <dir>` with `shell = "none", login = false` so existing sessions and trusted resume rules continue working cleanly with zero config errors. Note that `rex capture` reads only VT text and omits Kitty Graphics pixel planes, so an empty VT capture on a full-pixel Studio pane does not mean Studio failed to render (check `rex block call -b <id> status`, `mktg cmo who --json`, or `GET /api/health` instead).
 
@@ -34,12 +34,24 @@ mktg setup-rex --dry-run --json --fields blocked,changed,links,checked,module,sn
 - The installer leaves `init.lua` untouched, including a symlink to managed dotfiles. If setup returns a nonempty snippet, put exactly that line in the config you manage (`require("mktg")`).
 - Run `rex config check --json` and inspect `diagnostics`. It must be empty.
 
+## Remove it
+
+Delete the line `require("mktg")` from your `init.lua` first, because it asks for a file that will be gone. Then delete the four links that `mktg setup-rex` made:
+
+```sh
+rm ~/.config/rex/mktg.lua ~/.config/rex/mktg_radar.lua ~/.local/bin/mktg-radar ~/.local/bin/mktg-radar-open
+rex config check --json
+```
+
+The first two are in `MKTG_REX_CONFIG_DIR`, and the last two in `MKTG_INSTALL_DIR`, if you set them when you ran it. `mktg setup-rex --dry-run --json --fields links` names all four places.
+
 ## Compatibility
 
 | Verified Rex server | Registered actions and blocks |
 | --- | --- |
 | 1.0.1, API 31 | Palette actions launch full-pixel `mktg studio --rex` panes with `shell = "none", login = false` and trusted resume rules. The `if rex.plugin` guard keeps config clean with zero errors. |
 | 1.1.0-preview.4, API 69 | All palette actions plus compiled Blood external plugin `com.moiz.mktg` (`mktg rex-plugin`) serving unified full-pixel `com.moiz.mktg.studio` and detached `com.moiz.mktg.door`. |
+| 1.1.0-preview.5, API 72 to 77 | The same. The plugin speaks the newest revision that both know, so it also runs on a later Rex that still speaks 77. |
 
 ## Command Palette Actions
 

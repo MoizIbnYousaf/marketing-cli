@@ -66,6 +66,10 @@ pub struct ReviewState {
     active_post: Option<u64> = .None
     left_pile: Vec<u64> = []
     passed_count: u64 = 0
+    /// Counted as passed before Studio has answered. What it refuses is taken back.
+    passing: Vec<u64> = []
+    /// What stood in the field when they gave the last yes.
+    passing_words: str = ""
     piled_count: u64 = 0
     marks: Vec<Markup> = []
     next_mark_id: u64 = 1

@@ -35,6 +35,8 @@ const probeBinary = () => {
   });
   if (result.error) return { ok: false, detail: result.error.message };
   if (result.status !== 0) {
+    const ours = (result.stderr || "").split(/\r?\n/).filter((line) => line.startsWith("mktg: "));
+    if (ours.length > 0) return { ok: false, ours };
     const firstLine = `${result.stderr || ""}\n${result.stdout || ""}`
       .split(/\r?\n/)
       .map((line) => line.trim())
@@ -45,7 +47,13 @@ const probeBinary = () => {
   return { ok: true, detail: (result.stdout || "").trim() };
 };
 
-const describeMissingBinary = (detail) => {
+const describeMissingBinary = ({ detail, ours }) => {
+  // The launcher said why and what to do.
+  if (ours) {
+    for (const line of ours) log(line.slice("mktg: ".length));
+    log("once `mktg --version` succeeds, run `mktg update --plugins` to connect your agent apps.");
+    return;
+  }
   const target = `${process.platform}-${process.arch}`;
   log(`native mktg binary is not ready for ${target} (${detail}).`);
   log(`install directly with \`curl -fsSL https://www.marketing-cli.com/install.sh | sh\` or download an archive from ${RELEASES_URL}.`);
@@ -69,7 +77,7 @@ if (isGlobalInstall) {
     if (probe.ok) {
       describeNextStep(findHome());
     } else {
-      describeMissingBinary(probe.detail);
+      describeMissingBinary(probe);
     }
   } catch (error) {
     // An install must never fail because of this message.

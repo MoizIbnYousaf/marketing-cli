@@ -49,10 +49,10 @@ priv fn Setup.problems(s: Setup) -> Vec<str> needs { ground.text.Icu } {
         if letters < 12 || letters > 300 { out.push("\"${ground.text.first_units(q.text, 60)}\" must be a whole question of 12 to 300 letters") }
         let names_us = !us.within(q.text).is_empty()
         if names_us && q.stage != .Check { out.push("\"${q.text}\" names $name, so its stage must be check. A buyer who already says your name cannot show whether AI recommends you") }
-        if !names_us && q.stage == .Check { out.push("\"${q.text}\" is a check, so it must name $name") }
+        if !names_us && q.stage == .Check { out.push("\"${q.text}\" is a check, so it must name $name or one of its aliases, as they are written") }
     }
     let stands: Vec<(str, str)> = []
-    for b in s.everyone() { for one in b.spellings() { stands.push((ground.text.lower(one), b.name.clone())) } }
+    for b in s.everyone() { for one in b.spellings() { stands.push((as_one(one), b.name.clone())) } }
     for i in 0..stands.len() {
         for later in i + 1..stands.len() { if stands[later].0 == stands[i].0 && stands[later].1 != stands[i].1 { out.push("\"${stands[i].0}\" stands for two brands"); break } }
     }
@@ -175,8 +175,8 @@ priv fn following(p: Program, input: std.json.Value) -> Program needs { ground.t
     let .Some(setup) = p.agreed.clone() else { fail not_agreed() }
     let f = core.fields.of(input)
     let rival = read_brand(mut f)
-    let name = ground.text.lower(rival.name)
-    for b in setup.everyone() { if ground.text.lower(b.name) == name || (b.domain != "" && b.domain == rival.domain) { f.found.push("${b.name} is followed already"); break } }
+    let name = as_one(rival.name)
+    for b in setup.everyone() { if as_one(b.name) == name || (b.domain != "" && b.domain == rival.domain) { f.found.push("${b.name} is followed already"); break } }
     f.finish([])?
     let out = p.clone()
     setup.competitors.push(rival.clone())

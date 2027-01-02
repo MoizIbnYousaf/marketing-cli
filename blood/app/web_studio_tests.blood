@@ -254,3 +254,313 @@ test "BrowserSession suppresses duplicate CtrlClick immediately following StageU
         assert after_click == after_up
     }
 }
+
+priv fn slot_of(sess: BrowserSession, is_it: |WebMsg| -> bool) -> u32 {
+    for at in 0u32..2_000u32 { if sess.live.rec.binding_at(at) is .Some((msg, _)) && is_it(msg) { return at } }
+    std.u32.MAX
+}
+
+/// One more frame of the tab, as an event brings it. Says what the browser was told to do.
+priv fn next_frame(mut sess: BrowserSession, portals: WebPortals) {
+    sess.scene.invalidate()
+    let _ = step_web_frame(mut sess.scene, sess.studio, mut sess.shell, sess.metrics)
+    let v = sess.live.rec.begin_view()
+    paint_frame_to_view(mut sess.shell, mut sess.scene, sess.metrics, sess.studio.look, sess.img_urls, portals, mut v)
+    sess.live.ops.clear()
+    sess.live.rec.update_noted(move v, mut sess.live.ops)
+}
+
+priv fn tab_with_post(path: str) -> BrowserSession needs { std.sys.Clock, std.sys.Fs } {
+    let env = server.browser.Env { project: "/tmp/synth-project", port: 3001u16, native_open: false, said_now: 0u64 }
+    let sess = BrowserSession.open("s-tab", env, path, 1200.0, 800.0, .LockedDay, 1_000u64)
+    sess.studio.home.project = Project { name: "Acme Studio", root: .None, awake: [] }
+    sess.studio.home.has_posts = true
+    sess.studio.home.has_rules = true
+    sess.studio.home.posts = [sample_post(7u64, "Review me", "Tighten this draft."), sample_post(8u64, "And me", "Another draft.")]
+    sess.studio.lay_out()
+    sess
+}
+
+test "what is typed in a tab is not written back into its field, and a field can be emptied" {
+    provide { std.sys.Host } {
+        let sess = tab_with_post("/review")
+        next_frame(mut sess, WebPortals {})
+        let fid = review_input_id().bits
+        let at = slot_of(sess, { m => m == .FieldInput { id: fid } })
+        let keys = slot_of(sess, { m => m == .FieldKeyDown { id: fid } })
+        for typed in ["Hello world", "Hello bworld"] {
+            // The answer to the key comes when the browser already holds the next letter.
+            sess.apply_event(BrowserEventIn { sid: "s-tab", kind: "slot", slot: keys, payload: "b\t\t0\t0\t0" }, 2_000u64)
+            next_frame(mut sess, WebPortals {})
+            assert sess.live.ops.count_opcode(web.OP_SET_PROP_STR) == 0u32
+            sess.apply_event(BrowserEventIn { sid: "s-tab", kind: "slot", slot: at, payload: typed.clone() }, 3_000u64)
+            next_frame(mut sess, WebPortals {})
+            assert sess.studio.typed.lookup(REVIEW_FIELD) == .Some(typed.clone())
+            assert sess.live.ops.count_opcode(web.OP_SET_PROP_STR) == 0u32
+        }
+        sess.apply_event(BrowserEventIn { sid: "s-tab", kind: "slot", slot: at, payload: "" }, 4_000u64)
+        next_frame(mut sess, WebPortals {})
+        assert (sess.studio.typed.lookup(REVIEW_FIELD) ?? "").is_empty()
+        assert sess.live.ops.count_opcode(web.OP_SET_PROP_STR) == 0u32
+        // What Studio itself puts there is written.
+        sess.studio.typed.insert(REVIEW_FIELD.clone(), "From Studio")
+        next_frame(mut sess, WebPortals {})
+        assert sess.live.ops.count_opcode(web.OP_SET_PROP_STR) == 1u32
+    }
+}
+
+test "a yes in the Review of a tab counts nothing, keeps its card and shows the way to the terminal" {
+    provide { std.sys.Host } {
+        let env = server.browser.Env { project: "/tmp/synth-project", port: 3001u16, native_open: false, said_now: 0u64 }
+        let sess = tab_with_post("/review")
+        next_frame(mut sess, WebPortals {})
+        let .Some((approve, x, y)) = button_named(sess, "Approve") else { assert false; return }
+        let (down, up) = (slot_of(sess, { m => m == .StageDown }), slot_of(sess, { m => m == .StageUp }))
+        let at = "$x,$y,0,1,0,0,0,0"
+        sess.apply_event(BrowserEventIn { sid: "s-tab", kind: "slot", slot: down, payload: at.clone() }, 10_000_000u64)
+        sess.apply_event(BrowserEventIn { sid: "s-tab", kind: "slot", slot: up, payload: at }, 20_000_000u64)
+        let asked = false
+        sess.sync_hand_over(env, { _c => asked = true; .None })
+        next_frame(mut sess, WebPortals { handoff: sess.handoff.clone() })
+        assert !asked
+        assert sess.studio.review.passed_count == 0 && sess.studio.review.passing.is_empty()
+        assert sess.studio.review_active_post() is .Some(p) && p.id == 7
+        // The click that a browser sends after the press does not take the dialog away.
+        let click = slot_of(sess, { m => if m is .CtrlClick { id, .. } { id == approve } else { false } })
+        sess.apply_event(BrowserEventIn { sid: "s-tab", kind: "slot", slot: click, payload: "" }, 25_000_000u64)
+        assert sess.handoff is .Some(h) && h.native_cmd == "mktg studio --page /posts/7"
+    }
+}
+
+test "one press on Save that is refused stores nothing, although the line about it moves the button" {
+    provide { std.sys.Host } {
+        let sess = tab_with_post("/")
+        sess.studio.home.lead = .Some(Lead { cmo: .None, agents: [] })
+        sess.studio.desk.draft = .Some(Draft { post: 7, platform: "x", text: "Mine", rev: 1 })
+        sess.apply_event(BrowserEventIn { sid: "s-tab", kind: "resize", w: 1200, h: 1400 }, 5_000_000u64)
+        next_frame(mut sess, WebPortals {})
+        let .Some((save, x, y)) = button_named(sess, "Save") else { assert false; return }
+        let (down, up) = (slot_of(sess, { m => m == .StageDown }), slot_of(sess, { m => m == .StageUp }))
+        let click = slot_of(sess, { m => if m is .CtrlClick { id, .. } { id == save } else { false } })
+        let at = "$x,$y,0,1,0,0,0,0"
+        sess.apply_event(BrowserEventIn { sid: "s-tab", kind: "slot", slot: down, payload: at.clone() }, 10_000_000u64)
+        sess.apply_event(BrowserEventIn { sid: "s-tab", kind: "slot", slot: up, payload: at.clone() }, 20_000_000u64)
+        // The agent has changed the post meanwhile.
+        assert sess.studio.decided.len() == 1
+        let first = sess.studio.decided[0].what.clone()
+        sess.studio.decided = []
+        sess.studio.did(first, .Changed, .None)
+        sess.studio.home.posts[0].rev = 2u64
+        next_frame(mut sess, WebPortals {})
+        let .Some((_, _, now_y)) = button_named(sess, "Save") else { assert false; return }
+        assert now_y > y
+        sess.apply_event(BrowserEventIn { sid: "s-tab", kind: "slot", slot: click, payload: "" }, 25_000_000u64)
+        assert sess.studio.decided.is_empty()
+        // A press of its own saves again.
+        sess.apply_event(BrowserEventIn { sid: "s-tab", kind: "slot", slot: click, payload: "" }, 900_000_000u64)
+        assert sess.studio.decided.len() == 1
+    }
+}
+
+test "words for a post with a yes stay in the editor of a tab, and the way to the terminal comes" {
+    provide { std.sys.Host } {
+        let env = server.browser.Env { project: "/tmp/synth-project", port: 3001u16, native_open: false, said_now: 0u64 }
+        let sess = tab_with_post("/posts/7")
+        sess.studio.home.posts[0].status = .Scheduled
+        sess.studio.desk.draft = .Some(Draft { post: 7, platform: "x", text: "Mine", rev: 1 })
+        let portals = sess.build_portals(Seats { words: .Some(ui.engine.SurfacePlacement { slot_id: 2, rect: ui.Rect { x: 0.0, y: 0.0, w: 300.0, h: 100.0 }, radii: ui.CornerRadii.zero(), clip: ui.Rect.zero(), visible: true, overlay: false }) })
+        next_frame(mut sess, portals)
+        let keys = slot_of(sess, { m => m == .EditorKeyDown })
+        sess.apply_event(BrowserEventIn { sid: "s-tab", kind: "slot", slot: keys, payload: "Enter\t\t${web.MOD_META}\t0\t0" }, 2_000u64)
+        assert sess.studio.decided.len() == 1
+        let asked = false
+        sess.sync_hand_over(env, { _c => asked = true; .None })
+        assert !asked && sess.handoff is .Some(h) && h.action == "post.words" && h.native_cmd == "mktg studio --page /posts/7"
+        // Escape is heard by the editor first, then by the page.
+        sess.apply_event(BrowserEventIn { sid: "s-tab", kind: "slot", slot: keys, payload: "Escape\t\t0\t0\t0" }, 3_000u64)
+        sess.apply_event(BrowserEventIn { sid: "s-tab", kind: "keydown", payload: "Escape\t\t0\t0\t0" }, 3_000u64)
+        assert sess.handoff is .None && sess.studio.desk.draft is .Some(d) && d.text == "Mine"
+    }
+}
+
+test "the date box of a tab shows and takes the hour of the person's own clock, and a press in it stays in it" {
+    provide { std.sys.Host } {
+        let sess = tab_with_post("/")
+        sess.studio.home.lead = .Some(Lead { cmo: .None, agents: [] })
+        sess.studio.clock = Clock { now: std.time.parse_rfc3339("2026-12-23T14:30:00Z")?, zone: time.TimeZone.fixed(-18_000, "EST") }
+        sess.studio.home.posts[0].due_at = .Some("2027-02-03T14:30:00.000Z")
+        sess.studio.decided = []
+        next_frame(mut sess, WebPortals {})
+        let .Some((_, x, y)) = button_named(sess, "Skip") else { assert false; return }
+        sess.studio.picks_day = .Some(7)
+        let place = ui.engine.SurfacePlacement { slot_id: PICKED, rect: ui.Rect { x: x.to_f32(), y: y.to_f32() - 40.0, w: 20.0, h: 20.0 }, radii: ui.CornerRadii.zero(), clip: ui.Rect.zero(), visible: true, overlay: false }
+        let portals = sess.build_portals(Seats { day: .Some(place) })
+        assert portals.date_value == .Some("2027-02-03T09:30")
+        next_frame(mut sess, portals)
+        // A browser gives the press to the first one around it that listens, which is the box.
+        let (box, change, apply) = (slot_of(sess, { m => m == .BoxPress }), slot_of(sess, { m => m == .DateChange }), slot_of(sess, { m => m == .DateApply }))
+        for _ in 0..2 { sess.apply_event(BrowserEventIn { sid: "s-tab", kind: "slot", slot: box, payload: "$x,$y,0,1,0,0,0,0" }, 2_000u64) }
+        assert sess.studio.decided.is_empty() && sess.studio.picks_day == .Some(7)
+        // An "a" in it is for AM, and an arrow is another hour.
+        sess.studio.desk.has_keys = .Some(7)
+        for key in ["a", "ArrowUp", "ArrowDown"] { sess.apply_event(BrowserEventIn { sid: "s-tab", kind: "keydown", payload: "$key\t\t0\t0\t0" }, 2_500u64) }
+        assert sess.studio.decided.is_empty() && sess.studio.picks_day == .Some(7)
+        sess.apply_event(BrowserEventIn { sid: "s-tab", kind: "slot", slot: change, payload: "2027-02-04T10:30" }, 3_000u64)
+        sess.apply_event(BrowserEventIn { sid: "s-tab", kind: "slot", slot: apply, payload: "" }, 4_000u64)
+        assert sess.studio.decided.len() == 1 && sess.studio.decided[0].what == .Move { post: 7, due_at: "2027-02-04T15:30:00Z" }
+        sess.studio.picks_day = .Some(7)
+        sess.apply_event(BrowserEventIn { sid: "s-tab", kind: "keydown", payload: "Escape\t\t0\t0\t0" }, 5_000u64)
+        assert sess.studio.picks_day is .None && sess.studio.decided.len() == 1
+        // What is no date changes nothing.
+        assert sess.studio.clock.from_box("") is .None && sess.studio.clock.from_box("2027-02-30T10:30") is .None
+    }
+}
+
+/// The button that a screen reader calls `name`, and where its middle is.
+priv fn button_named(sess: BrowserSession, name: str) -> Option<(u64, i32, i32)> {
+    let page = sess.live.rec.current
+    for a in page.attrs {
+        if a.name != "aria-label" || a.val != name { continue }
+        for b in page.bindings { if b.node == a.node && b.msg is .CtrlClick { id, cx, cy } { return .Some((id, cx, cy)) } }
+    }
+    .None
+}
+
+test "looking at a page in a tab is refused by nobody and told to nobody" {
+    provide { std.sys.Host } {
+        let env = server.browser.Env { project: "/tmp/synth-project", port: 3001u16, native_open: false, said_now: 0u64 }
+        let sess = tab_with_post("/brand")
+        sess.studio.decided = []
+        sess.studio.decide(.Seen { of: "brand", only: .None, text: .None }, .None)
+        sess.studio.decide(.MadeSeen { id: "a", version: "1" }, .None)
+        let asked = false
+        sess.sync_hand_over(env, { _c => asked = true; .None })
+        assert !asked && sess.handoff is .None && sess.studio.told is .None
+        assert sess.studio.decided.is_empty()
+    }
+}
+
+/// As [[tab_with_post]], in a browser that Studio opened itself.
+priv fn theirs(path: str) -> (BrowserSession, server.browser.Env) needs { std.sys.Clock, std.sys.Fs } {
+    let env = server.browser.Env { project: "/tmp/synth-project", port: 3001u16, native_open: false, said_now: 0u64, is_yours: true }
+    let sess = tab_with_post(path)
+    let _ = sess.sync_who(env)
+    sess.studio.decided = []
+    (move sess, env)
+}
+
+test "in their own browser the person decides, and only a key stays out" {
+    provide { std.sys.Host } {
+        let (sess, env) = theirs("/posts/7")
+        sess.studio.home.posts[0].status = .Scheduled
+        sess.studio.decide(.Seen { of: "brand", only: .None, text: .None }, .None)
+        sess.studio.decide(.Approve { post: 8, rev: 1, goes_out: [], as_it_is: false }, .None)
+        sess.studio.decide(.Move { post: 7, due_at: "2027-02-04T15:30:00Z" }, .None)
+        sess.studio.decide(.Rule { platform: "linkedin", per_day: 2 }, .None)
+        let went: Vec<str> = []
+        sess.sync_hand_over(env, { c => if c.wish is .Do { action, .. } { went.push(action.clone()) }; .Some(http.Response.text(200, "{\"ok\":true,\"data\":{}}")) })
+        assert went == ["changes.seen", "post.approve", "post.move", "rule.auto"] && sess.handoff is .None
+
+        for secret in [Decision.Key { env: "OPENAI_API_KEY", value: "made up" }, Decision.ConnectBy { place: "telegram", values: [("token", "made up")] }] {
+            sess.studio.decided = []
+            sess.handoff = .None
+            sess.studio.decide(secret.clone(), .None)
+            let asked = false
+            sess.sync_hand_over(server.browser.Env { can_connect: true, ..env.clone() }, { _c => asked = true; .None })
+            assert !asked && sess.handoff is .Some(h) && h.why.contains("a key or a password") && !h.can_connect && h.native_cmd == "mktg studio --page /posts/7"
+        }
+    }
+}
+
+test "the card connects the browser where a page can be opened, and is the one of the terminal where none can" {
+    provide { std.sys.Host } {
+        let sess = tab_with_post("/posts/7")
+        let env = server.browser.Env { project: "/tmp/synth-project", port: 3001u16, native_open: false, said_now: 0u64, can_connect: true }
+        let _ = sess.sync_who(env)
+        sess.studio.decided = []
+        sess.studio.decide(.Approve { post: 7, rev: 1, goes_out: [], as_it_is: false }, .None)
+        sess.sync_hand_over(env, { _c => .None })
+        next_frame(mut sess, WebPortals { handoff: sess.handoff.clone() })
+        let html = sess.live.rec.current.render_html(.Static)
+        assert html.contains("Connect this browser first") && html.contains("Only you can say yes") && html.contains("mktg studio --page /posts/7") && !html.contains("Finish this in terminal")
+
+        let press = slot_of(sess, { m => m == .Connect })
+        sess.apply_event(BrowserEventIn { sid: "s-tab", kind: "slot", slot: press }, 2_000u64)
+        let pages: Vec<str> = []
+        sess.sync_connect(env, { page => pages.push(page.clone()); true })
+        // One press is one page, and what was refused is not done by itself.
+        sess.sync_connect(env, { page => pages.push(page.clone()); true })
+        assert pages == ["/posts/7"] && sess.studio.decided.is_empty()
+        next_frame(mut sess, WebPortals { handoff: sess.handoff.clone() })
+        let after = sess.live.rec.current.render_html(.Static)
+        assert after.contains("A connected page opened") && after.contains("You can close this page") && !after.contains("mktg studio")
+
+        // It was the same browser, so this page is connected too.
+        assert sess.sync_who(server.browser.Env { is_yours: true, can_connect: false, ..env.clone() }) && !sess.studio.is_tab && sess.handoff is .None && sess.studio.told is .Some(t) && t.text == CONNECTED
+        // After a new start it is not any more.
+        assert sess.sync_who(env) && sess.studio.is_tab && !sess.sync_who(env)
+
+        // Nothing could be opened.
+        sess.studio.to_connect = true
+        sess.sync_connect(env, { _page => false })
+        next_frame(mut sess, WebPortals { handoff: sess.handoff.clone() })
+        assert sess.live.rec.current.render_html(.Static).contains("Finish this in terminal or native Studio")
+    }
+}
+
+test "every page has a name that nobody guesses" {
+    provide { std.sys.Host, std.os.Libc, ground.hash.CommonCrypto, Sizes } {
+        let env = server.browser.Env { project: "/tmp/synth-project", port: 3001u16, native_open: false, said_now: 0u64 }
+        provide { BrowserStudioHost } {
+            let names: Vec<str> = []
+            for _ in 0..2 {
+                let html = server.browser.Host.render_page(env, "/", "", "localhost:3001", { _c => .None }).body.as_bytes()
+                let text = std.text.from_utf8_lossy(html)
+                let at = (text.find("data-bw-state=\"") ?? 0) + 15
+                let state = text[at..at + 40].clone()
+                names.push((state.split("|"))[0].clone())
+            }
+            assert names[0].len() == 32 && names[1].len() == 32 && names[0] != names[1]
+        }
+    }
+}
+
+test "a tab has no field that seems to reach the CMO, and says where they can talk" {
+    provide { std.sys.Host } {
+        let sess = tab_with_post("/")
+        sess.studio.home.lead = .Some(Lead { cmo: .None, agents: [] })
+        let in_tab = all_said(sess.studio, 1200.0)
+        assert in_tab.contains("You cannot chat with your CMO from this browser tab.") && in_tab.contains("mktg studio --rex")
+        assert !in_tab.contains("Tell your CMO something") && !in_tab.contains("Add a picture") && !in_tab.contains("Point at something") && !in_tab.contains("wait")
+        sess.studio.can_connect = true
+        let could = all_said(sess.studio, 1200.0)
+        assert could.contains("Connect this browser to talk with your CMO here.") && could.contains(CONNECT) && could.contains("mktg studio --rex") && !could.contains("You cannot chat")
+        sess.studio.is_tab = false
+        let here = all_said(sess.studio, 1200.0)
+        assert here.contains("Tell your CMO something") && !here.contains(CONNECT)
+    }
+}
+
+test "only pages on the web open in a new tab" {
+    for url in ["https://treg.to/a", "HTTP://a.example", "/api/results/analytics?format=csv"] { assert opens_in_a_tab(url) }
+    for url in ["", "mailto:a@b.example", "javascript:alert(1)", "file:///etc/hosts", "//evil.example", "data:text/html,x"] { assert !opens_in_a_tab(url) }
+}
+
+test "an outside link is a real link that gives the page no way back" {
+    provide { std.sys.Host } {
+        let s = Studio.from_opening(Opening { light: .Some(.Night), wide: 1200.0, high: 800.0 })
+        s.reduce_motion = true
+        s.is_tab = true
+        s.tell("There it is.", .Some(Press { name: "Open it", msg: .Browse { url: "https://treg.to/a" } }), false)
+        s.lay_out()
+        let scene = ui.Scene.open<Msg>(2_000, 1200.0, 800.0)
+        scene.prefer(.Instant)
+        let sh = WebShell.new(ui.tokens.Theme.Dark)
+        let metrics = web_font_metrics()
+        let _ = step_web_frame(mut scene, s, mut sh, metrics)
+        let v = web.View.new<WebMsg>()
+        paint_frame_to_view(mut sh, mut scene, metrics, s.look, Map.new<u32, str>(), WebPortals {}, mut v)
+        let html = v.render_html(.Static)
+        assert html.contains("<a href=\"https://treg.to/a\" ") && html.contains("target=\"_blank\" rel=\"noopener noreferrer\"")
+    }
+}

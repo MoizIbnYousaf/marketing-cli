@@ -9,13 +9,34 @@ pub struct Missing { pub skills: Vec<str> = [], pub brand_files: Vec<str> = [], 
 @derive(std.Json)
 pub struct Status { pub satisfied: bool = false, pub missing: Missing = .{}, pub remediation: Vec<str> = [] }
 
-/// How to get the programs that skills call.
+/// The programs that skills call, and how to get each. Empty: the computer has its own way, see [[get]].
 pub const PROGRAMS: [(str, str); 11] = [
-    ("gws", "npm i -g @googleworkspace/cli"), ("firecrawl", "npm install -g firecrawl-cli@latest && firecrawl login --browser"), ("playwright-cli", "npm i -g @playwright/cli"), ("ffmpeg", "brew install ffmpeg")
-    ("remotion", "Install official Remotion plugin: https://remotion.dev/plugins"), ("whisper-cpp", "brew install whisper-cpp"), ("yt-dlp", "brew install yt-dlp")
-    ("summarize", "npm i -g @steipete/summarize"), ("gh", "brew install gh"), ("higgsfield", "npm i -g @higgsfield/cli && higgsfield auth login")
-    ("tesseract", "brew install tesseract")
+    ("gws", "npm i -g @googleworkspace/cli"), ("firecrawl", "npm install -g firecrawl-cli@latest && firecrawl login --browser"), ("playwright-cli", "npm i -g @playwright/cli"), ("ffmpeg", "")
+    ("remotion", "Install official Remotion plugin: https://remotion.dev/plugins"), ("whisper-cli", ""), ("yt-dlp", "")
+    ("summarize", "npm i -g @steipete/summarize"), ("gh", ""), ("higgsfield", "npm i -g @higgsfield/cli && higgsfield auth login")
+    ("tesseract", "")
 ]
+/// The package of each in Homebrew, in Debian and Ubuntu, and in Fedora, which may have none. Then where to get it without one.
+const PACKAGES: [(str, str, str, str, str); 5] = [
+    ("ffmpeg", "ffmpeg", "ffmpeg", "ffmpeg-free", "https://ffmpeg.org/download.html"), ("whisper-cli", "whisper-cpp", "", "", "https://github.com/ggml-org/whisper.cpp"), ("yt-dlp", "yt-dlp", "yt-dlp", "yt-dlp", "https://github.com/yt-dlp/yt-dlp/wiki/Installation")
+    ("gh", "gh", "gh", "gh", "https://github.com/cli/cli#installation"), ("tesseract", "tesseract", "tesseract-ocr", "tesseract", "https://tesseract-ocr.github.io/tessdoc/Installation.html")
+]
+
+/// How to get this program on this computer.
+pub fn get(program: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    for (name, how) in PROGRAMS { if name == program && how != "" { return how.clone() } }
+    got_with(program, if std.os.macos() { "brew" } else { for one in ["apt-get", "dnf", "brew"] { if has_program(one) { break one.clone() } } else { "" } })
+}
+priv fn got_with(program: str, manager: str) -> str {
+    for (name, brew, apt, dnf, page) in PACKAGES {
+        if name != program { continue }
+        return match manager {
+            "brew" => "brew install $brew", "apt-get" if apt != "" => "sudo apt-get install -y $apt", "dnf" if dnf != "" => "sudo dnf install -y $dnf"
+            _ => "Get it at $page"
+        }
+    }
+    "See mktg doctor"
+}
 
 pub fn of(name: str, r: core.skills.Registry, apps: core.skills.Finder, services: [core.catalogs.Service], root: str) -> Status
     needs { ground.hash.CommonCrypto, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { core.Refusal }
@@ -46,7 +67,7 @@ pub fn of(name: str, r: core.skills.Registry, apps: core.skills.Finder, services
     for tool in core.shape.texts(entry, "tools") {
         if has_program(tool) || s.missing.tools.contains(tool) { continue }
         s.missing.tools.push(tool.clone())
-        s.remediation.push(for (program, how) in PROGRAMS { if program == tool { break "Install $tool: $how" } } else { "Install $tool (see mktg doctor)" })
+        s.remediation.push("Install $tool: ${get(tool)}")
     }
     for c in ours {
         let missing = c.missing()

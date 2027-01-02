@@ -1,0 +1,10 @@
+namespace core.ready
+
+test "each computer is told its own way to a program" {
+    assert got_with("ffmpeg", "brew") == "brew install ffmpeg" && got_with("whisper-cli", "brew") == "brew install whisper-cpp"
+    assert got_with("tesseract", "apt-get") == "sudo apt-get install -y tesseract-ocr" && got_with("ffmpeg", "dnf") == "sudo dnf install -y ffmpeg-free"
+    // Debian has no whisper.cpp, and a small Linux may have neither of the two.
+    assert got_with("whisper-cli", "apt-get") == "Get it at https://github.com/ggml-org/whisper.cpp" && got_with("gh", "").starts_with("Get it at https://")
+    // Nobody is left without an answer.
+    for (name, how) in PROGRAMS { assert how != "" || got_with(name, "brew").starts_with("brew install ") }
+}

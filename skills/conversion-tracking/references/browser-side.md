@@ -79,14 +79,14 @@ gtag('set', 'user_data', {
 
 ### The GTM route and the recipe system
 
-With GTM installed, prefer importing a prebuilt container over hand-building tags. This skill ships importable recipes for 22 form and booking tools, 4 universal patterns, and 6 destinations:
+With GTM installed, prefer importing a prebuilt container over hand-building tags. This skill ships importable recipes for 7 form and booking tools, 4 universal patterns, and 6 destinations:
 
 ```
-python3 ../scripts/build_recipe.py --tool gravity-forms --send google-ads \
+python3 ../scripts/build_recipe.py --tool hubspot-forms --send google-ads \
     --conversion-id 123456789 --conversion-label AbCdEfGhIj -o import-me.json
 ```
 
-The output file bundles the tool's detection listener, a custom event trigger on the canonical dataLayer event, a Conversion Linker, and the destination's conversion tag, all wired. Import it in GTM (Admin, then Import Container, choose the existing workspace, choose **Merge** with rename), review the preview diff, test in Preview mode, then publish. Tool slugs and event names are in `../assets/gtm-recipes/event-map.json`; the step-by-step walkthrough with expected outputs and failure modes is in `google-ads.md` Part A.
+The output file bundles the tool's detection listener, a custom event trigger on the canonical dataLayer event, a Conversion Linker, and the destination's conversion tag, all wired. Import it in GTM (Admin, then Import Container, choose the existing workspace, choose **Merge** with rename), review the preview diff, test in Preview mode, then publish. All 11 slugs and their event names are in `../assets/gtm-recipes/event-map.json`; for a tool that is not there, use `thank-you-page` or `generic-ajax-form`, or write a listener with `conversion-moments.md`; the step-by-step walkthrough with expected outputs and failure modes is in `google-ads.md` Part A.
 
 Without GTM, paste the tool's detection snippet from `../assets/snippets/` into the site head via the platform's custom code setting, then wire the platform tag to the dataLayer event it pushes.
 
@@ -329,7 +329,7 @@ Pick 1 path. Path A when the site runs Google Tag Manager, Path B when it does n
 
 **Step 5 (Path A): Preview, test, publish**
 - **Goal.** Prove the GA4 event fires on a real submission before going live.
-- **Do this.** Click Preview in GTM, connect to the page carrying the form, submit a test entry (ask the user before submitting on production). Confirm the tool's detection event (for example `gravity_form_submitted`, the canonical names live in `../assets/gtm-recipes/event-map.json` and `../assets/snippets/README.md`) appears and the GA4 event tag fired on it. Then Submit and Publish.
+- **Do this.** Click Preview in GTM, connect to the page carrying the form, submit a test entry (ask the user before submitting on production). Confirm the tool's detection event (for example `hubspot_form_submitted`, the canonical names live in `../assets/gtm-recipes/event-map.json` and `../assets/snippets/README.md`) appears and the GA4 event tag fired on it. Then Submit and Publish.
 - **Expect to see.** The detection event exactly once per submission, and the GA4 event tag marked Fired.
 - **On error.** No detection event means the wrong tool key or a form inside a cross-domain iframe, recheck `../assets/snippets/README.md`. The event firing twice means the detection code is installed twice (site head plus GTM), remove one.
 

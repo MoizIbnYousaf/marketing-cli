@@ -63,6 +63,18 @@ pub fn look_at_pages(urls: Vec<str>, brands: Vec<Brand>) -> Vec<CitedPage> needs
     out
 }
 
+/// An older look took a page that says "Crumb and Co" for one that does not name Crumb & Co. Nobody kept the words of the
+/// page, so for a name like that only a new look can tell.
+fn Look.is_outdated(l: Look, us: Brand) -> bool {
+    let varies = ground.rx.of("[&$HYPHENS$APOSTROPHES$QUOTES]|\\sand\\s", "iu")
+    l.names_by != .Some(NAMES_BY) && (varies.test(us.name) || us.aliases.any({ a => varies.test(a) }))
+}
+/// Without its "does not name you", which may be wrong.
+fn Look.without_absent(l: Look, us: Brand) -> Look {
+    let own: Vec<OwnPage> = [if p.names_you == .Some(false) { OwnPage { names_you: .None, say: p.say.replace(". It does not name ${us.name}", ""), ..p.clone() } } else { p.clone() } for p in l.own]
+    .{ pages: [if p.names.contains(us.name) { p.clone() } else { unread_page(p.url) } for p in l.pages], own, ..l.clone() }
+}
+
 // --- The pages of the business itself
 
 fn OwnPage.new(url: str, state: str, status: u16, say: str) -> OwnPage { .{ url: url.clone(), state: state.clone(), status, noindex: false, no_snippet: false, say: say.clone() } }
@@ -119,7 +131,7 @@ pub fn look_around(root: str, run: Run, score: Score, s: Setup) -> Run needs { c
         let pages = fork { look_at_pages(cited, brands) }
         (site.join_ok(), pages.join_ok())
     }
-    let look = Look { at: core.now(), readers: site.readers.clone(), pages, own: site.own.clone(), site_moved: site.moved.clone() }
+    let look = Look { at: core.now(), readers: site.readers.clone(), pages, own: site.own.clone(), site_moved: site.moved.clone(), names_by: .Some(NAMES_BY) }
     change_run(root, run, false, { mut now => now.look = .Some(look.clone()) })?
 }
 priv fn path_of(url: str) -> str { if core.site.address.read(url) is .Some(u) { u.path.clone() } else { "/" } }

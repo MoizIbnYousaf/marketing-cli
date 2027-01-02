@@ -33,7 +33,7 @@ They only want an account connected? `mktg accounts connect bluesky --json`, wit
 What goes with a command stands in `input` or `example`. Send it like this, so that an apostrophe does no harm, with their exact words in `said`:
 
     mktg start answer is-this-you --input - --json <<'END'
-    {"choice":"yes","said":"yes. it's mostly freelancers"}
+    {"choice":"yes","said":"<their words>"}
     END
 
 ## How you wait

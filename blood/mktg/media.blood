@@ -24,7 +24,7 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fail
     .{ json: ground.js.compact(ground.js.ours(json)) }
 }
 
-priv fn looked_at(path: str) -> core.media.Probe needs { core.media.Tools } fails { core.Refusal } { core.media.probe(path) catch { core.media.Unread { why } => fail core.io(path, why) } }
+priv fn looked_at(path: str) -> core.media.Probe needs { core.media.Tools } fails { core.Refusal } { core.media.probe(path) catch { why => fail why.of(path) } }
 
 /// A flag that is a number. What is no number is a refusal with `trouble`, and so is a flag without a value.
 priv fn number(c: mktg.call.Call, flag: str, trouble: str) -> Option<f64> fails { core.Refusal } {

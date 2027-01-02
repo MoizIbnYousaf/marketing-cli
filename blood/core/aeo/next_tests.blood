@@ -50,6 +50,10 @@ test "what AI says wrong and what is true are two things in the name of a fix" {
         let s = harbor()
         let all = made_of(a_check(s, [("chatgpt/q1-1", .{ judged: .Some(wrong), ..cites([]) })]), s, looks())
         assert all[0].id == "wrong/harbor-coffee-costs-9-per-month" && all[0].name == "Get AI to say what is true: Harbor Coffee costs $$9 per month"
+        // The help asks for the truth in a sentence, and a sentence brings its own period.
+        let whole = Judged { on: "2026-12-31", recommended: [], wrong: [.{ says: "It costs $$99", truth: "A bag costs $$18.", from: .None }] }
+        let one = made_of(a_check(s, [("chatgpt/q1-1", .{ judged: .Some(whole), ..cites([]) })]), s, looks())[0].clone()
+        assert one.name == "Get AI to say what is true: A bag costs $$18" && one.why.contains("What is true: A bag costs $$18. Which page")
     }
 }
 

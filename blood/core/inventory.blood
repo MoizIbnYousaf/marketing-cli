@@ -635,7 +635,8 @@ priv fn in_window(posted: str, from: str) -> bool needs { std.sys.Clock } {
 }
 
 priv fn day_of(posted: str) -> str needs { std.sys.Clock } {
-    if posted.len() >= 10 && core.days.is_day(posted[0..10]) { return posted[0..10].clone() }
+    let first = ground.text.first_units(posted, 10)
+    if core.days.is_day(first) { return first }
     let months: [(str, str); 12] = [("Jan", "01"), ("Feb", "02"), ("Mar", "03"), ("Apr", "04"), ("May", "05"), ("Jun", "06"), ("Jul", "07"), ("Aug", "08"), ("Sep", "09"), ("Oct", "10"), ("Nov", "11"), ("Dec", "12")]
     let parts = posted.split(" ")
     if parts.len() >= 6 {

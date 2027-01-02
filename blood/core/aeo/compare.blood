@@ -42,6 +42,14 @@ const MOST_FRESH: u64 = 8
 
 struct Pair { engine: core.sources.Engine, before: Answer, now: Answer }
 fn Pair.says_sources(p: Pair) -> bool { p.before.says_sources() && p.now.says_sources() }
+/// Names were looked for in both of them in the same way. See [[NAMES_BY]].
+fn Pair.is_counted_alike(p: Pair) -> bool { p.before.names_by == p.now.names_by }
+/// Whether each of them names it. What only a reader takes for the name counts when both are read, or the reading alone
+/// would look like a change.
+fn Pair.names(p: Pair, name: str) -> (bool, bool) {
+    let both = p.before.is_read() && p.now.is_read()
+    (p.before.names_brand(name) || both && p.before.recommends(name), p.now.names_brand(name) || both && p.now.recommends(name))
+}
 
 const OTHER_WORDS: str = "other words"
 const OTHER_COUNTRY: str = "other country"
@@ -67,6 +75,17 @@ struct Paired {
     /// Every counted answer of this check is read.
     all_read: bool
     countries: Option<(str, str)>
+}
+/// What a person has to know about how their names were counted. "" when it is as it is done now, in all of them.
+fn Paired.says_counting(p: Paired) -> str {
+    let (apart, older) = (p.all.count({ one => !one.is_counted_alike() }), p.all.count({ one => one.is_counted_alike() && !one.now.is_counted_now() }))
+    let out: Vec<str> = []
+    if older > 0 { out.push("In ${core.say.count(older, "answer", "answers")} names are compared as they were counted before, without other spellings. Not all the words are on this computer to count them again") }
+    if apart > 0 {
+        out.push("Names are now counted in other spellings too. ${core.say.count(apart, "answer was counted the older way, and its words are", "answers were counted the older way, and their words are")} not on this computer")
+        out.push("Open the project on the computer that asked to compare whom they name")
+    }
+    std.text.join(out, ". ")
 }
 fn Paired.cells_in_all(p: Paired) -> u64 { let n: u64 = 0; for (_, many) in p.cells { n += many } ; n }
 
@@ -150,6 +169,15 @@ priv fn beside(runs: [Run], s: Setup) -> Option<(u64, Paired)> needs { ground.te
     none
 }
 
+/// The checks to compare: `again`, where names were looked for again. When the words of only one of two older checks are
+/// here, that one cannot be put beside the other any more. Then it is `files`, which counted both in the same way once.
+/// `i`: the check that the last one is put beside.
+fn counted_alike(again: Vec<Run>, files: Vec<Run>, i: u64, s: Setup) -> Vec<Run> needs { ground.text.Icu } {
+    if [i, again.len() - 1].all({ k => again[k].answered().all({ r => r.answer.is_counted_now() }) }) { return again.clone() }
+    if !are_alike(again, s) && are_alike(files, s) { files.clone() } else { again.clone() }
+}
+priv fn are_alike(runs: [Run], s: Setup) -> bool needs { ground.text.Icu } { beside(runs, s) is .Some((_, p)) && p.all.all({ one => one.is_counted_alike() }) }
+
 /// `may_tell`: enough stands side by side to say anything at all.
 priv fn change(sides: Vec<(bool, bool)>, may_tell: bool) -> Change {
     let (was, now): (u64, u64) = (0, 0)
@@ -157,8 +185,8 @@ priv fn change(sides: Vec<(bool, bool)>, may_tell: bool) -> Change {
     let of = sides.len()
     .{ before: .{ n: was, of }, now: .{ n: now, of }, way: if may_tell { change_of(was, of, now, of) } else { .TooFew } }
 }
-/// Only answers in which somebody looked for the name, both times.
-priv fn named_in(all: [Pair], name: str, may_tell: bool) -> Change { change([(p.before.names_brand(name), p.now.names_brand(name)) for p in all if p.before.was_sought(name) && p.now.was_sought(name)], may_tell) }
+/// Only answers in which somebody looked for the name, both times and in the same way.
+priv fn named_in(all: [Pair], name: str, may_tell: bool) -> Change { change([p.names(name) for p in all if p.is_counted_alike() && p.before.was_sought(name) && p.now.was_sought(name)], may_tell) }
 /// Without a site there is nothing to cite, and so nothing to compare. Only answers of which both times somebody wrote
 /// down what they cite.
 priv fn cited_in(all: [Pair], domain: str, may_tell: bool) -> Change needs { ground.text.Icu } {
@@ -180,7 +208,9 @@ priv fn Comparison.words(c: Comparison) -> str {
         out.append_move(in_words("named", c.named))
         out.append_move(in_words("recommended", c.recommended))
         out.append_move(in_words("cited", c.cited))
-        if out.is_empty() { out.push("No clear change: you are named in ${c.named.now.n} of ${c.named.now.of} answers, ${c.named.before.n} of ${c.named.before.of} before") }
+        if out.is_empty() && c.named.now.of > 0 { out.push("No clear change: you are named in ${c.named.now.n} of ${c.named.now.of} answers, ${c.named.before.n} of ${c.named.before.of} before") }
+        let same: Vec<str> = [what.clone() for (what, one) in [("recommended", c.recommended), ("cited", c.cited)] if one.way == .Noise]
+        if out.is_empty() && !same.is_empty() { out.push("No clear change in how often you are ${in_a_row(same)}") }
         for o in c.others { out.push("${o.name} is named ${if o.named.way == .Up { "more" } else { "less" }} often") }
     }
     for m in c.models { out.push(m.clone()) }
@@ -251,7 +281,7 @@ priv fn compare(runs: [Run], s: Setup, moves: [core.growth.Move]) -> Option<Comp
         cited: cited_in(all, s.brand.domain, may_tell), recommended: recommended_in(found, us, may_tell)
         engines, others, fresh: fresh.slice(0, std.num.min(fresh.len(), MOST_FRESH)), moves: went_out, say: "", trend: .Some(trend), models: other_models(runs, i, all)
     }
-    out.say = out.words()
+    out.say = std.text.join([part.clone() for part in [out.words(), if may_tell { found.says_counting() } else { "" }] if part != ""], ". ")
     .Some(out)
 }
 

@@ -35,6 +35,12 @@ priv fn add_reading(mut prices: Vec<Price>, q: core.sources.Question, times: u64
     for i in 0..offers.len() { if offers[i].can || (!able && i + 1 == offers.len()) { add_price(mut prices, offers[i], times) } }
 }
 
+/// Beside the price at treg: some of these may be paid already.
+priv fn with_before(prices: Vec<Price>, all: [core.sources.Question]) -> Vec<Price> needs { core.sources.Asks } fails { core.Refusal } {
+    let .Some(say) = core.sources.paid_before(all)? else { return prices.clone() }
+    [if p.source == core.sources.Id.Treg.id() { Price { say: "${p.say}. $say", ..p.clone() } } else { p.clone() } for p in prices]
+}
+
 /// The sums in words, with what is left under the person's limit when that is less.
 priv fn said_prices(prices: [Price]) -> Vec<Price> needs { core.sources.Asks } fails { core.Refusal } {
     let (open, account) = (core.sources.Id.FirecrawlOpen.id(), core.sources.Id.Firecrawl.id())

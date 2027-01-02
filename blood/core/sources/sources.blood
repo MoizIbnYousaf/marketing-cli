@@ -158,12 +158,33 @@ priv fn offer(s: Id, p: Plan) -> Offer needs { Asks } fails { core.Refusal } {
     if is_ready is .No { say, fix } { o.say = say.clone(); o.fix = fix.clone(); return o }
     o.most = price(s, p)?
     let .Some(most) = o.most else { o.say = unpriced(s); return o }
-    if core.spending.over(s.who(), most, budget) is .Some(no) { o.say = no; o.fix = .Some(core.spending.SET_A_LIMIT.clone()); return o }
+    if core.spending.over(s.who(), most, budget) is .Some(no) {
+        // One that went out and never answered is put aside already. Asked again it costs nothing more.
+        let is_out = charges_once(s, p.call) && core.spending.waiting(s.id())?.contains(core.answers.name(s.id(), p.call))
+        if !is_out { o.say = no; o.fix = .Some(core.spending.SET_A_LIMIT.clone()); return o }
+    }
     o.can = true
     o.say = if most == 0.0 { "${s.name()} answers this for free" } else { "${s.name()} costs up to ${core.money.amount(most, s.unit())} for this" }
     o
 }
 priv fn unpriced(s: Id) -> str { "${s.name()} does not say what this costs" }
+
+/// treg knows a call by its id for a day.
+const NOT_TWICE: str = "Ask the same again within a day, and it is not paid twice"
+/// What to know before paying for these: one of them went out to treg already and no answer came, so it may have been paid.
+pub fn paid_before(all: [Question]) -> Option<str> needs { Asks } fails { core.Refusal } {
+    let names: Vec<str> = []
+    for q in all { if planned(.Treg, q) is .Some(p) { names.push(core.answers.name(Id.Treg.id(), p.call)) } }
+    let was = core.spending.silent(Id.Treg.id(), names)?
+    if was.late { return .Some("treg was asked this more than a day ago and no answer came. It may have been paid then, and may be paid a second time now") }
+    if was.open { .Some("treg was asked this already and no answer came yet. It may have been paid. $NOT_TWICE") } else { .None }
+}
+
+/// Which of these went out to treg and have no answer yet. They can be asked again also where nothing is left.
+pub fn still_out(all: [Question]) -> Vec<bool> needs { Asks } fails { core.Refusal } {
+    let names = core.spending.waiting(Id.Treg.id())?
+    [!names.is_empty() && planned(.Treg, q) is .Some(p) && names.contains(core.answers.name(Id.Treg.id(), p.call)) for q in all]
+}
 
 /// An accent can be typed as one sign or as two. Both are the same call, so it is paid once.
 priv fn planned(s: Id, q: Question) -> Option<Plan> needs { ground.text.Icu } {
@@ -249,7 +270,7 @@ priv fn bought(s: Id, question: str, call: Call, name: str, most: f64) -> One ne
     let at = core.now()
     let (data, say, said, state, link): (std.json.Value, Option<str>, Option<f64>, State, Option<str>) = match sent {
         // A call that may have been paid for stays open: it counts, and where that helps the next try goes out as the same one.
-        .Failed { say, unsure: true, .. } => return .No(Try { source: s, state: .Failed, cost: most, say: if once { say.clone() } else { "$say. It may have cost money, and so may the next try" } })
+        .Failed { say, unsure: true, .. } => return .No(Try { source: s, state: .Failed, cost: most, say: if !once { "$say. It may have cost money, and so may the next try" } else if s == .Treg && most > 0.0 { "$say. It may have been paid. $NOT_TWICE" } else { say.clone() } })
         .Done { data, cost } => (if question.starts_with("ai/") { core.ai_answers.signed(data, call.tool) } else { data.clone() }, .None, cost, State.Done, .None)
         .Empty { say, cost } => (std.json.Value.Null, .Some(say.clone()), cost, .Empty, .None)
         .Terms { say, link } => (.Null, .Some(say.clone()), .Some(0.0), .Terms, link.clone())

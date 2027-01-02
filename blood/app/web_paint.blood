@@ -26,14 +26,21 @@ pub enum WebMsg {
     DateChange
     DateApply
     DateCancel
+    /// A press in a box that lies over the page.
+    BoxPress
     ColorChange
     ColorApply
     ColorCancel
     HandoffClose
+    /// Opens this page once more, connected.
+    Connect
 }
 
 /// Terminal/native handoff dialog data shown when a browser user or agent attempts a terminal-only action.
 pub struct TerminalHandoff {
+    /// Connecting this browser would do, or its connected page has just opened.
+    pub can_connect: bool = false
+    pub is_opened: bool = false
     pub action: str
     pub page: str
     pub post_id: Option<u64> = .None
@@ -116,10 +123,13 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;-webkit-font
 .bw-c{position:absolute;margin:0;padding:0;border:0;background:transparent;cursor:pointer;appearance:none;-webkit-appearance:none;color:transparent;font-size:0;line-height:0}
 .bw-c:focus-visible{outline:2px solid #4673CC;outline-offset:-2px;border-radius:6px}
 .bw-c[disabled]{cursor:default}
+a.bw-c{display:block;text-decoration:none}
 .bw-in{position:absolute;margin:0;padding:0 10px;border:0;background:transparent;outline:none;font-family:"InterStudio-text",sans-serif;user-select:text}
 .bw-ed{position:absolute;margin:0;padding:4px 6px;border:0;background:transparent;outline:none;resize:none;font-family:"InterStudio-text",sans-serif;line-height:1.45;user-select:text}
 .bw-vid,.bw-made{position:absolute;border:0;background:#000}
-.bw-pop{position:absolute;z-index:900;background:#ffffff;color:#0c0e12;border:1px solid #d9dce2;border-radius:12px;padding:10px 12px;box-shadow:0 12px 32px rgba(0,0,0,0.18);display:flex;align-items:center;gap:8px;font-size:13px}
+.bw-made{background:#fff}
+.bw-over{position:absolute;inset:0;z-index:300;pointer-events:none}
+.bw-pop{position:absolute;z-index:900;background:#ffffff;color:#0c0e12;border:1px solid #d9dce2;border-radius:12px;padding:10px 12px;box-shadow:0 12px 32px rgba(0,0,0,0.18);display:flex;flex-wrap:wrap;align-items:center;gap:8px;max-width:calc(100% - 16px);font-size:13px}
 .bw-stage[data-theme="night"] .bw-pop{background:#1c1d21;color:#f3f4f6;border-color:#33363c}
 .bw-pop button{padding:5px 10px;border-radius:8px;border:1px solid #d9dce2;background:#f4f5f7;color:inherit;cursor:pointer;font-family:"InterStudio-strong",sans-serif;font-size:12px}
 .bw-pop button.bw-go{background:#e2ff2e;color:#0c0e12;border-color:#e2ff2e}
@@ -133,7 +143,11 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;-webkit-font
 .bw-handoff-acts{display:flex;gap:8px;justify-content:flex-end;margin-top:14px}
 .bw-handoff-acts button{padding:7px 14px;border-radius:10px;border:1px solid #d9dce2;background:#f4f5f7;color:inherit;cursor:pointer;font-family:"InterStudio-strong",sans-serif;font-size:13px}
 .bw-stage[data-theme="night"] .bw-handoff-acts button{background:#27292e;border-color:#3d4047}
-.bw-handoff-acts button.bw-go{background:#e2ff2e;color:#0c0e12;border-color:#e2ff2e}
+.bw-stage .bw-handoff-acts button.bw-go{background:#e2ff2e;color:#0c0e12;border-color:#e2ff2e}
+.bw-handoff-or{margin-top:18px;padding-top:14px;border-top:1px solid #d9dce2}
+.bw-stage[data-theme="night"] .bw-handoff-or{border-color:#33363c}
+.bw-handoff-or p{margin:0 0 6px;font-size:12px}
+.bw-handoff-or code{padding:7px 10px;font-size:11.5px;margin:0 0 6px}
 """
 }
 
@@ -849,7 +863,6 @@ priv fn emit_controls(
     let decl_at = scene.slab.v.decl.text_at.view_of()
     let decl_len = scene.slab.v.decl.text_len.view_of()
     let z_idx = if overlay_pass { "z-index:400;" } else { "z-index:200;" }
-    let ink_css = if look.light == .Night { "#f3f4f6" } else { "#0c0e12" }
     let emitted_ids = Set.new<u64>()
     for hit in mirror.hits {
         if hit.kind is .Button && hit.at.w > 0.0 && hit.at.h > 0.0 {
@@ -892,7 +905,10 @@ priv fn emit_controls(
         if matched_field is .Some(f) {
             let cur_val = field_text(f, decl_at, decl_len, decl_bytes, val)
             let is_secret = label.lower().contains("key") || label.lower().contains("secret") || label.lower().contains("token") || label.lower().contains("password")
-            style.push_str("color:$ink_css;font-size:13.5px;line-height:")
+            let (face, pt, ink) = field_looks(scene, f, look)
+            style.push_str("color:"); push_rgba(mut style, srgb_of(ink))
+            style.push_str(";font-family:"); style.push_str(face_css_stack(face))
+            style.push_str(";font-size:"); push_px(mut style, pt); style.push_str("px;line-height:")
             push_px(mut style, at.h); style.push_str("px;")
             v.input { v =>
                 v.key("fld-${hit.id.bits}")
@@ -906,6 +922,21 @@ priv fn emit_controls(
                 v.on_keydown(.FieldKeyDown { id: hit.id.bits })
                 v.on_focus(.CtrlFocus { id: hit.id.bits })
                 v.on_blur(.CtrlBlur { id: hit.id.bits })
+            }
+            continue
+        }
+
+        // A page of somebody else opens in a tab of its own, which only a real link may do.
+        if !is_off && outside_link(scene, hit.id) is .Some(url) {
+            v.a(url) { v =>
+                v.key("out-${hit.id.bits}-$hi")
+                v.class("bw-c")
+                v.target_blank()
+                v.style_attr(std.text.from_utf8_lossy(style.view_of()))
+                v.aria_label(if label.is_empty() { url.clone() } else { label.clone() })
+                v.on_focus(.CtrlFocus { id: hit.id.bits })
+                v.on_blur(.CtrlBlur { id: hit.id.bits })
+                v.text(label)
             }
             continue
         }
@@ -973,6 +1004,43 @@ priv fn emit_controls(
     }
 }
 
+/// What the words of a field look like: their face, size and colour. An empty one shows its hint in
+/// a fainter colour, which is not the colour of what is typed next.
+priv fn field_looks(scene: ui.Scene<Msg>, f: ui.engine.FieldBinding, look: Look) -> (u8, f32, ui.Color) {
+    let decl = scene.slab.v.decl
+    let node = f.node.to_u64()
+    if node >= decl.style.len() || decl.style[node].to_u64() >= decl.styles.len() { return (TEXT, 14.0, look.ink) }
+    let style = decl.styles[decl.style[node].to_u64()]
+    let font = decl.font[node]
+    let own = style.color ?? look.ink
+    let ink = if f.value_len > 0u32 { own } else if style.caret_ink is .Some(caret) { caret } else if own == look.ink_3 { look.ink } else { own }
+    (font.face, if font.size_pt > 0.0 { font.size_pt } else { 14.0 }, ink)
+}
+
+priv fn srgb_of(c: ui.Color) -> Rgba {
+    Rgba { r: ui.linear_to_srgb_u8(c.r), g: ui.linear_to_srgb_u8(c.g), b: ui.linear_to_srgb_u8(c.b), a: c.a }
+}
+
+/// Where a press on this control goes outside Studio.
+priv fn outside_link(scene: ui.Scene<Msg>, id: ui.Id) -> Option<str> {
+    let .Some(block) = scene.routing.current else { return .None }
+    let all = scene.bindings[block]
+    for one in all.actions {
+        if one.key != id.bits || one.kind != .Primary { continue }
+        return match all.msgs[one.msg.to_u64()] {
+            .Browse { url } | .Setup { what: .OpenDirectLink { url } } => if opens_in_a_tab(url) { .Some(url.clone()) } else { .None }
+            _ => .None
+        }
+    }
+    .None
+}
+
+/// Only pages on the web, and what this Studio itself hands out.
+pub fn opens_in_a_tab(url: str) -> bool {
+    let start = std.text.ascii_lower_str(url[0..url.floor_char_boundary(std.num.min(url.len(), 8))].clone())
+    start == "https://" || start.starts_with("http://") || start.starts_with("/api/")
+}
+
 priv fn a11y_global_xy(nodes: [ui.engine.A11yNode], by_id: Map<u64, u64>, start_idx: u64) -> (f32, f32) {
     let gx: f32 = 0.0
     let gy: f32 = 0.0
@@ -1011,7 +1079,10 @@ priv fn field_text(f: ui.engine.FieldBinding, text_at: [u32], text_len: [u32], b
 
 // ── Browser-Native Portals (Video, Made iframe, Multiline Editor, Date, Color, Handoff) ──
 
-priv fn emit_portals(mut v: web.View<WebMsg>, p: WebPortals) {
+/// More than the date box is wide in any browser.
+priv const DATE_BOX: f32 = 388.0
+
+priv fn emit_portals(mut v: web.View<WebMsg>, p: WebPortals, vp_w: f32) {
     // 1. Native HTML5 <video controls> portal at Seats.video
     if p.video_url is .Some(src) && p.seats.video is .Some(place) && place.visible {
         let style = std.bytes.Bytes.with_capacity(144u64)
@@ -1066,12 +1137,16 @@ priv fn emit_portals(mut v: web.View<WebMsg>, p: WebPortals) {
     if p.date_value is .Some(val) {
         let (dx, dy): (f32, f32) = if p.seats.day is .Some(place) { (place.rect.x, place.rect.y + place.rect.h + 6.0) } else { (320.0, 120.0) }
         let style = std.bytes.Bytes.with_capacity(64u64)
-        style.push_str("left:"); push_px(mut style, dx); style.push_str("px;top:"); push_px(mut style, dy); style.push_str("px;")
+        // Beside the right edge it ends there, so all of it can be pressed.
+        if dx + DATE_BOX > vp_w { style.push_str("right:8px") } else { style.push_str("left:"); push_px(mut style, dx); style.push_str("px") }
+        style.push_str(";top:"); push_px(mut style, dy); style.push_str("px;")
         v.div { v =>
             v.key("portal-date")
             v.class("bw-pop")
             v.role("dialog")
             v.aria_label("Pick post date and time")
+            v.on_pointer_down(.BoxPress)
+            v.on_pointer_up(.BoxPress)
             v.style_attr(std.text.from_utf8_lossy(style.view_of()))
             v.input { v =>
                 v.type_attr("datetime-local")
@@ -1091,6 +1166,8 @@ priv fn emit_portals(mut v: web.View<WebMsg>, p: WebPortals) {
             v.class("bw-pop")
             v.role("dialog")
             v.aria_label("Pick brand color")
+            v.on_pointer_down(.BoxPress)
+            v.on_pointer_up(.BoxPress)
             v.style_attr("left:320px;top:120px;")
             v.input { v =>
                 v.type_attr("color")
@@ -1110,9 +1187,10 @@ priv fn emit_portals(mut v: web.View<WebMsg>, p: WebPortals) {
             v.class("bw-handoff-bg")
             v.role("dialog")
             v.aria("modal", "true")
-            v.aria_label("Finish in Terminal or Native Studio")
+            v.aria_label(if h.is_opened { "A connected page opened" } else if h.can_connect { "Connect this browser first" } else { "Finish in Terminal or Native Studio" })
             v.div { v =>
                 v.class("bw-handoff")
+                if h.is_opened || h.can_connect { connect_card(mut v, h); return }
                 v.h2 { v => v.text("Finish this in terminal or native Studio") }
                 v.p { v => v.text(h.why) }
                 if h.native_open {
@@ -1141,6 +1219,24 @@ priv fn emit_portals(mut v: web.View<WebMsg>, p: WebPortals) {
                 }
             }
         }
+    }
+}
+
+/// The way without a terminal: Studio opens this page once more, and that one counts as the person's.
+priv fn connect_card(mut v: web.View<WebMsg>, h: TerminalHandoff) {
+    v.h2 { v => v.text(if h.is_opened { "A connected page opened" } else { "Connect this browser first" }) }
+    v.p { v => v.text(if h.is_opened { "Go on there, in your browser. You can close this page." } else { "Only you can say yes, and Studio cannot tell who presses in a page that it did not open for you." }) }
+    v.div { v =>
+        v.class("bw-handoff-acts")
+        if !h.is_opened { v.button { v => v.type_attr("button"); v.class("bw-go"); v.on_click(.Connect); v.text(CONNECT) } }
+        v.button { v => v.type_attr("button"); if h.is_opened { v.class("bw-go") }; v.on_click(.HandoffClose); v.text("Close") }
+    }
+    if h.is_opened { return }
+    v.div { v =>
+        v.class("bw-handoff-or")
+        v.p { v => v.text(if h.native_open { "Or go on in the Studio that is open on this computer. This brings it up:" } else { "Or open Studio in its own window, or in a Rex terminal pane:" }) }
+        v.code { v => v.text(h.native_cmd) }
+        if h.rex_cmd != h.native_cmd { v.code { v => v.text(h.rex_cmd) } }
     }
 }
 
@@ -1194,9 +1290,14 @@ pub fn paint_frame_to_view(
         // Base accessible interactive controls
         emit_controls(mut v, mut scene, look, false)
         // Browser-native portals (<video>, <iframe>, <textarea>, date/color pickers)
-        emit_portals(mut v, portals)
+        emit_portals(mut v, portals, vp_w)
         // Overlay display-list layer (bands 0..255: modals, drawers, dropdown menus, highlights)
-        emit_layer(mut v, vp_w, vp_h, sh.fb, sh.filtered_runs.view_of(), sh.text.view_of(), img_urls, true)
+        // It lies over a made page and a video, which have a place of their own in the stack.
+        v.div { v =>
+            v.key("over")
+            v.class("bw-over")
+            emit_layer(mut v, vp_w, vp_h, sh.fb, sh.filtered_runs.view_of(), sh.text.view_of(), img_urls, true)
+        }
         // Overlay accessible interactive controls
         emit_controls(mut v, mut scene, look, true)
     }

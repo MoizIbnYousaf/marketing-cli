@@ -86,6 +86,7 @@ if (typeof binRel !== "string" || binRel.trim() === "") {
 }
 
 // 1c. The launcher starts the program without Node, wherever a package manager puts it, and passes on what was typed.
+// Yarn 2 and newer start it with Node, and that has to end the same way.
 const target = `${process.platform}-${process.arch}`;
 const launcher = path.join(ROOT, "bin/mktg.sh");
 if (PLATFORM_TARGETS.includes(target) && fs.existsSync(launcher)) {
@@ -102,23 +103,34 @@ if (PLATFORM_TARGETS.includes(target) && fs.existsSync(launcher)) {
       const root = path.join(modules, "marketing-cli");
       fs.mkdirSync(path.join(root, "bin"), { recursive: true });
       fs.mkdirSync(path.join(modules, ".bin"));
-      fs.copyFileSync(launcher, path.join(root, "bin/mktg.sh"));
+      for (const file of ["mktg.sh", "mktg.cjs", "why.sh", "package.json"]) fs.copyFileSync(path.join(ROOT, "bin", file), path.join(root, "bin", file));
       fs.chmodSync(path.join(root, "bin/mktg.sh"), 0o755);
+      fs.writeFileSync(path.join(root, "package.json"), '{"type":"module"}');
       fs.writeFileSync(path.join(root, "skills-manifest.json"), "{}");
       fs.symlinkSync("../marketing-cli/bin/mktg.sh", path.join(modules, ".bin/mktg"));
-      if (near) script(path.join(modules, near, program), 'echo "$MKTG_CLI_ROOT|$#|$2"; exit 3');
+      if (near) script(path.join(modules, near, program), '[ "$1" = --version ] && exit; echo "$MKTG_CLI_ROOT|$#|$2"; exit 3');
       const env = { ...process.env, PATH: `${path.join(tmp, "tools")}:${process.env.PATH}` };
       delete env.MKTG_CLI_ROOT;
-      const ran = spawnSync(path.join(modules, ".bin/mktg"), ["list", "a  $b"], { encoding: "utf8", env });
-      const said = `${ran.stdout ?? ""}${ran.stderr ?? ""}`.trim();
-      const [wanted, code] = near ? [`${root}|2|a  $b`, 3] : ["node", 9];
-      if (said !== wanted || ran.status !== code) {
-        errors.push(`bin/mktg.sh, program ${name}: expected "${wanted}" and exit ${code}, got "${said}" and exit ${ran.status}`);
+      const command = path.join(modules, ".bin/mktg");
+      for (const [by, start] of [["itself", [command]], ["Node", [process.execPath, command]]]) {
+        if (!near && by === "Node") continue;
+        const ran = spawnSync(start[0], [...start.slice(1), "list", "a  $b"], { encoding: "utf8", env });
+        const said = `${ran.stdout ?? ""}${ran.stderr ?? ""}`.trim();
+        const [wanted, code] = near ? [`${root}|2|a  $b`, 3] : ["node", 9];
+        if (said !== wanted || ran.status !== code) {
+          errors.push(`bin/mktg.sh started by ${by}, program ${name}: expected "${wanted}" and exit ${code}, got "${said}" and exit ${ran.status}`);
+        }
       }
     }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+}
+
+// 1d. What a Linux lacks is said in the same words by the installer, which goes out alone, and by the launcher of npm.
+const whatLinuxLacks = (file) => fs.readFileSync(path.join(ROOT, file), "utf-8").split(/^# --- .*\n/m)[1];
+if (!whatLinuxLacks("install.sh") || whatLinuxLacks("install.sh") !== whatLinuxLacks("bin/why.sh")) {
+  errors.push("install.sh and bin/why.sh say something else about a Linux that is too old or lacks a library. Copy the part between the two `# ---` lines");
 }
 
 if (!SOURCE_ONLY) {
@@ -187,6 +199,15 @@ for (const adapter of [".opencode/plugins/marketing-cli.js", ".pi/extensions/mar
     errors.push(`runtime adapter missing from package.json#files: ${adapter}`);
   }
 }
+
+// OpenCode 1 loads a package only when it names its server part. OpenCode 2 turns a plugin off that leaves out the place of a skill.
+const OPENCODE = "./.opencode/plugins/marketing-cli.js";
+if (pkg.exports?.["./server"] !== OPENCODE) errors.push(`package.json#exports["./server"] must be ${OPENCODE}`);
+const { default: opencode } = await import(new URL(`.${OPENCODE}`, import.meta.url));
+const added = [];
+const collect = { transform: async (change) => change({ add: (one) => added.push(one) }) };
+await opencode.setup({ skill: collect, command: { transform: async () => {} } });
+if (added.length === 0 || added.some((skill) => !fs.existsSync(skill.location ?? ""))) errors.push(`${OPENCODE} registers a skill without its location`);
 
 // 3. skills-manifest.json <-> skills/ disk parity
 const skillsManifest = JSON.parse(fs.readFileSync(path.join(ROOT, "skills-manifest.json"), "utf-8"));

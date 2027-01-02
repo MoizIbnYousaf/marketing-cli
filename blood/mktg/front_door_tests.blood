@@ -293,6 +293,27 @@ test "P0: mktg outbox mark-sent binds --url into yes receipt and preserves --url
     }
 }
 
+test "the yes to a search for companies says what it could cost" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("leads-yes")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = tmp.path()
+        for folder in ["shop", "home/.mktg"] { ground.files.make_folder("$at/$folder", 0o777)? }
+        ground.files.write_whole("$at/home/.mktg/spending.json", "{\"version\":1,\"limits\":{\"treg\":5.0},\"months\":{},\"open\":{},\"settled\":{}}")?
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "$at/home"), ("PATH", "/usr/bin:/bin"), ("TREG_TOKEN", "a-made-up-token")])?) } {
+            provide { core.Stock.None, core.calls.Line.Cut, core.calls.Kept, mktg.place.At(.Some(at.clone()), "$at/mktg", "", ""), std.sys.Dns.Cut } {
+                let need = match run(["leads", "find", "20 roasters in Ontario that sell online", "--json"], "$at/shop") {
+                    .Say(p) => Said { v: ground.js.or_null(p.text), exit: p.exit }
+                    _ => Said { v: .Null, exit: 255 }
+                }
+                assert need.exit == 2 && need.code() == "NEEDS_YES"
+                let leaves = core.shape.list(core.shape.child(core.shape.child(need.v, "error"), "yes"), "leaves")
+                assert leaves.len() == 1 && core.shape.said(core.shape.child(leaves[0], "parts"), "price").contains("treg")
+            }
+        }
+    }
+}
+
 test "package.pack bundles tools/clis for standalone mktg tool and place.own warm check is fast" {
     provide { std.os.Libc, std.sys.Host, ground.cmem.CMemory, ground.hash.CommonCrypto, mktg.place.Files } {
         let tmp = std.r#test.TempDir.with_prefix("pack-tools")?

@@ -156,6 +156,7 @@ test "without a source nobody is asked, every question is named to paste, and th
             let p = plan_ask(n.program, s, n.runs, n.today, .Some(.ChatGpt))?
             assert !p.can_ask() && p.list.begins && p.list.prices.len() == 1 && p.list.by_hand.any({ h => h.question == "q1" })
             let shown = weekly_leaves(root)?
+            assert shown.parts.lookup("does") is .Some(does) && does.ends_with("and stops at the monthly limits")
             assert shown.parts.lookup("asks") == .Some("20 questions, on chatgpt, claude") && shown == weekly_leaves(root)?
             assert !now(root)?.is_due() && set_weekly(root, .On, false)?.now.is_due()
         }

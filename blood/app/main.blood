@@ -165,23 +165,56 @@ const REST_MS_MAX: u64 = 4_000
 const REST_SLICE_MS: u64 = 50
 
 /// Studio itself. When it is over the program is. What kept it from opening may be gone in a moment, so it tries again.
-priv fn hold(project: str, keep_open: bool) needs { mktg.Studio } {
+priv fn hold(project: str, is_pane: bool) needs { mktg.Studio } {
     let wait_ms = REST_MS
+    // One that an agent opened without a screen gives its place to the terminal, and gets it back afterwards.
+    let goes_on = false
+    let folder = server.place.folder(mktg.place.home())
     while !server.near.Near.is_closed() {
         let program = server.place.real(std.os.self_path() ?? "")
         let package = mktg.place.around(program)
-        match provide { core.Stock.Own, core.calls.Https, core.calls.Kept, mktg.place.At(package, program.clone(), mktg.place.home(), std.sys.Env.var("TMPDIR") ?? "") } { mktg.studio.port_for_window(project, keep_open) } {
-            // Decimal port strings cannot fail EnvPatch.set; hold() retries while Near is open so the exit code is ignored.
-            .Some(port) => provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("STUDIO_PORT", "$port") ?? std.sys.EnvPatch.new()) } { let _ = mktg.studio(project, server.opening.Asked { open: .Some(false), quiet: keep_open }) }
-            .None => {
-                server.near.Near.say(.Over { why: if keep_open { "This project is already open in Studio. Use its existing window." } else { "Another Studio has this project open, and does not close. Press Ctrl+C where it runs." } })
-                if keep_open { return }
+        let may_open: std.sync.Channel<bool> = std.sync.Channel.new(1)
+        defer std.sync.Channel.release(may_open)
+        let is_over: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
+        scope {
+            let turn = fork { take_turn(folder, project, may_open, is_over) }
+            // It is told once, and never closed before.
+            if may_open.recv() ?? false {
+                match provide { core.Stock.Own, core.calls.Https, core.calls.Kept, mktg.place.At(package, program.clone(), mktg.place.home(), std.sys.Env.var("TMPDIR") ?? "") } { goes_on = goes_on || (is_pane && mktg.local.runs_here(project)); mktg.studio.port_for_window(project) } {
+                    // Decimal port strings cannot fail EnvPatch.set; hold() retries while Near is open so the exit code is ignored.
+                    .Some(port) => provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("STUDIO_PORT", "$port") ?? std.sys.EnvPatch.new()) } { let _ = mktg.studio(project, server.opening.Asked { open: .Some(false), quiet: is_pane, goes_on }) }
+                    .None => server.near.Near.say(.Over { why: "Another Studio has this project open, and does not close. Press Ctrl+C where it runs." })
+                }
             }
+            is_over.store(true, .Release)
+            turn.join_ok()
         }
         let slices = std.num.max<u64>(1, wait_ms / REST_SLICE_MS)
         for _ in 0..slices { if !server.near.Near.is_closed() { std.time.sleep(std.time.millis(REST_SLICE_MS.to_i64())) } }
         wait_ms = std.num.min(wait_ms * 2, REST_MS_MAX)
     }
+}
+
+/// One Studio opens at a time, see [[mktg.studio.turn]]. One that opens behind it, for an agent or because the last terminal
+/// left it there, is open first and then seen. This one holds the turn until it is open, or is over without that.
+priv fn take_turn(folder: str, project: str, may_open: std.sync.Channel<bool>, is_over: std.sync.Atomic<bool>) needs { mktg.Studio } {
+    let turn = my_turn()
+    // Whoever waits for it is there until it is told. A window that was closed in the meantime opens nothing.
+    may_open.send(!server.near.Near.is_closed()).ok() ?? ()
+    if move turn is .Some(held) {
+        while !is_over.load(.Acquire) && !server.near.Near.is_closed() && !server.place.is_mine(folder, project) { std.time.sleep(STEP) }
+        held.release()
+    }
+}
+/// `.None`: the window was closed, or nobody gives the turn back. Then this one opens all the same, and so does one that
+/// cannot write there: Studio itself says what is in the way.
+priv fn my_turn() -> Option<ground.lock.Held> needs { mktg.Studio } {
+    let end = std.sys.Clock.now() + mktg.studio.READY * 1_000_000
+    while !server.near.Near.is_closed() && std.sys.Clock.now() < end {
+        let got = mktg.studio.turn(REST_SLICE_MS) catch { std.sys.IoError { .. } => return .None }
+        if move got is .Some(held) { return .Some(move held) }
+    }
+    .None
 }
 
 /// The folder that was named, or this one. Opened from the Finder a program stands in no folder.

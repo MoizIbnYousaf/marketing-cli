@@ -1,5 +1,60 @@
 # Changelog
 
+## [0.19.1]
+
+We used every part of 0.19.0 the way a new person would, and repaired what we found.
+
+### Marketing Studio in the browser
+
+- **What you change is kept.** Words, times, skips and replies that you changed in a browser tab looked saved and were not. Now they are.
+- **Connect this browser.** A tab that Studio opened for you can approve, send, spend, delete and talk to your CMO, as Studio's own window does. In any other tab you get one button, Connect this browser, and Studio opens a connected page for you. Your agent never gets the link. Secret keys are still typed in Studio's own window or the terminal.
+- **Typing keeps every letter** where you typed it, and dark mode can be read.
+- **Review counts only what was stored,** and a refused yes leaves your words where they are.
+- **Times are your own.** The date box showed UTC.
+- **An open tab is quiet.** Studio kept a processor core busy while one was open.
+- An outside link opens in a new tab, and you can choose a file from the project folder.
+
+### Studio
+
+- **It works in Rex 1.1.0-preview.5.** The Studio block of 0.19.0 did not load there.
+- **A place that nothing posts to waits for you.** A post for a place that mktg does not know is stopped before you say yes, and not after.
+- Terminal Studio opens beside a Studio that your agent started. `mktg studio --close` works after a crash and names the port.
+
+### Set-up
+
+- **With nothing to read, it asks what you sell.** When a site does not open, or a folder holds only what a starter kit wrote, it says why and asks. Before, your CMO was told to write a first post from nothing.
+- A post from another folder no longer counts as the first post of this one, and the plan no longer calls something finished while your part is open.
+
+### Installing and updating
+
+- **Linux:** it starts on Ubuntu 22.04 and Debian 12. When a library is missing, the installer and `mktg` name it and the command that gets it.
+- **Yarn 4** can start `mktg`.
+- **OpenCode:** the plugin works in OpenCode 1. Whoever tried 0.19.0 there gets the new one with `mktg update --plugins`.
+- **The update in Cursor** works, and says so first when you have commits of your own in that folder.
+- **`mktg update --upgrade`** upgrades the copy that you run (npm, pnpm, Bun, Yarn, a project or the installer), and only says so when it happened.
+- An update always brings its own skills. `mktg doctor` finds `whisper-cli`.
+
+### Search and AI answers
+
+- **Your monthly limit holds.** An answer that got lost on the way and came on the next try was written down as free. Now it counts with its real price, and it can be fetched again within a day without paying twice, also when the limit is used up.
+- **What Claude costs is said before.** Its price is only known after each answer, so a check with Claude can end above your limit. The price, the page Sources and the docs say so now.
+- **A yes that spends shows the price.** `mktg leads find` and `mktg leads fill` name what each source could cost, and take the yes that they ask for. The command they suggested was refused.
+- **AI answers name you in other spellings too.** "Crumb and Co" counts for "Crumb & Co", and so do curly apostrophes and every kind of hyphen. In small letters, or without its accent, it is still another name until you add it as an alias. Your last checks are counted again with this rule, so their numbers can go up.
+- **A page that is slow or silent once is asked once more** before it is called a fault. After 12 pages in a row without an answer, or after 90 minutes, a site check ends and says why.
+- A page over 5 MB is named, because only its first 5 MB are read. An empty main heading no longer counts as a second one.
+- Only what a check looked for counts as fixed.
+- A circle or a long way between `http`, `https` and `www` shows the whole addresses.
+
+### Commands and skills
+
+- `mktg route` understands more everyday words, such as "post to Instagram" and "get more reviews".
+- `mktg release` says that it is for marketing-cli itself. It never worked for other projects.
+- `mktg cmo doubt` and `sure` never start an agent by themselves.
+- A right for a place with a typing mistake is refused, with the names there are.
+- Scripts that wait on `BUSY` should know: `mktg start` answers `IO_ERROR` with exit code 1 when the folder may not be written in.
+
+Ideas for the lost answers, the second look and the spellings of a name came from [bloodseo](https://github.com/ogentoai/bloodseo).
+
 ## [0.19.0]
 
 ### Does AI recommend you?
@@ -31,6 +86,98 @@
 - **Opportunities** measure every page with the same business number and say which one. When a connected source fails, its name and the reason are shown.
 - **Ideas** of one source are kept when the other one fails, and only the missing half is asked for again.
 - **`mktg seo places`** also says whether Google's AI Overview cites you, whom it cites, and what people also ask. It comes from the same paid answer.
+
+## [0.18.0] - 2026-12-31
+
+This version was on GitHub only. On npm, 0.19.0 came after 0.17.1.
+
+- **Your offer, checked.** `mktg brand truth check` compares your live pages and your waiting posts with `brand/product-truth.md`, and says where they disagree.
+- **Words you ruled out.** `brand/claims.md` lists banned phrases and retired claims. `mktg lint copy` finds them in text, and `mktg lint media` finds them in pictures and films.
+- **Rights.** `mktg rights` keeps what may be used where. Once a project has the register, publishing refuses a file that is not cleared for that place. Without one, it warns.
+- **One ledger of posts.** `mktg schedule` lists what is planned, scheduled, published, failed or held, on every platform.
+- **Limits before you post.** `mktg accounts limits`, `ready`, `health` and `note` say what a place takes, with the source, and "unknown" where nobody knows.
+- **Old posts, used again.** `mktg inventory` ranks past posts and their clips. `mktg media repurpose` turns one film into files for Reels, TikTok, Shorts, LinkedIn and X.
+- **Launch rules.** `mktg community check` reads a draft against the rules of a place on Reddit or Hacker News. It posts nothing.
+- `mktg scorecard` counts only the posts that a verdict is based on. The pinned Blood Browser is 0.1.14.
+
+## [0.17.1] - 2026-12-31
+
+- `install.sh` is safe to pipe into `sh`. A download that stops halfway runs nothing.
+- The social skills know the video, cover, caption and hashtag rules of Instagram Reels, TikTok, YouTube, LinkedIn and X, with sources. Posting times stand there as guesses to test.
+
+## [0.17.0] - 2026-12-31
+
+- **`mktg scorecard`** says which post formats work. Tag a post, write down what it brought, and read the result for each format. It gives no verdict before three counted posts.
+- **Grok Bot can be the CMO.** `mktg update --host grok-bot` copies the skills there, and `grok-bot/cmo.template.json` is a template to import.
+- **Linux:** the program starts on Debian 13 again. 0.16.2 needed libraries that only Ubuntu 24.04 has.
+- A post that you send yourself is called `yours`, no longer `queued-local`. `mktg setup` points to `mktg start`.
+
+## [0.16.2] - 2026-12-30
+
+- The CMO skill says how to work in a browser that you can see in the terminal (`terminal-browser`), and hands over to you when a page asks for a sign-in.
+
+## [0.16.1] - 2026-12-29
+
+GitHub only.
+
+- `mktg` starts without Node.js when it comes from npm, and `mktg route` answers faster.
+- Built with Blood 0.0.26.
+
+## [0.16.0] - 2026-12-29
+
+- **Typefully and Postiz:** `mktg publish --adapter typefully --cancel` takes a planned post back, `--list-integrations` shows the connected accounts, and `--sync` fetches what became of the posts.
+- **Studio** has a queue view in the calendar, comments on a post, and numbers you can save as CSV. A number that nobody measured is shown as a dash, not as 0.
+- **X:** the sign-in asks for the right to upload media. Before, X refused a post with a picture.
+- Studio answers MCP on this computer, at `/mcp`. What needs your yes is refused there.
+- `cloud/` in the repository holds a relay that you can host yourself. Nothing uses it unless you set it up.
+
+## [0.15.0] - 2026-12-29
+
+- **One next step.** `start`, `grow`, `plan`, `status` and `cmo brief` now take it from the same place, so they no longer disagree.
+- **43 skills instead of 53.** The old names lead to the skill that does the work now. `mktg cleanup` lists the copies of the ten that are gone.
+- **No measured number is overwritten.** Every reading of a post or a site is kept.
+- Repairs for safety, crashes and lost data in the command and in Studio.
+
+## [0.14.0] - 2026-12-28
+
+- **Studio runs in the browser too,** at `http://localhost:3001`, in step with the native window and the terminal. What needs your yes is refused there and leads you to one of the other two.
+- A post that may already be out is not cancelled or sent again before somebody has looked.
+- Built with Blood 0.0.25.
+
+## [0.13.0] - 2026-12-28
+
+GitHub only.
+
+- **`mktg seo`** has new parts: `opportunities`, `cannibal`, `alerts`, `local` (your place on the map, point by point), `report` and `research-log`. `mktg seo health --render` reads pages that need JavaScript.
+- **`mktg browser`** installs Blood Browser, a small program that reads public pages on your computer. Every download is checked against a pinned hash. Firecrawl helps out where a page blocks it.
+- **AI answers** show the trend between checks, the sites the answers cite, and the searches behind them.
+
+## [0.12.1] - 2026-12-27
+
+GitHub only.
+
+- A video no longer stays on the screen after you leave its page in Rex, and an upright video is sharp.
+
+## [0.12.0] - 2026-12-27
+
+GitHub only.
+
+- **Videos play inside Studio's review,** in the window and in Rex, with a preview strip, the sound wave, and comments on a moment or a stretch of time.
+- **The sound on another device:** open `/audio` of Studio there, and it plays in step with the picture.
+- **Rex 1.1:** Studio opens as a block of its own.
+
+## [0.11.2] - 2026-12-26
+
+GitHub only. Repairs the packages: they held hard links.
+
+## [0.11.1] - 2026-12-26
+
+GitHub only.
+
+- Videos play inside Studio, and a comment can name the second it is about.
+- On a Mac, `mktg studio` opens the native window.
+- `install.sh` installs marketing-cli without Node.js.
+- `mktg doctor` no longer warns about tools and keys that are optional.
 
 ## [0.11.0] - 2026-12-23
 

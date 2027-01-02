@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 
 const rawArgs = process.argv.slice(2)
+// No command, or --help: how to use it, and nothing else.
+const asksHelp = rawArgs.length === 0 || rawArgs.includes('--help') || rawArgs.includes('-h')
 const ACCESS_TOKEN = process.env.GA4_ACCESS_TOKEN
 const DATA_API = 'https://analyticsdata.googleapis.com/v1beta'
 const ADMIN_API = 'https://analyticsadmin.googleapis.com/v1beta'
@@ -77,12 +79,12 @@ function parseArgs(args) {
 }
 
 const args = parseArgs(rawArgs)
-const [cmd, sub, ...rest] = args._
+const [cmd, sub, ...rest] = asksHelp ? [] : args._
 
 // Measurement Protocol uses its API secret, independently of OAuth.
-if (!ACCESS_TOKEN && rawArgs.length > 0 && !(cmd === 'events' && sub === 'send')) {
-  console.error(JSON.stringify({ error: 'GA4_ACCESS_TOKEN environment variable required' }))
-  process.exit(1)
+if (!ACCESS_TOKEN && !asksHelp && !(cmd === 'events' && sub === 'send')) {
+  console.error(JSON.stringify({ error: 'GA4_ACCESS_TOKEN is not set' }))
+  process.exit(3)
 }
 
 function reportInteger(name, minimum) {
@@ -222,7 +224,9 @@ async function main() {
       }
   }
 
-  if (result?.error && rawArgs.length > 0) process.exitCode = 1
+  if (asksHelp) result = { usage: result.usage }
+  else if (/^Unknown .*(command|action)\b/.test(result?.error)) process.exitCode = 2
+  else if (result?.error) process.exitCode = 1
   console.log(JSON.stringify(result, null, 2))
 }
 

@@ -67,6 +67,28 @@ test "words that were begun go along to another part, and stay with their page" 
     assert s.made_now.about == .Some(AboutMade { label: "Heading" })
 }
 
+test "a tab offers no press on the page that Studio never hears of, and says where to talk instead" {
+    let s = made_of([thing("a", "page")])
+    let _ = s.made_now.known.insert("a", open_page("a"))
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Go { to: "/made/a" }, mut cmds)
+    s.arrive()
+    assert all_said(s, 1_280.0).contains("Say something about all of it") && !all_said(s, 1_280.0).contains("mktg studio")
+    s.is_web = true
+    s.is_tab = true
+    let in_tab = all_said(s, 1_280.0)
+    assert in_tab.contains(TELL_THERE) && !in_tab.contains("Say something about all of it") && !in_tab.contains("Press any")
+    s.can_connect = true
+    assert all_said(s, 1_280.0).contains(CONNECT_FIRST)
+    // Their own browser: they can say something about all of it. No press on a part reaches Studio there.
+    s.is_tab = false
+    let in_theirs = all_said(s, 1_280.0)
+    assert in_theirs.contains("Say something about all of it") && !in_theirs.contains("Press any") && !in_theirs.contains("connect this")
+    let empty = made_of([])
+    empty.is_web = true
+    assert !all_said(empty, 1_280.0).contains("Press any part")
+}
+
 test "a field that they closed stays closed when the words of the last time come, and one of the last time opens" {
     let s = made_of([thing("a", "page")])
     let _ = s.made_now.known.insert("a", open_page("a"))

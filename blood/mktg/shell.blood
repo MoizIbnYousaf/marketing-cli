@@ -154,7 +154,7 @@ priv fn looked_up(t: mktg.call.Typed, shell: Vec<str>) -> Next needs { mktg.stud
             fixes: ["mktg --help", "Available: ${std.text.join(mktg.inside.commands(p), ", ")}"]
         }
     }
-    if help { return .Say(.{ text: mktg.help.command(about, t.args, s), exit: 0 }) }
+    if help && !(name == "tool" && mktg.tool.asks_help(t.args)) { return .Say(.{ text: mktg.help.command(about, t.args, s), exit: 0 }) }
     if !is_folder(s.cwd) {
         fail core.invalid("--cwd is not an existing directory: ${s.cwd}", ["Pass an absolute path to a project directory", "Omit --cwd to use the current directory"])
     }

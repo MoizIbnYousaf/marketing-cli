@@ -1,0 +1,20 @@
+namespace mktg.aeo
+
+test "on a screen the readers of AI are counted, and each one that may not come in says why" {
+    let one = core.aeo.Reader { agent: "OAI-SearchBot", of: "ChatGPT", engines: [], does: .Answers, state: .Open, say: "robots.txt lets it in" }
+    let readers: Vec<core.aeo.Reader> = [
+        one.clone(), .{ agent: "Bingbot", state: .Unsure, say: "The site did not answer", ..one.clone() }, .{ agent: "Googlebot", state: .Unsure, say: "The site did not answer", ..one.clone() }
+        .{ agent: "GPTBot", does: .Training, state: .Closed, say: "robots.txt closes the site to it", ..one.clone() }, .{ agent: "ClaudeBot", does: .Training, ..one.clone() }
+    ]
+    assert readers_said(readers) == [
+        "1 of 3 readers that fetch pages for AI answers can open it."
+        "  Bingbot, Googlebot: The site did not answer."
+        "1 of 2 readers that collect text to train AI can open it. To keep those out is your choice."
+        "  GPTBot: robots.txt closes the site to it."
+    ]
+    assert readers_said([one.clone(), one.clone()]) == ["All 2 readers that fetch pages for AI answers can open it."]
+    // Where the site did not answer, nobody was kept out.
+    let silent = core.aeo.Reader { state: .Unsure, say: "The site did not answer", ..one.clone() }
+    assert readers_said([silent.clone(), .{ agent: "Bingbot", ..silent.clone() }]) == ["Nobody knows yet whether the 2 readers that fetch pages for AI answers can open it.", "  OAI-SearchBot, Bingbot: The site did not answer."]
+    assert readers_said([.{ agent: "GPTBot", does: .Training, ..silent }, .{ does: .Training, ..one }])[0] == "1 of 2 readers that collect text to train AI can open it."
+}

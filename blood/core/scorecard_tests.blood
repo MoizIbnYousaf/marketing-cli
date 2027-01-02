@@ -84,6 +84,32 @@ test "csv import leaves empty cells unknown and json null stays unknown" {
     }
 }
 
+test "a csv is read in any language, with the mark of Excel, and with line breaks in quotes" {
+    let words = "caf\u{e9}, \u{1f600} \u{2013} \"\u{65e5}\u{672c}\""
+    let csv = "\u{feff}Post ID,Platform,Source,Impressions\r\n1,x,\"${words.replace("\"", "\"\"")}\r\nn\u{e4}chste\",7\n\r\n2,x,\u{e9},"
+    let rows = from_csv(csv)?
+    assert rows.len() == 2 && rows[0].post == 1 && rows[0].source == "$words\r\nn\u{e4}chste" && rows[0].impressions == .Some(7.0)
+    assert rows[1].post == 2 && rows[1].source == "\u{e9}" && rows[1].impressions is .None
+}
+
+test "whatever stands in a csv, it comes out as it went in" (seed: u64) {
+    let bits: [str; 9] = ["\"", ",", "\n", "\r\n", "\u{e9}", "\u{1f600}", "\u{feff}", "a", " "]
+    let (left, cells): (u64, Vec<str>) = (seed, [])
+    for _ in 0..4u64 {
+        let cell = ""
+        for _ in 0..4u64 { cell.push(bits[left % 9]); left /= 9 }
+        cells.push(cell)
+    }
+    let text = std.text.join(["\"${c.replace("\"", "\"\"")}\"" for c in cells], ",")
+    assert csv_lines("$text\n$text") == [cells.clone(), cells]
+}
+
+test "a number that nobody can have counted is refused with its line" {
+    for raw in ["NaN", "1e999", "-inf", "abc"] {
+        assert (try from_csv("post_id,impressions\n1,$raw\n")) is .Err(r) && r.code == "INVALID_ARGS" && r.message == "Line 2: impressions is not a number"
+    }
+}
+
 test "tag writes the format on the post" {
     provide { std.sys.Host, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } {
         let tmp = std.r#test.TempDir.with_prefix("core-scorecard-tag")?

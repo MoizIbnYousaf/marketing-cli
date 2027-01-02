@@ -1,14 +1,16 @@
 #!/usr/bin/env node
 
 const rawArgs = process.argv.slice(2)
+// No command, or --help: how to use it, and nothing else.
+const asksHelp = rawArgs.length === 0 || rawArgs.includes('--help') || rawArgs.includes('-h')
 const API_KEY = process.env.PADDLE_API_KEY
 const BASE_URL = process.env.PADDLE_SANDBOX === 'true'
   ? 'https://sandbox-api.paddle.com'
   : 'https://api.paddle.com'
 
-if ((!API_KEY) && rawArgs.length > 0) {
-  console.error(JSON.stringify({ error: 'PADDLE_API_KEY environment variable required' }))
-  process.exit(1)
+if ((!API_KEY) && !asksHelp) {
+  console.error(JSON.stringify({ error: 'PADDLE_API_KEY is not set' }))
+  process.exit(3)
 }
 
 
@@ -65,7 +67,7 @@ function parseArgs(args) {
 }
 
 const args = parseArgs(rawArgs)
-const [cmd, sub, ...rest] = args._
+const [cmd, sub, ...rest] = asksHelp ? [] : args._
 
 function buildQuery() {
   const params = new URLSearchParams()
@@ -408,7 +410,9 @@ async function main() {
       }
   }
 
-  if (result?.error && rawArgs.length > 0) process.exitCode = 1
+  if (asksHelp) result = { usage: result.usage }
+  else if (/^Unknown .*(command|action)\b/.test(result?.error)) process.exitCode = 2
+  else if (result?.error) process.exitCode = 1
   console.log(JSON.stringify(result, null, 2))
 }
 

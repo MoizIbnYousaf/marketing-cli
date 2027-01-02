@@ -124,7 +124,7 @@ fn known_with(root: str, home: str, state: Option<State>, lost: bool) -> Known n
     let speaker: Option<Speaker> = if is_direct { speaker_at(place ?? "", accounts, profiles) } else { .None }
     let (post, too_long, names_account): (Option<PostNow>, Option<str>, bool) = (.None, .None, false)
     if first is .Some(f) {
-        let trouble: Option<str> = if boxed is .Some(p) { trouble_of(p) } else { .None }
+        let trouble: Option<str> = if boxed is .Some(p) { trouble_of(p) } else if live is .None && !is_direct && at is .Some(to) && in_another(outbox, folder, f, to) is .Some(twin) { .Some(same_elsewhere(twin, to.name)) } else { .None }
         let shown = shown_key(f.text, at, .None)
         let is_yes = if f.yes is .Some(y) { y.shown == shown } else { false }
         if speaker is .Some(who) {
@@ -178,6 +178,11 @@ priv fn out_already(boxed: Option<core.sending.Post>, own: [core.sending.Post], 
     .None
 }
 priv fn live_of(p: core.sending.Post) -> Live { .{ place: p.platform.clone(), link: p.url.clone(), on: p.changed_at.clone() } }
+
+/// The same post for the same place, which the outbox keeps for another folder and takes only once.
+priv fn in_another(outbox: [core.sending.Post], folder: str, f: First, at: At) -> Option<core.sending.Post> needs { std.sys.Fs } {
+    core.sending.already_there([p.clone() for p in outbox if ground.files.real(p.project) != folder], CAMPAIGN, at.id, core.sending.nobody(at.id), words_only(f.text))
+}
 
 /// Whoever puts it in the outbox writes its number down a moment later, and somebody may look in between.
 priv fn just_put(own: [core.sending.Post], f: First) -> Option<str> {

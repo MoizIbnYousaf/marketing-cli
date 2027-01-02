@@ -46,10 +46,12 @@ priv fn flat(text: str) -> str needs { ground.text.Icu } {
 
 /// A followed brand by the name we keep it under, or any other name as it is written.
 priv fn seen_as(name: str, text: str, brands: Vec<Brand>) -> Option<Seen> needs { ground.text.Icu } {
-    let small = ground.text.lower(name)
-    let is: Brand = .{ name: name.clone() }
-    for b in brands { for s in b.spellings() { if ground.text.lower(s) == small { is = b.clone() } } }
-    names_in(text, [is]).get_cloned(0)
+    let called = followed_as(brands).name(name)
+    let one: Brand = .{ name: name.clone() }
+    for b in brands { if b.name == called { one = b.clone(); break } }
+    // A reader says that these words are the name, so they are, also in small letters.
+    one.aliases.push(name.clone())
+    names_in(text, [one]).get_cloned(0)
 }
 
 /// What a reader found, for the answers of this check. All of it is right, or it is a refusal.

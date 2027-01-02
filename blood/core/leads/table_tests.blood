@@ -103,3 +103,20 @@ test "a size is read as the pattern of the TypeScript program reads it" {
         sizes_in(text) == by_pattern && has_no_end == (!by_pattern.is_empty() && ground.rx.of(r"\+|\b(?:over|more than|at least)\b", "i").test(text))
     }
 }
+
+test "the price at treg says what may be paid already, and nobody else's does" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("leads-before")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { core.Place.At("${tmp.path()}/shop", tmp.path()), core.sources.Settings.Of(["TREG_TOKEN=a-made-up-token"]), NoWay } {
+            let (q, treg): (core.sources.Question, core.sources.Id) = (.LinkCount { site: "harbor.example" }, .Treg)
+            let prices: Vec<Price> = [.{ source: treg.id(), name: "treg", unit: "usd", can: true, say: "Up to $$0.02 at treg" }, .{ source: "firecrawl", name: "Firecrawl", unit: "credits", can: true, say: "Free" }]
+            assert [p.say.clone() for p in with_before(prices, [q.clone()])?] == [p.say.clone() for p in prices]
+            core.spending.set_limit("treg", .Some(1.0), { _ => () })?
+            let .Some(plan) = core.sources.plan(.Treg, q) else { assert false; return }
+            let _ = core.spending.hold(.{ id: treg.id(), name: "treg", unit: .Usd }, "search/links", 0.02, core.answers.name(treg.id(), plan.call))?
+            let after = with_before(prices, [q])?
+            assert after[0].say.starts_with("Up to $$0.02 at treg. treg was asked this already") && after[1].say == "Free"
+        }
+    }
+}

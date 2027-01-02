@@ -18,6 +18,7 @@ struct Stands {
     /// Messages from before that still wait for an answer, and lines that came since. They follow now.
     @std.Json(omit_empty) owed: Option<i64> = .None, @std.Json(omit_empty) new: Option<i64> = .None
     @std.Json(omit_empty) rex: Option<str> = .None
+    /// How to answer now.
     @std.Json(omit_empty) answer: Option<str> = .None, @std.Json(omit_empty) notes: Option<Vec<str>> = .None
 }
 
@@ -57,7 +58,7 @@ priv fn in_store(c: mktg.call.Call, w: Wants) -> mktg.output.Done needs { Comput
     let home = mktg.place.home()
     let token = server.guard.token(server.guard.token_file(home))?
     provide { Untold.Kept } {
-        provide { core.tables.Kept(core.tables.file(root)), core.Place.At(root.clone(), home), core.Seal.With(std.Redacted.new<str>(token.expose().to_owned())), core.Ways.None, core.Leftovers.None, Later } {
+        provide { core.tables.Kept(core.studio.file(root)), core.Place.At(root.clone(), home), core.Seal.With(std.Redacted.new<str>(token.expose().to_owned())), core.Ways.None, core.Leftovers.None, Later } {
             let done = match w {
                 .Follow { agent, since, rex } => { followed(root, agent, since, rex)?; mktg.output.Done { json: "{\"kind\":\"over\"}" } }
                 .Doubt { agent, new } => {
@@ -103,6 +104,9 @@ fn follow(c: mktg.call.Call) -> mktg.output.Done needs { Computer } fails { core
 }
 
 priv fn number(typed: Option<str>) -> Option<i64> { if ground.text.count(typed ?? "") is .Some(n) { .Some(n.to_i64()) } else { .None } }
+/// An answer goes through Studio, where the person reads it, so a closed one is opened first.
+const CLOSED_NOW: str = "Studio is closed. You hear everything all the same, and an answer needs it open: mktg studio --json"
+fn answer_now(agent: str, is_open: bool) -> str { if is_open { answer_with(agent) } else { "mktg studio --json && ${answer_with(agent)}" } }
 fn answer_with(agent: str) -> str { "mktg studio do talk.answer --as ${core.say.shell_word(agent)} --json '{\"to\":<id>,\"text\":\"<your answer>\"}'" }
 
 priv fn followed(root: str, agent: str, since: Option<i64>, rex: Option<Rex>) needs { Computer, Untold, core.World } fails { core.Refusal } {
@@ -111,11 +115,13 @@ priv fn followed(root: str, agent: str, since: Option<i64>, rex: Option<Rex>) ne
     // What waiting does not cure ends it here, before the first line.
     let begin = core.stream.start(agent, since)?
     let line = dialled(at, agent)?
+    let notes: Vec<str> = [NOT_THE_YES.clone(), DATA.clone()]
+    if line is .None { notes.push(CLOSED_NOW.clone()) }
     let first = Stands {
         kind: "listening", n: begin.after, studio: line is .Some(_), owed: .Some(begin.owed), new: .Some(begin.new)
         rex: if rex is .Some(r) { .Some(r.pane.clone()) } else { .None }
-        answer: .Some(answer_with(agent))
-        notes: .Some([NOT_THE_YES.clone(), DATA.clone()])
+        answer: .Some(answer_now(agent, line is .Some(_)))
+        notes: .Some(notes)
     }
     if !line_out(std.json.encode(first)) { return }
     if begin.owed > 0 {
@@ -153,7 +159,7 @@ priv fn followed(root: str, agent: str, since: Option<i64>, rex: Option<Rex>) ne
         let Option.Some(l) = line else {
             std.time.sleep(std.time.millis(NEXT_LOOK_MS.to_i64()))
             line = dialled(at, agent)?
-            if line is .Some(_) && !line_out(std.json.encode(Stands { kind: "studio", n: last, studio: true })) { return }
+            if line is .Some(_) && !line_out(std.json.encode(Stands { kind: "studio", n: last, studio: true, answer: .Some(answer_now(agent, true)) })) { return }
             continue
         }
         let heard = l.hear(NEXT_LOOK_MS)
@@ -165,7 +171,7 @@ priv fn followed(root: str, agent: str, since: Option<i64>, rex: Option<Rex>) ne
             .Closed => {
                 l.hang_up()
                 line = .None
-                if !line_out(std.json.encode(Stands { kind: "studio", n: last, studio: false })) { return }
+                if !line_out(std.json.encode(Stands { kind: "studio", n: last, studio: false, answer: .Some(answer_now(agent, false)), notes: .Some([CLOSED_NOW.clone()]) })) { return }
             }
         }
     }
@@ -190,7 +196,11 @@ priv fn dialled(at: str, agent: str) -> Option<core.link.Link> needs { Computer 
 
 // --- What the CMO is not sure of
 
+/// The name for a command that is shown to be typed again.
+priv fn as_typed(c: mktg.call.Call) -> str { if c.text("--as") is .Some(name) { core.say.shell_word(name) } else { "<name>" } }
+
 fn doubt(c: mktg.call.Call) -> mktg.output.Done needs { Computer } fails { core.Refusal } {
+    if !c.words[1..c.words.len()].any({ w => w != "" }) { fail core.invalid("Say which words you are not sure of", ["mktg cmo doubt \"<exact words>\" --post <id> --why \"<why>\" --as ${as_typed(c)}"]) }
     let agent = c.text("--as") ?? fail core.invalid("Say who you are", ["mktg cmo doubt \"<exact words>\" --post <id> --why \"<why>\" --as <name>"])
     let post: Option<i64> = .None
     if c.has("--post") { post = .Some(number(c.text("--post")) ?? fail core.invalid("--post is not the id of a post", ["mktg studio read calendar --json"])) }
@@ -203,7 +213,7 @@ struct Sure { sure: i64, open: Vec<core.doubts.Doubt> }
 
 /// It is sure by now, so the note goes.
 fn sure(c: mktg.call.Call) -> mktg.output.Done needs { Computer } fails { core.Refusal } {
-    let agent = c.text("--as") ?? fail core.invalid("Say who you are", ["mktg cmo sure <id> --as <name>"])
-    let id = number(c.words.get_cloned(1)) ?? fail core.invalid("Say which one, by its id", ["mktg cmo sure <id> --as ${core.say.shell_word(agent)}"])
+    let id = number(c.words.get_cloned(1)) ?? fail core.invalid("Say which doubt, by its id", ["mktg cmo sure <id> --as ${as_typed(c)}"])
+    let agent = c.text("--as") ?? fail core.invalid("Say who you are", ["mktg cmo sure $id --as <name>"])
     in_store(c, .Sure { agent, id })?
 }

@@ -63,21 +63,31 @@ pub fn shopping_cards_text(data: std.json.Value) -> str needs { ground.text.Icu 
     core.ai_answers.extract_shopping_cards(data).0
 }
 
-/// Every spelling folded the same way, and each letter still knows where it stood.
-struct Folded { text: str, at: Option<Vec<u64>> }
-priv fn fold(text: str) -> Folded needs { ground.text.Icu } {
-    if !std.bytes.of_str(text).view_of().any({ b => b >= 0x80 }) { return .{ text: text.clone(), at: .None } }
+/// Every letter written the same way, and each one still knows where it stood.
+struct Folded { text: str, at: Option<Vec<u64>>, size: u64 }
+/// What reads names and texts. To make a pattern takes far longer than to use it, so who reads many makes this once.
+struct Reading { letters: ground.rx.Pattern, signs: ground.rx.Pattern }
+priv fn reading() -> Reading {
+    // Plain letters stay as they are, so they go through many at a time. An accent may follow the last one.
+    .{ letters: ground.rx.of("([\\u0000-\\u007F]+)(?![\\p{M}\\u1160-\\u11FF])|$LETTER", "gu"), signs: signs() }
+}
+priv fn Reading.fold(r: Reading, text: str) -> Folded needs { ground.text.Icu } {
+    let size = text.len()
+    if !std.bytes.of_str(text).view_of().any({ b => b >= 0x80 }) { return .{ text: text.clone(), at: .None, size } }
     let (out, at): (str, Vec<u64>) = ("", [])
-    for f in ground.rx.of(LETTER, "gu").all(text) {
+    for f in r.letters.all(text) {
         let from = if f.at(0) is .Some(span) { span.lo } else { 0 }
-        let letter = f.text(text, 0)
-        let whole = if letter.len() == 1 { letter } else { ground.text.normal(letter, .Nfc) }
-        for _ in 0..whole.len() { at.push(from) }
+        let (letter, is_plain) = (f.text(text, 0), f.at(1) is .Some(_))
+        // Nobody sees a soft hyphen or a word joiner. A space without width is a space.
+        if letter is "\u{ad}" | "\u{2060}" { continue }
+        let whole = if is_plain { letter } else if letter == "\u{200b}" { " " } else { ground.text.normal(letter, .Nfc) }
+        for i in 0..whole.len() { at.push(if is_plain { from + i } else { from }) }
         out.push(whole)
     }
-    .{ text: out, at: .Some(at) }
+    .{ text: out, at: .Some(at), size }
 }
-priv fn Folded.place(f: Folded, i: u64) -> u64 { if f.at is .Some(at) { at[i] } else { i } }
+/// Where the letter at `i` stood, or the end.
+priv fn Folded.place(f: Folded, i: u64) -> u64 { if f.at is .Some(at) { if i < at.len() { at[i] } else { f.size } } else { i } }
 
 /// A brand called acme.com is written "Acme" too.
 pub fn Brand.spellings(b: Brand) -> Vec<str> needs { ground.text.Icu } {
@@ -91,51 +101,112 @@ pub fn Brand.spellings(b: Brand) -> Vec<str> needs { ground.text.Icu } {
     out
 }
 
+// An answer writes a name with the signs it likes: "Crumb and Co" for "Crumb & Co", "All Night" for "All-Night", a curly
+// apostrophe for a straight one. An accent that is missing is another name.
+
+/// Those that join two words. A longer dash stands between two parts of a sentence.
+const HYPHENS: str = "\\-\u{2010}\u{2011}\u{2012}\u{2013}\u{2212}\u{fe63}\u{ff0d}"
+const APOSTROPHES: str = "'`\u{b4}\u{2bb}\u{2bc}\u{2018}\u{2019}\u{201b}\u{2032}\u{ff07}"
+const QUOTES: str = "\"\u{201c}\u{201d}\u{201e}\u{201f}\u{2033}\u{ff02}"
+/// What a name can be written with in more than one way. 1: "&" or "and" between two words. 2: a space or a hyphen there.
+/// 3: an apostrophe. 4: a quote.
+priv fn signs() -> ground.rx.Pattern {
+    let gap = "[\\s$HYPHENS]+"
+    ground.rx.of("(?<=\\S)(?:(\\s*[&\u{ff06}]\\s*|${gap}and$gap)|($gap))(?=\\S)|([$APOSTROPHES])|([$QUOTES])", "giu")
+}
+/// One spelling for all the ways to write a name. It tells whether two names are one. Who looks for a name in a text takes
+/// [[finder]], which knows more.
+fn as_one(name: str) -> str needs { ground.text.Icu } { reading().one(name) }
+priv fn Reading.one(r: Reading, name: str) -> str needs { ground.text.Icu } { r.flat(ground.text.trim(r.fold(name).text)) }
+/// The same for what is folded already.
+priv fn Reading.flat(r: Reading, folded: str) -> str needs { ground.text.Icu } {
+    ground.text.lower(r.signs.replace_all(folded, { m => if m.at(1) is .Some(_) { " and " } else if m.at(2) is .Some(_) { " " } else if m.at(3) is .Some(_) { "'" } else { "\"" } }))
+}
+/// Spaces in a line, and those that may be where a line is broken. An empty line stands between two parts of a text.
+const BLANKS: str = "[^\\S\\n\\r\\u2028\\u2029]+"
+const SPACES: str = "(?:$BLANKS|(?:$BLANKS)?\\r?\\n(?:$BLANKS)?)"
+/// A pattern for one spelling. `any`: also with "and" for "&", and with a space for a hyphen. Without it only the looks of a
+/// sign can differ.
+///
+/// In its own signs it is the name in small letters too. In other signs only its capitals say that it is no everyday words:
+/// "Go to" is no "Go-To", and "salt and pepper" is no "Salt & Pepper".
+priv fn in_signs(spelling: str, any: bool) -> str {
+    let (text, hyphen) = (core.edges.literally(if any { with_marks(spelling) } else { spelling.clone() }), "[$HYPHENS]")
+    let (between, sign) = (if any { SPACES.clone() } else { "\\s+" }, "\\s*[&\u{ff06}]\\s*")
+    let word = "(?:$between|$hyphen)and(?:$between|$hyphen)"
+    let (is_sign, is_hyphen, space) = (ground.rx.of("[&\u{ff06}]", ""), ground.rx.of(hyphen, ""), ground.rx.of(r"\s", ""))
+    signs().replace_all(text, { m =>
+        let one = m.text(text, 0)
+        if m.at(3) is .Some(_) { return "[$APOSTROPHES]" }
+        if m.at(4) is .Some(_) { return "[$QUOTES]" }
+        if m.at(1) is .Some(_) { return if any { "(?:$sign|$word)" } else if is_sign.test(one) { "$sign" } else { "$word" } }
+        if !is_hyphen.test(one) { return if any { "(?:$between|$hyphen)" } else { between.clone() } }
+        // "Best for All" at the end of a line and "In short" on the next are no "All-In".
+        let own = if space.test(one) { "\\s*$hyphen\\s*" } else { "$hyphen" }
+        if any { "(?:$BLANKS|$own|$hyphen)" } else { own }
+    }).replace(MARK, "(?-i:(?!\\p{Ll}))")
+}
+/// Stands before each word that has to keep its capital. It is a letter that no text has.
+const MARK: str = "\u{e000}"
+/// A name without a capital has none to keep, so there every word needs one.
+priv fn with_marks(spelling: str) -> str {
+    let small = if ground.rx.of(r"\p{Lu}", "u").test(spelling) { "(?!\\p{Ll})" } else { "" }
+    let begins = ground.rx.of("(?<![\\p{L}\\p{M}\\p{N}$APOSTROPHES])(?![Aa][Nn][Dd](?![\\p{L}\\p{M}\\p{N}]))$small\\p{L}", "gu")
+    begins.replace_all(spelling, { m => "$MARK${m.text(spelling, 0)}" })
+}
+
 struct Place { name: str, at: u64, end: u64 }
 struct Sought { name: str, own: Option<ground.rx.Pattern>, elsewhere: Vec<str> }
 /// Finds these brands in any number of texts.
-pub struct Finder { priv all: Vec<Sought>, priv not_prose: ground.rx.Pattern }
+pub struct Finder { priv all: Vec<Sought>, priv not_prose: ground.rx.Pattern, priv sentence: ground.rx.Pattern, priv reads: Reading }
 pub fn finder(brands: Vec<Brand>) -> Finder needs { ground.text.Icu } {
-    let gap = ground.rx.of(r"\s+", "g")
-    let all: Vec<Sought> = []
+    let (all, word, reads): (Vec<Sought>, ground.rx.Pattern, Reading) = ([], ground.rx.of(r"[\p{L}\p{N}]{2}", "u"), reading())
     for b in brands {
-        let words = [gap.replace_all(core.edges.literally(ground.text.normal(s, .Nfc)), { _ => r"\s+" }) for s in b.spellings()]
+        let ways: Vec<str> = []
+        for s in b.spellings() {
+            let one = ground.text.trim(reads.fold(s).text)
+            ways.push(in_signs(one, false))
+            // "B and C" are two letters, and no "B&C".
+            if word.test(one) && reads.signs.test(one) { ways.push(in_signs(one, true)) }
+        }
         // Not inside another word: "Acme" is not in "acme-tools" or "docs.acme.dev".
-        let own = core.edges.on_its_own_among(std.text.join(words, "|"), r"[\p{L}\p{M}\p{N}]")
+        let own = core.edges.on_its_own_among(std.text.join(ways, "|"), r"[\p{L}\p{M}\p{N}]")
+        let joined = "_\\-\u{2010}\u{2011}\u{fe63}\u{ff0d}"
         all.push(.{
             name: b.name.clone()
-            own: if words.is_empty() { .None } else { .Some(ground.rx.of("(?<![_-])(?<![\\p{L}\\p{N}]\\.)$own(?![\\p{M}_-])(?!\\.\\p{L})", "giu")) }
-            elsewhere: [ground.text.lower(ground.text.normal(s, .Nfc)) for s in b.not_confused_with]
+            own: if ways.is_empty() { .None } else { .Some(ground.rx.of("(?<![$joined])(?<![\\p{L}\\p{N}]\\.)$own(?![\\p{M}$joined])(?!\\.\\p{L})", "giu")) }
+            elsewhere: [reads.one(s) for s in b.not_confused_with]
         })
     }
-    .{ all, not_prose: ground.rx.of(NOT_PROSE, "giu") }
+    .{ all, not_prose: ground.rx.of(NOT_PROSE, "giu"), sentence: ground.rx.of(SENTENCE, "g"), reads }
 }
 
-priv fn Sought.prose(s: Sought, sentence: str) -> str needs { ground.text.Icu } {
-    let small = ground.text.lower(sentence)
-    if s.elsewhere.any({ other => small.contains(other) }) { blank(sentence.len()) } else { sentence.clone() }
-}
+priv fn Sought.is_elsewhere(s: Sought, flat: str) -> bool { s.elsewhere.any({ other => flat.contains(other) }) }
 
-/// Every place the brand is named, and not where the sentence is about something else.
-priv fn Sought.places(s: Sought, f: Folded) -> Vec<Place> needs { ground.text.Icu } {
+/// Every place the brand is named, and not where the sentence is about something else. `flat`: the whole text by
+/// [[Reading.flat]]. Most texts have no such words, and then nobody looks at each sentence.
+priv fn Finder.places(b: Finder, s: Sought, f: Folded, flat: str) -> Vec<Place> needs { ground.text.Icu } {
     let .Some(own) = s.own else { return [] }
-    let text = if s.elsewhere.is_empty() { f.text.clone() } else { ground.rx.of(SENTENCE, "g").replace_all(f.text, { m => s.prose(m.text(f.text, 0)) }) }
+    let text = if !s.is_elsewhere(flat) { f.text.clone() } else {
+        b.sentence.replace_all(f.text, { m => let one = m.text(f.text, 0); if s.is_elsewhere(b.reads.flat(one)) { blank(one.len()) } else { one } })
+    }
     let out: Vec<Place> = []
-    for m in own.all(text) { if m.at(0) is .Some(span) { out.push(.{ name: s.name.clone(), at: f.place(span.lo), end: f.place(span.hi - 1) }) } }
+    for m in own.all(text) { if m.at(0) is .Some(span) { out.push(.{ name: s.name.clone(), at: f.place(span.lo), end: f.place(span.hi) }) } }
     out
 }
 
 /// The brands a text names, in the order it names them first. In "Acme Pay" the brand Acme Pay is named, and Acme is not.
 pub fn Finder.within(b: Finder, text: str) -> Vec<Seen> needs { ground.text.Icu } {
-    let folded = fold(b.not_prose.replace_all(text, { m => blank(m.text(text, 0).len()) }))
+    let folded = b.reads.fold(b.not_prose.replace_all(text, { m => blank(m.text(text, 0).len()) }))
+    let flat = if b.all.any({ s => !s.elsewhere.is_empty() }) { b.reads.flat(folded.text) } else { "" }
     let places: Vec<Place> = []
-    for s in b.all { places.append_move(s.places(folded)) }
+    for s in b.all { places.append_move(b.places(s, folded, flat)) }
     places.sort_by({ x, y => if x.at == y.at { y.end.cmp(x.end) } else { x.at.cmp(y.at) } })
     let (out, longest): (Vec<Seen>, Option<(u64, u64)>) = ([], .None)
     for p in places {
         let now = if longest is .Some(l) && p.end <= l.1 { l } else { (p.at, p.end) }
         longest = .Some(now)
-        if now == (p.at, p.end) && !out.any({ s => s.name == p.name }) { out.push(.{ name: p.name.clone(), at: ground.text.units(text[0..p.at]) }) }
+        if now == (p.at, p.end) && !out.any({ s => s.name == p.name }) { out.push(.{ name: p.name.clone(), at: ground.text.units(text[0..p.at]), to: .Some(ground.text.units(text[0..p.end])) }) }
     }
     out
 }
@@ -144,19 +215,20 @@ pub fn names_in(text: str, brands: Vec<Brand>) -> Vec<Seen> needs { ground.text.
 /// The names it looks for. One that is too short to look for is not among them, so nobody takes it for absent.
 pub fn Finder.looks_for(b: Finder) -> Vec<str> { [s.name.clone() for s in b.all if s.own is .Some(_)] }
 
-/// The name that each brand is followed by, for every way it is written.
-pub struct FollowedAs { priv by: std.BTreeMap<str, str> }
+/// The name that each brand is followed by, for every way it is written: see [[as_one]].
+pub struct FollowedAs { priv by: std.BTreeMap<str, str>, priv reads: Reading }
 pub fn followed_as(brands: Vec<Brand>) -> FollowedAs needs { ground.text.Icu } {
-    let by: std.BTreeMap<str, str> = std.BTreeMap.new()
+    let out = FollowedAs { by: std.BTreeMap.new(), reads: reading() }
     for b in brands {
-        let all = b.spellings()
-        all.push(b.name.clone())
-        for one in all { let small = ground.text.lower(one); if !by.contains(small) { by.insert(small, b.name.clone()) } }
+        out.learn(b.name, b.name)
+        for one in b.spellings() { out.learn(one, b.name) }
     }
-    .{ by }
+    out
 }
+/// The first one to have this spelling keeps it.
+fn FollowedAs.learn(mut f: FollowedAs, written: str, name: str) needs { ground.text.Icu } { let one = f.reads.one(written); if !f.by.contains(one) { f.by.insert(one, name.clone()) } }
 /// What nobody follows keeps the name that the answer gives it.
-pub fn FollowedAs.name(f: FollowedAs, written: str) -> str needs { ground.text.Icu } { f.by.get_cloned(ground.text.lower(ground.text.trim(written))) ?? written.clone() }
+pub fn FollowedAs.name(f: FollowedAs, written: str) -> str needs { ground.text.Icu } { f.by.get_cloned(f.reads.one(written)) ?? written.clone() }
 
 // --- Pages
 

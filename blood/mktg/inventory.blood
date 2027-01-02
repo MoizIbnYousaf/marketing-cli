@@ -10,7 +10,7 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here, core.
     if what != "" && !STEPS.any({ s => s == what }) {
         fail core.invalid("mktg inventory does not know '$what'", ["mktg inventory --channel x --json", "mktg inventory import --file marketing/posts.json --channel x --json"])
     }
-    let db = core.studio.file(c.shared.cwd)
+    let db = if c.shared.dry || what == "" || what == "show" { core.studio.to_look_at(c.shared.cwd) } else { core.studio.file(c.shared.cwd) }
     provide { core.tables.Kept(db), core.Live.Nobody, core.Place.At(c.shared.cwd.clone(), mktg.place.home()) } {
         match what {
             "import" => import_posts(c)?

@@ -159,6 +159,8 @@ test "presence, activity take-back, settings timer and keys, and sources limits"
     s.take_in(Said { ask: .Sources, status: 200, body: SAMPLE_SOURCES })
     let src_lines = spoken(s, 1280.0, 860.0)
     assert src_lines.any({ l => l.contains("Treg") }) && src_lines.any({ l => l.contains("Firecrawl") })
+    // The bill for an answer of Claude comes after it, so nobody is promised that the limit is never passed.
+    assert src_lines.any({ l => l.contains("with Claude it can end above the limit") })
     on(mut s, .Typed { what: limit_field("treg"), text: "25" }, mut cmds)
     on(mut s, .Limit { source: "treg" }, mut cmds)
     assert asked(mut s) == [.Limit { source: "treg", most: 25.0 }]

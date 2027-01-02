@@ -1,0 +1,74 @@
+/// Work that Studio puts in a list for somebody else: channels of the queue on this computer, skills and playbooks.
+namespace server
+
+/// The command, for a package with one skill in it.
+priv layer TwoSkills: server.command.Mktg {
+    fn run(args: Vec<str>, yes: server.command.Yes, ms: u64) -> server.command.Said {
+        if args == ["skill", "info", "seo-audit"] { return .Data(ground.js.ours("{\"name\":\"seo-audit\"}")) }
+        if args.len() == 3 && args[1] == "info" { return .No { code: "NOT_FOUND", message: "Skill '${args[2]}' not found", fix: .None } }
+        .No { code: "UNKNOWN_FLAG", message: "nobody should ask for ${std.text.join(args, " ")}", fix: .None }
+    }
+    fn told(args: Vec<str>, given: server.command.Given, ms: u64) -> server.command.Said { .No { code: "UNKNOWN_FLAG", message: "nobody should ask", fix: .None } }
+    fn start(args: Vec<str>, yes: server.command.Yes, ms: u64) -> server.command.Said { .No { code: "UNKNOWN_FLAG", message: "nobody should ask", fix: .None } }
+}
+
+test "a channel of the old queue is kept by Studio itself, and its key is not shown" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("channel")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.path().clone()
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TOKEN.clone()))
+            ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), project.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None, server.limit.Limit.Kept, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept, server.ways.Ways.Kept, TwoSkills
+            server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept, server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept, server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([]), ground.web.Curl, ground.web.MemoryFile, NoWay, core.calls.Kept, core.sources.Settings.Of([]), core.sources.Known.Here, server.seo.Check.One, server.aeo.Round.One, server.leads.Jobs.Kept, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            let folder = "$project/.mktg/native-publish"
+            let harbor = r#"{"identifier":"x","name":"Harbor Coffee","profile":"@harbor"}"#
+            assert seen(project, "/api/publish/native/account").contains("\"account\":null") && !core.disk.exists(folder)
+            assert said("queue.channel", harbor, false, project, "?dryRun=true").starts_with("200 ") && !core.disk.exists(folder)
+            let made = said("queue.channel", harbor, false, project)
+            std.test.assert_eq("$made", made.starts_with("200 ") && made.contains("\"profile\":\"harbor\""), true)
+            assert seen(project, "/api/publish/integrations?adapter=mktg-native").contains("\"name\":\"Harbor Coffee\"")
+            let account = seen(project, "/api/publish/native/account")
+            assert account.contains("\"providerCount\":1") && account.contains("apiKeyPreview") && !account.contains("\"apiKey\"")
+            // What is refused for real is refused in a dry run too.
+            let fax = r#"{"identifier":"fax","name":"Harbor","profile":"h"}"#
+            for query in ["", "?dryRun=true"] { assert said("queue.channel", fax, false, project, query).contains("Unsupported native provider 'fax'") }
+        }
+    }
+}
+
+test "only a skill and a playbook that exist can be asked for" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("asked")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.path().clone()
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TOKEN.clone()))
+            ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), project.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None, server.limit.Limit.Kept, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept, server.ways.Ways.Kept, TwoSkills
+            server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept, server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept, server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([]), ground.web.Curl, ground.web.MemoryFile, NoWay, core.calls.Kept, core.sources.Settings.Of([]), core.sources.Known.Here, server.seo.Check.One, server.aeo.Round.One, server.leads.Jobs.Kept, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            for query in ["", "?dryRun=true"] {
+                assert said("skill.run", r#"{"name":"seo-audit"}"#, false, project, query).starts_with("200 ")
+                let no_skill = said("skill.run", r#"{"name":"no-such-skill"}"#, false, project, query)
+                assert no_skill.contains("NOT_FOUND") && no_skill.contains("Skill 'no-such-skill' not found")
+                let no_recipe = said("playbook.run", r#"{"name":"nonexistent"}"#, false, project, query)
+                assert no_recipe.contains("NOT_FOUND") && no_recipe.contains("full-product-launch")
+            }
+            // Every recipe of the package, by the name that `mktg route` gives it and by its title.
+            let pack = core.disk.text_or_none("mktg/package.pack") ?? ""
+            let start = pack.find("=== skills/cmo/rules/playbooks.md") ?? 0
+            let page = pack[start + 4..pack.len()]
+            let titles = ground.rx.of(r"^## \d+\. (.+)$$", "gm").all(page[0..page.find("\n=== ") ?? page.len()])
+            assert titles.len() == 14
+            for t in titles {
+                let title = t.text(page, 1)
+                for name in [title.clone(), std.text.lower(title).replace(" ", "-")] { assert said("playbook.run", "{\"name\":${std.json.encode(name)}}", false, project).starts_with("200 ") }
+            }
+        }
+    }
+}

@@ -45,7 +45,7 @@ jobs:
           sh -n scripts/install-linux.sh
           sh -n scripts/check-install-sh-hosted.sh
           sh -n scripts/check-linux-portable.sh
-          sh -n scripts/smoke-debian13.sh
+          sh -n scripts/smoke-older-linux.sh
           sh -n blood/prepare-portable-libs.sh
           node --check rex/mktg-radar-open
 
@@ -167,5 +167,5 @@ jobs:
           (cd blood && blood pkg fetch && ./check.sh)
           sh scripts/check-linux-portable.sh blood/bin/mktg
 
-      - name: Smoke test mktg --version on debian:13
-        run: sh scripts/smoke-debian13.sh blood/bin/mktg
+      - name: Start mktg, a set-up and Studio on the oldest Linux systems that it is for
+        run: sh scripts/smoke-older-linux.sh blood/bin/mktg

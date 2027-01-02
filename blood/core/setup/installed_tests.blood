@@ -1,0 +1,67 @@
+namespace core.installed
+
+fn write(path: str, text: str) needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    ground.files.make_folder(std.path.parent(path) ?? ".", 0o777)?
+    ground.files.write_whole(path, text)?
+}
+
+test "each copy gets the command that puts the newer one in its place, and only a clear one is run" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("installed")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = ground.files.real(tmp.path())
+        for (folder, group, range, lock) in [
+            ("$at/npm", "dependencies", "0.17.1", "package-lock.json"), ("$at/a shop", "devDependencies", "^0.17.1", "pnpm-lock.yaml"), ("$at/bun", "devDependencies", "~0.17.1", "bun.lock"), ("$at/none", "dependencies", "*", "other.lock")
+            // What a package of the project brought along is not the project's own.
+            ("$at/npm/node_modules/other", "dependencies", "*", "package-lock.json")
+        ] {
+            write("$folder/package.json", "{\"$group\":{\"marketing-cli\":\"$range\"}}")?
+            write("$folder/$lock", "")?
+        }
+        for folder in ["$at/home/.local/share/marketing-cli", "$at/own", "$at/checkout"] { write("$folder/package.json", r#"{"name":"marketing-cli"}"#)? }
+        write("$at/checkout/.git/HEAD", "")?
+        write("$at/home/.local/share/marketing-cli/bin/mktg", "")?
+        std.sys.Fs.make_dir_all("$at/home/.local/bin")?
+        std.sys.Fs.symlink("$at/home/.local/share/marketing-cli/bin/mktg", "$at/home/.local/bin/mktg")?
+
+        let program = "@moizibnyousaf/marketing-cli-darwin-arm64/bin/mktg"
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("PATH", "$at/empty")])?) } {
+            for (path, command, is_run) in [
+                ("/x/_npx/48d0/node_modules/$program", "npx marketing-cli@0.19.0", false), ("/t/bunx-501-marketing-cli@latest/node_modules/$program", "bunx marketing-cli@0.19.0", false)
+                ("$at/npm/.yarn/unplugged/a/node_modules/$program", "yarn up marketing-cli", false), ("/h/.bun/install/global/node_modules/$program", "bun add -g marketing-cli@0.19.0", true)
+                ("/h/.config/yarn/global/node_modules/$program", "yarn global add marketing-cli@0.19.0", true), ("$at/npm/node_modules/$program", "cd $at/npm && npm i marketing-cli@0.19.0", true)
+                ("$at/a shop/node_modules/.pnpm/b/node_modules/$program", "cd '$at/a shop' && pnpm add --save-dev 'marketing-cli@^0.19.0'", true), ("$at/bun/node_modules/$program", "cd $at/bun && bun add --dev 'marketing-cli@~0.19.0'", true)
+                ("$at/none/node_modules/$program", "", false), ("$at/npm/node_modules/other/node_modules/$program", "", false), ("$at/somewhere/mktg", "", false), ("$at/checkout/bin/mktg", "", false)
+                ("$at/home/.local/share/marketing-cli/bin/mktg", "curl -fsSL https://www.marketing-cli.com/install.sh | sh", true), ("$at/own/bin/mktg", "curl -fsSL https://www.marketing-cli.com/install.sh | sh -s -- --dir $at/own", false)
+            ] {
+                let w = way(path, "$at/home").to("0.19.0")
+                assert w.command == command && w.words.is_empty() != is_run && (w.why == "") == is_run
+                assert is_run || !w.by_hand().is_empty()
+            }
+            write("$at/npm/node_modules/marketing-cli/package.json", r#"{"version":"0.19.0"}"#)?
+            let there = way("$at/npm/node_modules/$program", "$at/home")
+            assert there.folder == "$at/npm" && there.version() == "0.19.0"
+        }
+    }
+}
+
+fn program_in(links: str, version: str) -> str { "$links/@moizibnyousaf/marketing-cli-darwin-arm64/$version/node_modules/@moizibnyousaf/marketing-cli-darwin-arm64/bin/mktg" }
+
+test "the copy of pnpm for this computer is another one than that of a project in the same store" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("links")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let links = "${ground.files.real(tmp.path())}/links"
+        // As pnpm 11 lays them out: each version in a folder of its own, and a link from one to what it needs.
+        for version in ["0.18.0", "0.19.0"] {
+            let program = std.path.parent(std.path.parent(program_in(links, version)) ?? "") ?? ""
+            let beside = "$links/@/marketing-cli/$version/node_modules"
+            write("$program/bin/mktg", "")?
+            write("$beside/marketing-cli/package.json", "{}")?
+            std.sys.Fs.make_dir_all("$beside/@moizibnyousaf")?
+            std.sys.Fs.symlink(program, "$beside/@moizibnyousaf/marketing-cli-darwin-arm64")?
+        }
+        std.sys.Fs.symlink("$links/@/marketing-cli/0.19.0/node_modules/marketing-cli", "${tmp.path()}/global")?
+        assert starts("${tmp.path()}/global", program_in(links, "0.19.0")) && !starts("${tmp.path()}/global", program_in(links, "0.18.0"))
+    }
+}

@@ -128,7 +128,7 @@ Invented addresses at real providers (`test@gmail.com`) bounce, and each bounce 
 | `complained@resend.dev` | Counts as marked as spam |
 | `suppressed@resend.dev` | Is skipped |
 
-A label keeps runs apart: `delivered+signup@resend.dev`. They count toward the quota. For how it looks, `mktg email snapshot --images-off`, then a real send to the person's own mailbox.
+A label keeps runs apart: `delivered+signup@resend.dev`. They count toward the quota. For how it looks, `mktg email snapshot <file> --images-off`, then a real send to the person's own mailbox.
 
 ## Anti-Patterns
 

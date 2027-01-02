@@ -188,7 +188,7 @@ priv fn hashed(root: str, given: str) -> (str, str) needs { ground.hash.CommonCr
 }
 
 priv fn parsed(input: std.json.Value, path: str) -> Asset needs { std.sys.Clock } fails { core.Refusal } {
-    if !(input is .Object { .. }) { fail core.invalid("Say the clearance as a JSON object", ["mktg rights add $path --input '{\"audio\":\"sfx-only\",\"people\":\"none\",\"clearedPlatforms\":[\"instagram\"],\"clearedBy\":\"Ana\"}' --json"]) }
+    if !(input is .Object { .. }) { fail core.invalid("Say the clearance as a JSON object", ["mktg rights add $path --input '{\"audio\":\"sfx-only\",\"people\":\"none\",\"clearedPlatforms\":[\"instagram\"],\"clearedBy\":\"<who cleared it>\"}' --json"]) }
     let audio = core.shape.said(input, "audio")
     if !AUDIO.any({ a => a == audio }) { fail core.invalid("audio must be music, sfx-only, voice, none or unknown", []) }
     let people = core.shape.said(input, "people")
@@ -206,8 +206,7 @@ priv fn parsed(input: std.json.Value, path: str) -> Asset needs { std.sys.Clock 
     }
     let platforms: Vec<str> = []
     for p in core.shape.texts(input, "clearedPlatforms") {
-        let name = place(p)
-        if name == "" { fail core.invalid("clearedPlatforms names a place", []) }
+        let name = cleared_place(p)?
         if !platforms.contains(name) { platforms.push(name) }
     }
     let holds: Vec<Hold> = []
@@ -220,7 +219,7 @@ priv fn parsed(input: std.json.Value, path: str) -> Asset needs { std.sys.Clock 
         holds.push(Hold { reason, owner })
     }
     let by = ground.text.trim(core.shape.said(input, "clearedBy"))
-    if platforms.len() > 0 && by == "" { fail core.invalid("Say who cleared it: clearedBy", []) }
+    if platforms.len() > 0 && core.start.is_blank(by) { fail core.invalid("Say who cleared it: clearedBy", []) }
     core.say.refuse_control(by, "clearedBy")?
     let note = core.shape.said(input, "peopleNote")
     core.say.refuse_control(note, "peopleNote")?
@@ -269,6 +268,24 @@ priv fn shown(sha: str, a: Asset) -> Shown {
     Shown { sha256: sha.clone(), path: a.path.clone(), audio: a.audio.clone(), people: a.people.clone(), cleared_platforms: a.cleared_platforms.clone(), holds: a.holds.clone(), credits: credits_of(.Some(a.clone())), cleared_by: a.cleared_by.clone(), cleared_at: a.cleared_at.clone() }
 }
 
+/// A place that posts go to. A name with a letter missing would clear the file for nothing, and nobody would hear of it
+/// before the post is refused.
+priv fn cleared_place(given: str) -> str fails { core.Refusal } {
+    let known: Vec<str> = []
+    for p in core.places.PLACES { known.push(p.id.clone()); if p.id == "youtube" { known.push("youtube-shorts") } }
+    for id in core.postiz_plan.ONLY_THERE { known.push(id.clone()) }
+    let name = place(given)
+    if known.contains(name) { return name }
+    // Postiz gets new channels that mktg has not heard of.
+    if ground.text.after(name, "postiz:") is .Some(id) && ground.text.trim(id) != "" {
+        core.resource_id(id, "clearedPlatforms")?
+        return place(id)
+    }
+    fail core.invalid("clearedPlatforms: ${if name == "" { "a name is empty" } else { "mktg knows no place called \"${core.say.one_line(given, 60)}\"" }}", [
+        "Use one or more of: ${std.text.join(known, ", ")}", "A channel of Postiz that is not in this list: write postiz: and its id, such as postiz:skool"
+    ])
+}
+
 /// Names that mean the same place. YouTube long-form and Shorts stay two places.
 pub fn place(name: str) -> str {
     match std.text.ascii_lower_str(ground.text.trim(name)) {
@@ -277,6 +294,7 @@ pub fn place(name: str) -> str {
         "shorts" | "youtube_shorts" | "yt-shorts" => "youtube-shorts"
         "tiktok-business" => "tiktok"
         "linkedin-page" => "linkedin"
+        "warpcast" => "wrapcast"
         other => other
     }
 }

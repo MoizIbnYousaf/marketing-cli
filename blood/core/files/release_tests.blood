@@ -63,6 +63,18 @@ test "a release is one commit with every number in it, one tag, and one call to 
     }
 }
 
+test "the package of somebody else is refused before anything is promised" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("release")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        put("${tmp.path()}/package.json", "{\"name\":\"tea\",\"version\":\"1.0.0\"}")?
+        provide { std.sys.Env.Fixed(settings(tmp.path())?) } {
+            let .Err(r) = try plan(tmp.path(), .Minor) else { assert false; return }
+            assert r.code == "INVALID_ARGS" && r.message.contains("for the marketing-cli repository itself") && r.fixes[0].contains("npm version minor")
+        }
+    }
+}
+
 test "what changed while the tests ran does not go out, and neither does a commit that nobody saw" {
     provide { Machine } {
         for trick in ["[ $$1 = test ] && echo 1 >> ../plugin.json; exit 0", "[ $$1 = test ] && /usr/bin/git commit -q --allow-empty -m more; exit 0"] {

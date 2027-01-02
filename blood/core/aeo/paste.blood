@@ -180,14 +180,17 @@ pub fn save_from(root: str, given: str, dry: bool) -> Moved needs { Reads, std.s
     let .Some(text) = core.project.read_text(root, given)? else { fail core.not_found(core.say.one_line(given, 120), ["Write it first: mktg aeo paste --engine <engine> --json"]) }
     let f = pasted_in(text) catch { Torn { why } => fail core.invalid("${core.say.one_line(given, 120)} was not saved: $why", ["Repair that place in the file and save it again. Nothing was saved"]) }
     let run = run_of(f, n, s, core.say.one_line(given, 120))?
-    let wrong: Vec<str> = []
+    let (wrong, is_long): (Vec<str>, bool) = ([], false)
     for b in f.blocks {
         let words = run.questions.lookup(b.id)
         if words is .None { wrong.push("there is no question ${core.say.one_line(b.id, 40)} in the check of ${run.id}"); continue }
         if core.person.flat(words ?? "") != core.person.flat(b.words) { wrong.push("the words of ${b.id} were changed. An answer to other words is not an answer to this question") }
-        if ground.text.units(b.words_given()) > LONGEST { wrong.push("the answer to ${b.id} is longer than $LONGEST letters") }
+        if ground.text.units(b.words_given()) > LONGEST { wrong.push("the answer to ${b.id} is longer than $LONGEST letters"); is_long = true }
     }
-    if !wrong.is_empty() { fail core.invalid("${std.text.join(wrong, "; ")}. Nothing was saved", []) }
+    if !wrong.is_empty() {
+        let first = if is_long && wrong.len() == 1 { "Shorten that answer in the file, and save it again" } else { "Repair that in the file, and save it again" }
+        fail core.invalid("${std.text.join(wrong, "; ")}. Nothing was saved", ["$first: mktg aeo save --from ${core.say.shell_word(given)} --json"])
+    }
     let filled = [b.clone() for b in f.blocks if b.words_given() != ""]
     if filled.is_empty() { fail core.invalid("There is no answer in ${core.say.one_line(given, 120)} yet", ["The person pastes each answer under its question, and then the same command again"]) }
     let (at, there, replaced): (str, u64, u64) = (core.now(), 0, 0)

@@ -172,3 +172,17 @@ test "the person is told the command that opens the file" {
         assert paper.open == "${if std.os.macos() { "open" } else { "xdg-open" }} $PAPER" && paper.next.say.ends_with(paper.open) && paper.next.how.contains(paper.open)
     }
 }
+
+test "an answer that is too long is named, with the command to run once it is shorter" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-paste-long")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let _ = says_yes(root)?
+        let _ = paste(root, .ChatGpt, .Top, false)?
+        fill(root, "q2", std.text.join(["word" for _ in 0..9_000u64], " "))?
+        let no: Vec<str> = try { let _ = save_from(root, PAPER, false)?; [] } catch { core.Refusal { message, fixes, .. } => [message.clone(), fixes[0].clone()], _ => ? }
+        assert no == ["the answer to q2 is longer than 40000 letters. Nothing was saved", "Shorten that answer in the file, and save it again: mktg aeo save --from $PAPER --json"]
+        assert now(root)?.last is .None
+    }
+}

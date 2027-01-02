@@ -95,6 +95,28 @@ priv fn Run.with_who_was_sought(r: Run, root: str, s: Setup, version: i64) -> Ru
     out
 }
 
+/// How names are looked for in words. It goes up when the same words can give other names, as in 0.19.1, where "Crumb and Co"
+/// became "Crumb & Co". Two numbers of names are only compared when both were counted the same way.
+const NAMES_BY: i64 = 2
+fn Answer.is_counted_now(a: Answer) -> bool { a.state != .Answered || a.names_by == .Some(NAMES_BY) }
+
+/// With the names looked for again as it is done now, in every answer whose words are still here. The others stay as they
+/// were counted, and say so.
+fn Run.counted_again(r: Run, root: str, s: Setup) -> Run needs { ground.text.Icu, std.sys.Fs } {
+    let out = r.clone()
+    let old = [row.key.text() for row in r.answered() if !row.answer.is_counted_now()]
+    if old.is_empty() { return out }
+    let find = finder(s.everyone())
+    for key in old { if words_of(root, r.id, key) is .Some(text) && ground.text.trim(text) != "" { let _ = out.answers.modify(key, { mut a => a.look_for(find, text) }) } }
+    out
+}
+/// Writes down whom its words name, and who was looked for.
+priv fn Answer.look_for(mut a: Answer, find: Finder, text: str) needs { ground.text.Icu } {
+    a.names = find.within(plain_text(text))
+    a.looked_for = find.looks_for()
+    a.names_by = .Some(NAMES_BY)
+}
+
 /// One answer with its place.
 pub struct Row { pub key: Key, pub answer: Answer }
 /// Always in the same order, however they came in.
@@ -199,7 +221,7 @@ pub fn keep(root: str, run: Run, setup: Setup, dry: bool, place: |Run| -> Vec<Pl
                 at: a.at.clone(), way: a.way.clone(), state: a.state, say: a.say.clone(), searched: a.searched, sources: clean_sources(sources)
                 names: if is_there { find.within(plain_text(a.text)) } else { [] }, judged: .None
                 fan_out_queries: clean_fan_out_queries(a.fan_out_queries), surface: from_the_app(a.way, a.surface), model: a.model.clone()
-                looked_for: if is_there { sought.clone() } else { [] }
+                looked_for: if is_there { sought.clone() } else { [] }, names_by: if is_there { .Some(NAMES_BY) } else { .None }
             })
         }
         if !dry && !texts.is_empty() { keep_out_of_git(root)?; core.project.write_all(root, texts)? }
@@ -241,7 +263,6 @@ pub fn said_about(root: str, run: Run, question: str) -> Vec<Said> needs { std.s
 /// `before`: the checks as [[runs_in]] gave them for those that were followed until now.
 priv fn look_again(root: str, before: [Run], setup: Setup) needs { ground.files.Turns, ground.text.Icu } fails { core.Refusal } {
     let find = finder(setup.everyone())
-    let sought = find.looks_for()
     for run in before {
         if run.version == 0 { continue }
         let _ = change_run(root, run, false, { mut now =>
@@ -251,8 +272,7 @@ priv fn look_again(root: str, before: [Run], setup: Setup) needs { ground.files.
                     let _ = now.answers.modify(key, { mut a => if a.state == .Answered && a.looked_for.is_empty() { a.looked_for = known.clone() } })
                     continue
                 }
-                let names = find.within(plain_text(text))
-                let _ = now.answers.modify(key, { mut a => a.names = names.clone(); a.looked_for = sought.clone() })
+                let _ = now.answers.modify(key, { mut a => a.look_for(find, text) })
             }
         })?
     }

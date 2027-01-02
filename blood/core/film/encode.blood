@@ -77,7 +77,7 @@ pub fn planned(o: Order) -> Plan needs { core.media.Tools } fails { core.Refusal
 }
 
 priv fn looked_at(path: str) -> core.media.Probe needs { core.media.Tools } fails { core.Refusal } {
-    core.media.probe(path) catch { core.media.Unread { why } => fail core.io("media input", "Error: $why") }
+    core.media.probe(path) catch { why => fail why.of(path) }
 }
 
 priv fn Plan.sound_kbps(p: Plan) -> f64 { if p.order.preset == "master" || p.order.audio is .Some(_) { 256.0 } else { 160.0 } }
@@ -152,7 +152,7 @@ pub fn Plan.made(p: Plan) -> Made needs { core.media.Tools } fails { core.Refusa
             let why = if ran.timed_out { "it took longer than ${core.media.PASS_MS / 60_000} minutes" } else { ground.programs.last_of(ran.err, 350) }
             fail failed("Encode pass ${i + 1} failed. $why", "Verify the input and FFmpeg build.")
         }
-        let probe = core.media.probe(file) catch { core.media.Unread { why } => fail core.io(out, "Error: $why") }
+        let probe = core.media.probe(file) catch { core.media.Unread { why, .. } => fail core.io(out, "Error: $why") }
         if probe.has_audio != (p.sound != .None) { fail failed("Unexpected output audio streams.", "Check input streams.") }
         let new_track = p.sound == .Replacement
         let sound = if new_track { core.loudness.heard(file) } else { core.loudness.Heard.NotAsked }

@@ -1,0 +1,44 @@
+namespace mktg.local
+
+test "a Studio from before an update is named with the way past it, and one that is as new or newer is not" {
+    provide { std.os.Libc } { provide { ground.cmem.CMemory, mktg.inside.Files } {
+        let now = mktg.inside.version(mktg.inside.files())
+        let parts = core.semver.numbers(now)
+        assert parts.len() == 3
+        // `unknown` is what a Studio says that was built without its version.
+        for version in [now, "${parts[0]}.${parts[1]}.${parts[2] + 1}", "${parts[0] + 1}.0.0", "unknown"] { assert There { port: "4185", version: version.clone(), pages: 0 }.refused() is .None }
+        for version in ["0.10.0", "0.17.1", "0.0.1"] {
+            assert There { port: "4185", version: version.clone(), pages: 0 }.refused() is .Some(r) && r.code == OLDER && r.exit == 3
+                && r.message == "Marketing Studio $version is still open on port 4185, from before the update" && r.fixes[0] == "Close it: mktg studio --close"
+        }
+    } }
+}
+
+test "what Studio says with its addresses is said with commands to whoever typed one" {
+    provide { std.os.Libc } { provide { ground.cmem.CMemory, mktg.inside.Files } {
+        let known = ["post.create", "post.update", "post.ready", "post.move", "post.skip", "post.reply", "post.found", "post.retry", "place.connect"].to_vec().map({ n => n.clone() })
+        let cases: Vec<(str, str)> = [
+            ("Add ?dryRun=true to check it, or ?confirm=true to do it", "Add --dry-run to check it, or --confirm to do it")
+            ("Add ?confirm=true to the URL to confirm this destructive action", "Add --confirm to confirm this destructive action")
+            ("Pick one with POST /api/posts/:id/move, then approve it", "Pick one with mktg studio do post.move, then approve it")
+            ("Mark it ready with POST /api/posts/7/ready. Then ask", "Mark it ready with mktg studio do post.ready. Then ask")
+            ("Change it with PATCH /api/posts/7, then mark it ready again", "Change it with mktg studio do post.update, then mark it ready again")
+            ("Load GET /api/posts/7 to see where it is now", "Run mktg studio read posts/7 --json to see where it is now")
+            ("An agent takes it with POST /api/cmo/take, or gives it up with POST /api/cmo/leave", "An agent takes it with mktg cmo take, or gives it up with mktg cmo leave")
+            ("Use a name from GET /api/skills", "Use a name from mktg list --json")
+            ("Look at GET /api/accounts, then connect the place again", "Look at mktg studio read accounts --json, then connect the place again")
+            ("Check the request against GET /api/schema", "Check the request against mktg studio do --list post.create --json")
+            // No command reaches these.
+            ("Use a path from GET /api/cmo/content/manifest", "Use a path from GET /api/cmo/content/manifest")
+            ("Reload (GET /api/brand/read?file=a.md) and merge", "Reload (GET /api/brand/read?file=a.md) and merge")
+            ("Use the UUID id from GET /api/posts/:id/comments", "Use the UUID id from GET /api/posts/:id/comments")
+            ("POST /api/posts/7/polish", "POST /api/posts/7/polish")
+            ("GET /api/actions lists them, or mktg studio do --list", "GET /api/actions lists them, or mktg studio do --list")
+            ("Say when, such as 2099-03-01T09:00:00Z", "Say when, such as 2099-03-01T09:00:00Z")
+        ]
+        for (from, to) in cases { std.test.assert_eq(from, in_commands(from, "/api/actions/post.create?confirm=true", known), to) }
+        // Every action that it may name is one that this program has.
+        let names = actions()
+        for n in known { assert names.contains(n) }
+    } }
+}

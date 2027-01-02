@@ -68,9 +68,10 @@ pub struct Program {
     pub weekly: bool
 }
 
-/// `at`: where the name first stands in the text, so names can be put in order. Counted as JavaScript counts letters.
+/// `at`: where the name first stands in the text, so names can be put in order. Counted as JavaScript counts letters. `to`:
+/// where it ends, because an answer can write it longer or shorter. An older file does not say it.
 @derive(std.Json, Eq)
-pub struct Seen { pub name: str, pub at: u64 }
+pub struct Seen { pub name: str, pub at: u64, @std.Json(omit_empty) pub to: Option<u64> = .None }
 
 /// `says`: the words of the answer. `from`: the cited page it came from, when that is known.
 @derive(std.Json, Eq)
@@ -114,6 +115,8 @@ pub struct Answer {
     @std.Json(omit_empty) pub model: Option<str> = .None
     /// The names that were looked for in its words. Empty in an older file: nobody wrote it down. See [[runs_in]].
     @std.Json(omit_empty) pub looked_for: Vec<str> = []
+    /// How they were looked for: [[NAMES_BY]] of the version that did it. An older file does not say it.
+    @std.Json(omit_empty) pub names_by: Option<i64> = .None
     /// What the lines of 0.10.0 leave open about it: [[NO_NAMES]], [[NO_SOURCES]] or [[NO_OTHERS]]. That is unknown, and
     /// never no.
     @std.Json(omit_empty) pub unsaid: Vec<str> = []
@@ -176,6 +179,8 @@ pub struct Look {
     @std.Json(omit_empty) pub own: Vec<OwnPage> = []
     /// The other domain that the front page sends everybody to.
     @std.Json(omit_empty) pub site_moved: Option<str> = .None
+    /// How names were looked for on the pages, as in [[Answer]].
+    @std.Json(omit_empty) pub names_by: Option<i64> = .None
 }
 
 /// One check.

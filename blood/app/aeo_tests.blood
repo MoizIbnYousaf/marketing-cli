@@ -57,6 +57,10 @@ test "the first place each followed brand is named stands out, counted as a brow
     let text = "👩 Harbor, then BEANS and Harbor Coffee"
     let found = named_in(text, [Name { name: "Beans.example", at: 16.0 }, Name { name: "Harbor Coffee", at: 3.0 }, Name { name: "Nobody", at: 0.0 }, Name { name: "Harbor Coffee", at: 1.0 }, Name { name: "Harbor Coffee", at: 1e9 }, Name { name: "Harbor Coffee", at: -1.0 }], brands)
     assert [(text[n.from..n.to].clone(), n.is_mine) for n in found] == [("Harbor", true), ("BEANS", false)]
+    // In other signs than the brand's own, the file says where it ends. An older file does not, and then nothing stands out.
+    let (own, other): (Vec<BrandName>, str) = ([BrandName { name: "Crumb & Co", domain: "crumb.example" }], "👩 Crumb and Co, always")
+    assert [other[n.from..n.to].clone() for n in named_in(other, [Name { name: "Crumb & Co", at: 3.0, to: .Some(15.0) }], own)] == ["Crumb and Co"]
+    assert named_in(other, [Name { name: "Crumb & Co", at: 3.0 }], own).is_empty()
 }
 
 test "a yes to the questions leaves out what was taken out, and is asked of the store" {
@@ -372,10 +376,16 @@ test "another model is a line beside the change, and hides none" {
     let .Some(now) = s.aeo else { assert false; return }
     let then = Change { before: Count { n: 1.0, of: 9.0 }, is: "noise" }
     now.comparison = .Some(Comparison { days: 7.0, named: Change { is: "up", ..then.clone() }, cited: then.clone(), recommended: then, engines: [], models: ["Claude answers with a newer model since 2026-12-16"] })
-    s.aeo = .Some(now)
+    s.aeo = .Some(now.clone())
     let said = all_said(s, 1280.0)
     // The trend did not say how it went, and the comparison did.
     assert said.contains("Named up") && said.contains("Claude answers with a newer model since 2026-12-16.") && said.contains("Compared with 7 days before.")
+    // Names that were counted in two ways are not compared, and "was 0 of 0" is no number before.
+    let .Some(both) = now.comparison.clone() else { assert false; return }
+    both.named = Change { before: Count { n: 0.0, of: 0.0 }, is: "too few" }
+    now.comparison = .Some(both)
+    s.aeo = .Some(now)
+    assert all_said(s, 1280.0).contains("Not compared") && !all_said(s, 1280.0).contains("0 of 0")
 }
 
 priv fn half(key: str) -> Split { Split { key: key.clone(), answers: 30.0, named: Count { n: 4.0, of: 30.0 }, cited: Count { n: 0.0, of: 0.0 }, recommended: Count { n: 2.0, of: 30.0 } } }
@@ -492,7 +502,7 @@ test "AEO Pages tab renders proportional citation ownership bar and competitor g
         s.set_sidebar(false)
         for w in [320.0f32, 480.0, 899.0, 1280.0] { assert drawn(s, w) == 1 }
         let said = all_said(s, 1280.0)
-        assert said.contains("Citation source ownership")
+        assert said.contains("Citation source ownership") && said.contains("Who owns the 50 citations in AI answers.")
         assert said.contains("Own 12 (24%)") && said.contains("Competitor 20 (40%)") && said.contains("Other 18 (36%)")
         assert said.contains("4 competitor gaps")
     }
@@ -566,4 +576,12 @@ test "notes on the questions stand before the yes and stop nothing, and each kin
             assert all_said(after, 1280.0).contains(words)
         }
     } else { assert false }
+}
+
+priv fn ai_reader(does: str, state: str, say: str = "") -> Reader { Reader { agent: "a", of: "a", does: does.clone(), state: state.clone(), say: say.clone() } }
+test "a reader that nobody could tell of is neither in nor shut out" {
+    let unread = "robots.txt could not be read. The site did not answer"
+    assert who_gets_in([ai_reader("answers", "unsure", unread), ai_reader("answers", "unsure", unread), ai_reader("training", "unsure", unread)]) == "Could not tell: robots.txt could not be read. See whether your site opens, then look again."
+    assert who_gets_in([ai_reader("answers", "open"), ai_reader("answers", "unsure"), ai_reader("training", "unsure"), ai_reader("training", "closed")]) == "1 of 2 readers that fetch pages for an answer can. For 1 nobody could tell. 1 reader that only collects text to learn from cannot, which is your choice."
+    assert who_gets_in([ai_reader("answers", "open"), ai_reader("answers", "refused"), ai_reader("training", "open")]) == "1 of 2 readers that fetch pages for an answer can."
 }

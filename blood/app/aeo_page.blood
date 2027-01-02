@@ -372,6 +372,7 @@ priv fn a_stranger(s: Studio, mut v: ui.View<Msg>, one: Stranger, room: f32) {
 priv struct ShareOf { name: str, note: str = "", of: Count, none: str = "Not known", is_mine: bool, change: Option<Change> = .None, badge: str = "" }
 
 priv fn Change.says(c: Change) -> str {
+    if c.before.of == 0.0 { return "Not compared" }
     let how = match c.is { "up" => "Up", "down" => "Down", "too few" => "Too few to compare", _ => "No clear change" }
     "$how, was ${c.before.part()}"
 }

@@ -18,7 +18,8 @@ pub fn posts_page(s: Studio, mut v: ui.View<Msg>, room: f32, has_side: bool) {
             tool(mut v, s.look, "Home", studio.signs.HOME, 18.0, .Some(.Go { to: HOME }))
             if is_one && (is_picked || is_new) { tool(mut v, s.look, "All posts", studio.signs.LIST, 18.0, .Some(if is_new { .NewPost { what: .Cancel } } else { .Go { to: "/posts/${s.held.group.id()}" } })) }
             tool(mut v, s.look, "New post", studio.signs.PEN, 18.0, .Some(.NewPost { what: .Open }))
-            button(mut v, s.look, Act { key: "review-stage", name: "Review", msg: .Go { to: "/review" }, before: studio.signs.CHECK, is_small: true, is_quiet: true })
+            // A phone has no room for the word beside what the bar does with an open post.
+            if !(is_one && is_picked) { button(mut v, s.look, Act { key: "review-stage", name: "Review", msg: .Go { to: "/review" }, before: studio.signs.CHECK, is_small: true, is_quiet: true }) }
             v.space()
             if !is_new && (!is_one || is_picked) { for_post(s, mut v, post) }
         }

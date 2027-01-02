@@ -169,6 +169,13 @@ pub fn Leads.shows(l: Leads, name: str, input: std.json.Value) -> Vec<core.yes.L
     [.{ what, parts }]
 }
 
+/// What each source could cost, one on a line, out of the answer of a dry run. Those that can be asked, or why none can.
+priv fn prices_in(dry: std.json.Value) -> str {
+    let all = core.shape.list(dry, "price")
+    let can = [p.clone() for p in all if core.shape.yes(p, "can")]
+    std.text.join([core.shape.said(p, "say") for p in (if can.is_empty() { all } else { can })], "\n")
+}
+
 /// Does one of theirs once they said yes, by the one road for that. `outcome` is what is written down with the yes.
 pub fn do_theirs(root: str, name: str, input: std.json.Value, by: str, typed: core.gate.Typed) -> std.json.Value needs { ground.files.Turns, Fills, core.gate.Asking } fails { core.Refusal } {
     let t = theirs(name) ?? fail core.invalid("Unknown step '$name'", [])
@@ -182,7 +189,8 @@ pub fn do_theirs(root: str, name: str, input: std.json.Value, by: str, typed: co
             let dry_res = do_move(root, name, t.input(input, SOMEBODY), by, true)?
             let out = load(root)?.shows(name, input)
             if (name == "find" || name == "fill") && !out.is_empty() {
-                if core.shape.text(dry_res, "price") is .Some(p) && p != "" { out[0].parts.insert("price", p) }
+                let price = prices_in(dry_res)
+                if price != "" { out[0].parts.insert("price", price) }
                 if core.shape.text(dry_res, "say") is .Some(s) && s != "" { out[0].parts.insert("summary", s) }
             }
             out

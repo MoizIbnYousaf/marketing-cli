@@ -62,6 +62,56 @@ sha256_file() {
     fi
 }
 
+# The curl of macOS ends with 0 after a page that is not there when it was told to try again, so the file counts too.
+fetch() {
+    if curl -fsSL --retry 3 "$1" -o "$2" && [ -s "$2" ]; then return 0; fi
+    if [ -n "$VERSION" ]; then
+        die "could not download $1. Check that you are online, and that there is a version ${VERSION#v}: https://github.com/${REPO}/releases"
+    fi
+    die "could not download $1. Check that you are online, then run this again."
+}
+
+# Looked at before anything is downloaded.
+need_folder() {
+    if mkdir -p "$1" 2>/dev/null && [ -w "$1" ]; then return 0; fi
+    die "cannot write to $1, so nothing was installed. Give that folder to your user, or choose another one with $2 <folder>."
+}
+
+# --- The same as in bin/why.sh, for who installed with npm. scripts/verify-bundle.mjs compares them.
+
+# Ends with 1 and says why when no mktg can run on this Linux. It was built to run on glibc 2.35.
+is_new_enough() {
+    has=$({ getconf GNU_LIBC_VERSION || ldd --version; } 2>/dev/null | sed -n '1s/.*[^0-9.]\([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')
+    case $has in
+        2.*) [ "${has#2.}" -lt 35 ] || return 0; has="has glibc $has" ;;
+        *) set -- /lib/ld-musl-*; [ -e "$1" ] || return 0; has="has musl instead of glibc" ;;
+    esac
+    name=$(sed -n 's/^PRETTY_NAME="\{0,1\}\([^"]*\).*/\1/p' /etc/os-release 2>/dev/null)
+    say "cannot run on ${name:-this system}. It needs glibc 2.35 or newer, and this system $has."
+    say "It runs on Ubuntu 22.04, Debian 12, Fedora 39 and newer ones. In Docker, take node:22 or ubuntu:24.04."
+    return 1
+}
+
+# Names the libraries that the program does not find, and the command that gets them. Ends with 1 when it finds all.
+name_missing() {
+    missing=$(ldd "$1" 2>/dev/null | sed -n 's/^[[:space:]]*\([^ ]*\) => not found.*/\1/p' | sort -u)
+    [ -n "$missing" ] || return 1
+    say "cannot start yet. This system lacks: $(echo $missing)"
+    sudo="sudo "
+    [ "$(id -u)" != 0 ] || sudo=""
+    if command -v apt-get >/dev/null 2>&1; then
+        say "Get them with: ${sudo}apt-get update && ${sudo}apt-get install -y libpangoft2-1.0-0 libpango-1.0-0 libglib2.0-0 libharfbuzz0b libpixman-1-0 libfontconfig1 libfreetype6 libpng16-16 libwebp7 libcurl4 libssl3 libsqlite3-0 libbrotli1 libstdc++6 zlib1g"
+    elif command -v dnf >/dev/null 2>&1; then
+        wanted=
+        for lib in $missing; do wanted="$wanted '$lib()(64bit)'"; done
+        say "Get them with: ${sudo}dnf install -y$wanted"
+    else
+        say "Get them with the package manager of this system."
+    fi
+}
+
+# --- Up to here
+
 # Everything runs from main, called on the last line, so a download that stops halfway runs nothing.
 main() {
 while [ "$#" -gt 0 ]; do
@@ -133,6 +183,7 @@ case "${OS}:${ARCH}" in
         die "unsupported platform ${OS} ${ARCH}. Prebuilt binaries support macOS arm64, Linux x86_64, and Linux arm64. See https://github.com/${REPO}/releases"
         ;;
 esac
+[ "$OS" != Linux ] || is_new_enough >&2 || exit 1
 
 if [ -n "$BASE_URL_OVERRIDE" ]; then
     BASE_URL="${BASE_URL_OVERRIDE%/}"
@@ -151,7 +202,8 @@ fi
 INSTALL_DIR="${INSTALL_DIR%/}"
 BIN_DIR="${BIN_DIR%/}"
 INSTALL_PARENT="$(dirname "$INSTALL_DIR")"
-mkdir -p "$INSTALL_PARENT" "$BIN_DIR"
+need_folder "$INSTALL_PARENT" --dir
+need_folder "$BIN_DIR" --bin-dir
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/mktg-install.XXXXXX")"
 STAGE_DIR=""
@@ -165,8 +217,7 @@ trap cleanup EXIT INT TERM
 
 SUMS_FILE="${TMP_DIR}/SHA256SUMS.txt"
 say "fetching release manifest for ${TARGET}..."
-curl -fsSL --retry 3 "${BASE_URL}/SHA256SUMS.txt" -o "$SUMS_FILE" \
-    || die "could not download ${BASE_URL}/SHA256SUMS.txt"
+fetch "${BASE_URL}/SHA256SUMS.txt" "$SUMS_FILE"
 
 if [ -n "$VERSION" ]; then
     CLEAN_VERSION="${VERSION#v}"
@@ -196,8 +247,7 @@ esac
 
 ARCHIVE_FILE="${TMP_DIR}/${ARCHIVE}"
 say "downloading ${ARCHIVE}..."
-curl -fsSL --retry 3 "${BASE_URL}/${ARCHIVE}" -o "$ARCHIVE_FILE" \
-    || die "could not download ${BASE_URL}/${ARCHIVE}"
+fetch "${BASE_URL}/${ARCHIVE}" "$ARCHIVE_FILE"
 
 ACTUAL_SHA="$(sha256_file "$ARCHIVE_FILE" | tr 'A-F' 'a-f')"
 EXPECTED_SHA_LOWER="$(printf '%s' "$EXPECTED_SHA" | tr 'A-F' 'a-f')"
@@ -252,20 +302,13 @@ link_bin mktg-studio
 link_bin studio
 
 if ! RAW_VER="$("${BIN_DIR}/mktg" --version 2>"${TMP_DIR}/mktg-version.err")"; then
+    if [ "$OS" = Linux ] && name_missing "${INSTALL_DIR}/bin/mktg" >&2; then
+        say "Then run this installer again." >&2
+        exit 1
+    fi
     printf 'mktg: error: the installed binary failed to start.\n' >&2
-    if [ -s "${TMP_DIR}/mktg-version.err" ]; then
-        cat "${TMP_DIR}/mktg-version.err" >&2
-    fi
-    if command -v ldd >/dev/null 2>&1; then
-        missing="$(ldd "${INSTALL_DIR}/bin/mktg" 2>/dev/null | awk '/not found/ { print $1 }' || true)"
-        if [ -n "$missing" ]; then
-            printf 'mktg: missing shared libraries:\n' >&2
-            printf '%s\n' "$missing" | sed 's/^/  /' >&2
-        fi
-    fi
-    printf 'mktg: Linux needs glibc and the runtime libraries listed in docs/PACKAGING.md.\n' >&2
-    printf 'mktg: On Debian/Ubuntu: sudo apt-get install -y libpangoft2-1.0-0 libpango-1.0-0 libglib2.0-0t64 libharfbuzz0b libpixman-1-0 libfontconfig1 libfreetype6 libpng16-16t64 libwebp7 libcurl4t64 libsqlite3-0 libbrotli1 libstdc++6\n' >&2
-    printf 'mktg: Then run: %s --version\n' "${BIN_DIR}/mktg" >&2
+    cat "${TMP_DIR}/mktg-version.err" >&2
+    say "Please send the lines above to https://github.com/${REPO}/issues" >&2
     exit 1
 fi
 PARSED_VER="$(printf '%s' "$RAW_VER" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
@@ -278,12 +321,16 @@ else
     say "installed marketing-cli to ${INSTALL_DIR} (linked in ${BIN_DIR})."
 fi
 
+# What the person types for it.
+MKTG="${BIN_DIR}/mktg"
 case ":${PATH}:" in
     *":${BIN_DIR}:"*)
         ACTIVE_MKTG="$(command -v mktg 2>/dev/null || true)"
         if [ -n "$ACTIVE_MKTG" ] && [ "$ACTIVE_MKTG" != "${BIN_DIR}/mktg" ]; then
             say "warning: ${ACTIVE_MKTG} comes before ${BIN_DIR}/mktg on PATH and will shadow this install."
             say "put ${BIN_DIR} earlier on PATH (or remove ${ACTIVE_MKTG}) so \`mktg\` uses this version."
+        else
+            MKTG=mktg
         fi
         ;;
     *)
@@ -293,11 +340,17 @@ case ":${PATH}:" in
         ;;
 esac
 
+CONNECTED=0
 if [ "$NO_PLUGINS" != "1" ]; then
-    say "connecting marketing-cli plugins to detected agent apps..."
-    if ! "${BIN_DIR}/mktg" update --plugins </dev/null; then
-        say "plugin registration did not finish cleanly; run \`mktg update --plugins\` to inspect."
-    fi
+    say "connecting marketing-cli plugins to detected agent apps. This can take a minute..."
+    # It ends with 0 also when no app got the plugin, so its answer is read: one app on each line, with its state and a sentence.
+    "${BIN_DIR}/mktg" update --plugins --json </dev/null >"${TMP_DIR}/plugins.json" 2>"${TMP_DIR}/plugins.err" || cat "${TMP_DIR}/plugins.err" >&2
+    sed -e "s/\\\\\"/'/g" -e 's/{"host":"/\
+&/g' "${TMP_DIR}/plugins.json" >"${TMP_DIR}/apps"
+    sed -n -e 's/.*"route":"copy".*"detail":"\([^"]*\)","commands":\["\([^"]*\)".*/  \1: \2/p' -e t \
+        -e 's/.*"detail":"\([^"]*\)".*/  \1./p' \
+        -e 's/.*"name":"\([^"]*\)","added":false,"problem":"\([^"]*\)".*/  \1: \2/p' "${TMP_DIR}/apps"
+    if grep -Eq '"state":"(ready|behind|cli-behind)"' "${TMP_DIR}/apps"; then CONNECTED=1; fi
 fi
 
 if [ "$WITH_BROWSER" = "1" ]; then
@@ -307,7 +360,16 @@ if [ "$WITH_BROWSER" = "1" ]; then
     fi
 fi
 
-say 'Next: restart your agent app and say: "Set up marketing for my-site.com"'
+if [ "$CONNECTED" = "1" ]; then
+    say 'Next: restart your agent app and say: "Set up marketing for my-site.com"'
+else
+    WHEN=""
+    if [ "$NO_PLUGINS" != "1" ]; then
+        say "no agent app has the skills yet. The lines above say why."
+        WHEN="when that is done, "
+    fi
+    say "Next: ${WHEN}run \`${MKTG} update --plugins\`, restart your agent app and say: \"Set up marketing for my-site.com\""
+fi
 }
 
 main "$@"

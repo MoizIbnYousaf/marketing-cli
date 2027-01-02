@@ -51,7 +51,19 @@ pub fn Tool.kind(t: Tool, words: [str]) -> Option<core.gate.Kind> {
 
 /// `js`: Bun or Node, which the tools are written for. `env`: all the settings that a tool gets.
 pub struct Runner { pub js: str, pub folder: str, pub env: Vec<str> }
-pub struct Failed { pub why: str }
+/// `no_key`: it stopped before it asked anybody, because a key is not set.
+pub struct Failed { pub why: str, pub no_key: bool = false }
+/// How the tools end when a key is not set.
+pub const NO_KEY: u8 = 3
+
+/// What to tell whoever asked. A key that is not set is a thing that is missing here, and not a wrong word.
+pub fn Failed.of(f: Failed, t: Tool) -> core.Refusal { if f.no_key { t.lacks(f.why) } else { core.invalid(f.why, ["See the commands of ${t.name}: mktg tool ${t.name} --help"]) } }
+pub fn Tool.lacks(t: Tool, why: str) -> core.Refusal {
+    core.Refusal {
+        code: "MISSING_DEPENDENCY", exit: 3, message: "${t.name} needs a key${if why == "" { "" } else { ": ${core.say.going_on(why)}" }}"
+        fixes: ["Write ${if t.env.len() > 1 { "them in .env.local in this project, each on a line of its own" } else { "it in .env.local in this project" }}: ${std.text.join(["$name=<yours>" for name in t.env], ", ")}", "See what every tool needs, and what is set: mktg tool --list --json"]
+    }
+}
 
 pub fn Runner.path(r: Runner, t: Tool) -> str { "${r.folder}/${t.file}" }
 
@@ -61,8 +73,18 @@ pub fn Runner.call(r: Runner, t: Tool, args: [str]) -> str needs { std.sys.Proce
     for a in args { all.push(a.clone()) }
     let ran = ground.programs.run(r.js, all, LONGEST_MS, .Some(r.env.clone()))
     if ran.code == .Some(0) { return ran.out }
-    let said = if ground.text.trim(ran.err) != "" { ran.err } else { ran.out }
-    fail Failed { why: if ground.text.trim(said) != "" { ground.text.trim(said) } else if ran.code is .Some(n) { "exit $n" } else { "${t.name} stopped before it said anything. Look at ${t.name} itself before you try again" } }
+    let said = plain(if ground.text.trim(ran.err) != "" { ran.err } else { ran.out })
+    fail Failed { no_key: ran.code == .Some(NO_KEY), why: if said != "" { said } else if ran.code is .Some(n) { "exit $n" } else { "${t.name} stopped before it said anything. Look at ${t.name} itself before you try again" } }
+}
+
+/// The tools say what is wrong as `{"error": "..."}`, and with an unknown command how to use them. What a service
+/// answered stays as it is.
+fn plain(said: str) -> str {
+    let all = ground.text.trim(said)
+    let v = ground.js.or_null(all)
+    let names = core.shape.names(v)
+    if names.is_empty() || names.any({ n => n != "error" && n != "usage" }) { return all }
+    core.shape.text(v, "error") ?? all
 }
 
 /// The answer of a question, or `.Null`: whoever asks says that it could not be read.

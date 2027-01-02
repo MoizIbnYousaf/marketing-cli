@@ -107,6 +107,6 @@ A yes is good for one go and for exactly this. When a word, a picture, an accoun
 On a Grok Bot, show that exact copy in the chat and wait for the person's own words. An Auto Review card is not this yes. Follow `grok-bot.md`.
 
 ## Failures & Native Notes
-- Listings (`--list-integrations`, `--native-list-posts`) never write; missing account returns `accountState: "missing"`.
+- The listing `mktg publish --adapter <name> --list-integrations --json` never writes. Without a key it says which one is missing (exit 3).
 - Postiz 429 (hourly cap on creates): report exact sent/waiting counts and reset time, send the waiting items with `direct` where the account is connected, then Typefully, or `file` for the rest. Re-run same manifest after reset, without the items you sent another way: sent-markers only skip what Postiz accepted.
 - Corrupt sent-marker or unreadable `account.json`: fails closed (exit 4); never auto-wipe.

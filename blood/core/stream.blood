@@ -80,6 +80,8 @@ pub fn owed(agent: str, after: i64) -> Vec<Line> needs { core.World } fails { co
 /// passed over, unless the agent counts for itself (`all`).
 pub struct Next { pub lines: Vec<Line>, pub upto: i64 }
 pub fn next(agent: str, all: bool) -> Next needs { core.World } fails { core.Refusal } {
+    // Whoever was replaced hears so now, and not with the next thing that happens.
+    core.agents.for_the_cmo(agent)?
     if core.sql.rows("SELECT 1 FROM stream WHERE n > (SELECT heard FROM heard WHERE agent = ?) LIMIT 1", [.Text(agent.clone())])?.rows.len() == 0 { return Next { lines: [], upto: 0 } }
     core.change<Next, core.Refusal>(false) { mut told => {
         core.agents.for_the_cmo(agent)?

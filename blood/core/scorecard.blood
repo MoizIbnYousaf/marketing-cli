@@ -196,6 +196,7 @@ priv fn write_snap(snap: Snapshot, mut told: core.Told) -> Recorded needs { grou
     let unknown: Vec<str> = []
     for (metric, value) in pairs(snap) {
         if value is .Some(n) {
+            if !n.is_finite() { fail core.invalid("$metric is not a number", ["Leave it out when nobody counted it"]) }
             if n < 0.0 { fail core.invalid("$metric cannot be below 0", ["Leave it out when nobody counted it"]) }
             if metric == "completion" && n > 100.0 { fail core.invalid("completion is a percent from 0 to 100", ["Leave it out when nobody counted it"]) }
             let _ = core.sql.run(
@@ -644,8 +645,9 @@ priv fn cell_of(header: [str], cells: [str], name: str) -> str {
 
 priv fn csv_num(raw: str, name: str, line: u64) -> Option<f64> fails { core.Refusal } {
     if raw == "" { return .None }
-    let .Some(n) = ground.text.number(raw) else { fail core.invalid("Line $line: $name is not a number", ["Leave the cell empty when nobody counted it"]) }
-    .Some(n)
+    // "NaN" and 1e999 are numbers to a computer, and nobody counted them.
+    if ground.text.number(raw) is .Some(n) && n.is_finite() { return .Some(n) }
+    fail core.invalid("Line $line: $name is not a number", ["Leave the cell empty when nobody counted it"])
 }
 
 priv fn canon_header(h: str) -> str {
@@ -657,28 +659,31 @@ priv fn canon_header(h: str) -> str {
     }
 }
 
-priv fn csv_lines(text: str) -> Vec<Vec<str>> {
+/// A quoted cell may hold commas, line breaks and two marks for one. Letters are taken in whole pieces, because one of them
+/// can be several bytes.
+priv fn csv_lines(given: str) -> Vec<Vec<str>> {
+    // Excel puts a mark before the first letter.
+    let text = ground.text.without_start(given, "\u{feff}")
     let rows: Vec<Vec<str>> = []
     let row: Vec<str> = []
     let cell = ""
     let quoted = false
-    let bytes = text
     let i: u64 = 0
-    while i < bytes.len() {
-        let c = bytes[i..i + 1]
-        if quoted {
-            if c == "\"" {
-                if i + 1 < bytes.len() && bytes[i + 1..i + 2] == "\"" { cell.push("\""); i += 1 }
-                else { quoted = false }
-            } else { cell.push(c) }
-        } else if c == "\"" { quoted = true }
-        else if c == "," { row.push(cell); cell = "" }
-        else if c == "\n" || c == "\r" {
-            if c == "\r" && i + 1 < bytes.len() && bytes[i + 1..i + 2] == "\n" { i += 1 }
+    while i < text.len() {
+        let from = i
+        while i < text.len() && !(text.byte(i) is '"' | ',' | '\n' | '\r') { i += 1 }
+        if i > from { cell.push(text[from..i]); continue }
+        let c = text.byte(i)
+        i += 1
+        if c == '"' {
+            if quoted && i < text.len() && text.byte(i) == '"' { cell.push("\""); i += 1 } else { quoted = !quoted }
+        } else if quoted { cell.push(text[i - 1..i]) }
+        else if c == ',' { row.push(cell); cell = "" }
+        else {
+            if c == '\r' && i < text.len() && text.byte(i) == '\n' { i += 1 }
             row.push(cell); cell = ""
             rows.push(row); row = []
-        } else { cell.push(c) }
-        i += 1
+        }
     }
     if cell != "" || row.len() > 0 { row.push(cell); rows.push(row) }
     rows

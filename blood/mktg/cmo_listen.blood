@@ -53,6 +53,7 @@ struct Meta { approved: Vec<core.requests.Request> = [], pages: Vec<server.made.
 struct Envelope { data: Vec<core.requests.Request>, meta: Meta = Meta {} }
 
 priv fn listen(c: mktg.call.Call) -> mktg.output.Done needs { Computer } fails { core.Refusal } {
+    if c.has("--since") { fail core.invalid("--since goes with --follow", ["mktg cmo listen --follow --since <n> --as ${as_typed(c)}"]) }
     let agent = caller(c, "listen", "listens")?
     let time = c.text("--for")
     let seconds: u64 = USUAL_SECONDS

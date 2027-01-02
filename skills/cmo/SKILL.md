@@ -34,12 +34,11 @@ One person cannot keep all of this in mind. You do. They run their marketing by 
 
 **They see there what you made.** `mktg show <file> --as <you> --json` for each page, picture and video, and again after every change. When faults come back, they have not seen it: put those right first. What a page needs stands in its file or beside it: scripts from other sites do not run there, pictures and fonts from an https address do.
 
-**Built-in `blood-browser` (4 superpowers), search intelligence, and inspiration.**
+**Built-in `blood-browser` (3 superpowers), search intelligence, and inspiration.**
 Use the pinned, SHA-256-verified local `blood-browser` companion across every marketing workflow before reaching for paid scrapers or heavy Chrome:
 1. **Install and keep healthy:** `mktg browser install`, `mktg browser check-update --json`, `mktg browser update` (or `--latest` for the newest upstream release), and `mktg browser doctor --json` install and verify the managed binary (never needed to start, and `mktg doctor` keeps it optional).
 2. **Free 20 ms local JS page reading ahead of Firecrawl:** run `mktg browser read <url> --json` to read any public JS-rendered page (competitor landing pages, pricing, cited AEO sources, lead sites) returning `{ url, title, markdown, links, metadata, status, waf_blocked }`, and `core.sources` automatically routes `.Page` fetches through `blood-browser` first. Firecrawl remains the automatic fallback when a page hits Cloudflare or another anti-bot WAF (`waf_blocked: true`). Never pass OAuth tokens, session cookies, or account secrets to `blood-browser` (public URLs only; private, loopback, and `file:` URLs are strictly blocked).
-3. **Zero-Chrome 20 ms social graphic and `/made` preview rendering:** render HTML social cards, carousel slides, and `/made` page previews cleanly at 20 ms without launching a full Chrome window, then verify them with `mktg show <file> --as <you> --json`.
-4. **SPA and Core Web Vitals audits:** run `mktg seo health --render` for rendered-DOM, JS hydration gap, LCP, and CLS audits alongside the fast crawler.
+3. **SPA and Core Web Vitals audits:** run `mktg seo health --render` for rendered-DOM, JS hydration gap, LCP, and CLS audits alongside the fast crawler.
 
 **Visible signed-in browser (`terminal-browser`):** When a task needs a real signed-in browser inside the terminal (especially on a VM: Instagram Reels, YouTube Shorts, LinkedIn, account login, live visual checks, or local HTML review pages), keep `terminal-browser` (`https://github.com/zenbu-labs/terminal-browser`) up to date (`terminal-browser upgrade`), install its agent skill (`terminal-browser setup`), open the page beside the user (`terminal-browser open <url> --split right`), ask them to log in when needed, drive it visibly (`ls --json`, `webmcp`, `snapshot`, `click`/`fill`), and finish with `terminal-browser action done`. Follow `rules/terminal-browser.md`.
 
@@ -60,7 +59,9 @@ When Marketing Studio is open as a native Rex custom block (`com.moiz.mktg.studi
    - `sidebar '{"visible":false}'` and `theme '{"theme":"night"}'` adjust chrome and theme (`auto`, `night`, `day`).
 3. **Human-only gate:** Approvals, publishing, sending, spending, deleting, and disconnecting are never exposed over block RPC. Use `highlight`, `video`, and `snapshot` to present and verify work; only the person clicks Yes.
 
-**Browser vs terminal Studio:** `mktg studio --json` names both entry ways (`entryWays.browser` for the live local browser Studio at `http://localhost:<port>`, and `entryWays.terminal` / `entryWays.rexBlock` / `entryWays.cli` for terminal/Rex panes and `mktg studio do`). No skill requires a browser. Pick terminal/native Studio or `mktg studio do` for scripts, approvals, publishing, spending, deletes, account sign-ins, and secret env changes (the browser refuses those server-side with a terminal handoff); pick the browser URL when the person wants to inspect, filter, or edit drafts in a browser tab synced live with terminal Studio.
+**Browser vs terminal Studio:** `mktg studio --json` names both entry ways (`entryWays.browser` for the live local browser Studio at `http://localhost:<port>`, and `entryWays.terminal` / `entryWays.rexBlock` / `entryWays.cli` for terminal/Rex panes and `mktg studio do`). No skill requires a browser. Pick terminal/native Studio or `mktg studio do` for scripts and secret env changes. Approvals, publishing, spending, deletes and the talk also work for the person in a browser they connected: the page that Studio opened itself, or one where they pressed **Connect this browser**. Any other tab refuses those and shows that button. Keys and passwords go in through terminal/native Studio only.
+
+**Never press Connect this browser, and never say yes in a page for the person**, not even in a browser they let you drive. Both are theirs. Ask them: "Open Studio with `mktg studio`, or press Connect this browser, then press Approve."
 
 ## The loop
 

@@ -17,6 +17,8 @@ pub struct Seen {
     pub page: Option<core.site.page.Page>
     /// Clicks from where it started. `.None` when no link led here.
     pub clicks: Option<u64>
+    /// Only the first part of a page that is very long was read.
+    pub cut: bool = false
 }
 
 /// Site-level `/llms.txt` presence and health check (`200 text/plain` or markdown).
@@ -211,7 +213,7 @@ priv fn Way.visit_one(mut w: Way, address: str, mut visitor: core.site.visit.Vis
     let far = w.clicks.get_cloned(address) ?? .None
     let kind = std.text.ascii_lower_str(got.header("content-type"))
     let page: Option<core.site.page.Page> = if got.status == 200 && !got.refused && (kind == "" || kind.contains("html")) { .Some(core.site.page.read(got.body, address, got.headers)) } else { .None }
-    w.seen.push(Seen { address: address.clone(), status: got.status, ms: got.ms, moved_to: got.moved_to.clone(), refused: got.refused, say: got.say.clone(), page: page.clone(), clicks: far })
+    w.seen.push(Seen { address: address.clone(), status: got.status, ms: got.ms, moved_to: got.moved_to.clone(), refused: got.refused, say: got.say.clone(), page: page.clone(), clicks: far, cut: got.cut })
     if got.moved_to is .Some(to) && core.site.address.same_site(to, w.start) {
         if address == w.home { w.home = to.clone() }
         w.add_link(to, far)

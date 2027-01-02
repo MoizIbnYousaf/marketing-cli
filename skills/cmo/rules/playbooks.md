@@ -74,7 +74,7 @@ When a request is strategic or ambiguous, run the **B2B Archetype Check** first 
 
 ## 8. Email Infrastructure
 **Trigger:** "set up our email system", "wire up Resend", "email infrastructure", "email setup". Led by `send-email`.
-1. `email-sequences` (welcome, nurture, launch, win-back; validate via `mktg email snapshot --images-off` and `mktg email qa`).
+1. `email-sequences` (welcome, nurture, launch, win-back; validate via `mktg email snapshot <file> --images-off` and `mktg email qa <file>`).
 2. `send-email` (transactional sends and webhook/inbound setup via Resend).
 **Stop:** Test send verified, env vars documented in `brand/stack.md`.
 

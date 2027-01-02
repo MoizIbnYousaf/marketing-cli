@@ -17,6 +17,14 @@ const SLOWEST_MS: u64 = 10_000
 const LONGEST_WAIT_MS: u64 = 120_000
 const UNREACHED: str = "It could not be reached"
 const NO_TIME: str = "The time was up"
+/// Before an address is asked once more.
+const BREAK_MS: u64 = 2_000
+/// After this many addresses in a row for which that was no help, each is asked once only, until one answers in time.
+const IN_VAIN: u64 = 3
+/// This many addresses in a row without an answer, and the site is left.
+const SILENT: u64 = 12
+/// A whole site takes no longer than this.
+const WHOLE_MS: u64 = 90 * 60_000
 
 pub struct Visit {
     pub address: str
@@ -34,6 +42,10 @@ pub struct Visit {
     /// Classified bot-challenge or access-block reason, when `refused` is true.
     pub challenge: Option<str> = .None
     pub say: Option<str> = .None
+    /// It was asked, and no answer came.
+    pub silent: bool = false
+    /// It is longer than what was read of it.
+    pub cut: bool = false
 }
 pub fn Visit.header(v: Visit, name: str) -> str { for (n, value) in v.headers { if n == name { return value.clone() } } ; "" }
 pub fn Visit.is_challenge(v: Visit) -> bool { challenge_kind(v) is .Some(_) }
@@ -48,12 +60,20 @@ pub struct Visitor {
     priv next: u64 = 0
     priv refusals: u64 = 0
     priv stopped: Option<str> = .None
+    /// An answer that takes longer is slow, and asked for once more. `.None`: each address is asked once.
+    priv slow: Option<u64> = .None
+    priv began: u64 = 0
+    priv in_vain: u64 = 0
+    priv silent: u64 = 0
 }
 pub fn visitor(own: Option<str>) -> Visitor { Visitor { own: own.clone(), until: std.u64.MAX } }
 /// One that has this long for everything.
 pub fn visitor_for(own: Option<str>, ms: u64) -> Visitor needs { std.sys.Clock } { Visitor { own: own.clone(), until: now() + ms } }
 /// Both: this long for everything, and this long between two requests.
 pub fn visitor_quick(ms: u64, gap: u64) -> Visitor needs { std.sys.Clock } { Visitor { own: .None, until: now() + ms, gap } }
+/// One for a whole site. An address that gives no answer, or takes longer than `slow` milliseconds, is asked once more after a
+/// short break: a server that just woke up is no slow one. It leaves a site that stays silent, and ends after [[WHOLE_MS]].
+pub fn visitor_twice(own: Option<str>, slow: u64) -> Visitor needs { std.sys.Clock } { Visitor { own: own.clone(), until: std.u64.MAX, slow: .Some(slow), began: now() } }
 priv fn now() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
 
 /// Why the site should not be asked for anything more.
@@ -67,9 +87,10 @@ pub fn Visitor.visit(mut v: Visitor, address: str) -> Visit needs { Web } { v.vi
 /// In the name of another reader, to see whether the person's own site lets it in.
 pub fn Visitor.visit_as(mut v: Visitor, address: str, reader: str) -> Visit needs { Web } {
     let got = v.ask(address, reader)
+    if v.slow is .Some(slow) { got = v.once_more(got, reader, slow) }
     if got.status == 429 && !has_guard(got) {
         // Sticky adaptive backoff: double inter-request gap (1s..10s) on fresh 429 and never speed back up mid-crawl.
-        v.gap = std.num.min(SLOWEST_MS, std.num.max(BETWEEN_MS, v.gap * 2))
+        v.slow_down()
         let wait = wait_of(got.header("retry-after")) ?? 30_000
         if wait > std.num.min(LONGEST_WAIT_MS, v.left()) { v.stopped = .Some("The site asked to be left alone for a while"); return got }
         std.sys.Clock.sleep(std.time.millis(wait.to_i64()))
@@ -79,7 +100,24 @@ pub fn Visitor.visit_as(mut v: Visitor, address: str, reader: str) -> Visit need
     v.refusals = if got.refused { v.refusals + 1 } else { 0 }
     if has_guard(got) { v.stopped = .Some("The site's firewall wants to see a browser, so nothing more was asked") } else if v.refusals >= 3 {
         v.stopped = .Some("The site refused several pages in a row, so nothing more was asked")
-    } else if v.left() == 0 { v.stopped = .Some(NO_TIME) }
+    } else if v.left() == 0 { v.stopped = .Some(NO_TIME) } else if v.slow is .Some(_) {
+        v.silent = if got.status == 0 { v.silent + 1 } else { 0 }
+        if v.silent >= SILENT { v.stopped = .Some("$SILENT pages in a row did not answer, so nothing more was asked. See whether the site is up, then check again") }
+        else if now() - v.began >= WHOLE_MS { v.stopped = .Some("It took ${WHOLE_MS / 60_000} minutes, and a check takes no longer. Check fewer pages") }
+    }
+    got
+}
+priv fn Visitor.slow_down(mut v: Visitor) { v.gap = std.num.min(SLOWEST_MS, std.num.max(BETWEEN_MS, v.gap * 2)) }
+/// The better of two answers, when the first one did not come or was slow.
+priv fn Visitor.once_more(mut v: Visitor, first: Visit, reader: str, slow: u64) -> Visit needs { Web } {
+    if !first.silent && !(first.status == 200 && !first.refused && first.ms > slow) { v.in_vain = if first.status == 0 { v.in_vain } else { 0 }; return first.clone() }
+    if v.in_vain >= IN_VAIN { return first.clone() }
+    std.sys.Clock.sleep(std.time.millis(BREAK_MS.to_i64()))
+    let second = v.ask(first.address, reader)
+    // The first answer stands, and the site has asked for fewer visits all the same.
+    if !first.silent && second.status == 429 && !has_guard(second) { v.slow_down() }
+    let got = if first.silent || (second.status == first.status && !second.refused && second.ms < first.ms) { second } else { first.clone() }
+    v.in_vain = if got.silent || got.ms > slow { v.in_vain + 1 } else { 0 }
     got
 }
 priv fn Visitor.left(v: Visitor) -> u64 needs { std.sys.Clock } { let t = now(); if v.until > t { v.until - t } else { 0 } }
@@ -106,14 +144,14 @@ priv fn Visitor.ask(mut v: Visitor, address: str, reader: str) -> Visit needs { 
     let r = ground.web.Request { url: to, headers: ["User-Agent: $reader", "Accept: $ACCEPT"], timeout_ms: patience, max_bytes: MOST_BYTES, leads, cut: true }
     let a = match (try core.calls.Line.ask(r)) {
         .Ok(ans) => ans
-        .Err(ground.web.Error.NoAnswer { timeout, .. }) => { got.say = .Some(if timeout { "It did not answer in ${(patience + 999) / 1_000} seconds" } else { UNREACHED.clone() }); return got }
-        .Err(_) => { got.say = .Some(UNREACHED); return got }
+        .Err(ground.web.Error.NoAnswer { timeout, .. }) => { got.silent = true; got.say = .Some(if timeout { "It did not answer in ${(patience + 999) / 1_000} seconds" } else { UNREACHED.clone() }); return got }
+        .Err(_) => { got.silent = true; got.say = .Some(UNREACHED); return got }
     }
     got.status = a.status
     got.ms = a.first_ms
     got.headers = a.headers.clone()
     if a.status >= 300 && a.status < 400 { got.moved_to = core.site.address.one_from(got.header("location"), address) }
-    if got.moved_to is .None { got.body = text_of(a.body, got.header("content-type")) }
+    if got.moved_to is .None { got.body = text_of(a.body, got.header("content-type")); got.cut = a.body.len() >= MOST_BYTES }
     got.challenge = challenge_kind(got)
     got.refused = got.challenge is .Some(_)
     got

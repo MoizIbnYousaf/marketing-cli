@@ -285,7 +285,8 @@ priv fn classify_event(kind: str) -> str {
 priv fn short_day_label(day: str, today: str) -> str {
     let full = core.days.plain(day, today)
     let parts = full.split(" ")
-    if parts.len() >= 2 && parts[0].len() >= 3 { "${parts[0][0..3]} ${parts[1]}" } else { day.clone() }
+    // A day of another year has a comma before the year.
+    if parts.len() >= 2 && parts[0].len() >= 3 { "${parts[0][0..3]} ${parts[1].replace(",", "")}" } else { day.clone() }
 }
 
 priv fn in_last_days(day: str, today: str, days: i64) -> bool {

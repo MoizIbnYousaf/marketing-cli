@@ -23,7 +23,7 @@ priv fn go(c: mktg.call.Call) -> mktg.output.Done needs { Outside } fails { core
         let o = core.leads.overview(root)?
         let steps = core.areas.next_steps(root, mktg.place.home(), .Some("leads"))
         o.next = [core.areas.AreaStep { how: s.how.clone(), ask: s.ask.clone(), why: s.why.clone(), who: s.who.clone(), cost: s.cost.clone() } for s in steps]
-        return .{ json: json(o), display: .Some(shown(o)), help: [s.how.clone() for s in steps] }
+        return .{ json: json(o), display: .Some(shown(o)), help: [core.areas.to_type(s.how) for s in steps] }
     }
     let word = c.words.get_cloned(1)
     match step {
@@ -103,8 +103,7 @@ priv fn shown(o: core.leads.Overview) -> str {
     for p in o.today { out.push("    ${p.name}: ${p.why}${if p.message is .Some(_) { "" } else { " (no message yet)" }}") }
     if !o.next.is_empty() { out.push(""); out.push("  Next") }
     for n in o.next {
-        let cmd = if n.how.starts_with("mktg ") { n.how.clone() } else { "mktg ${n.how.replace(".", " ")}" }
-        out.push("    ${n.ask}  $cmd")
+        out.push("    ${n.ask}  ${core.areas.to_type(n.how)}")
     }
     out.push("")
     std.text.join(out, "\n")

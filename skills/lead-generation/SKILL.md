@@ -64,7 +64,7 @@ Use `must` for one or two at most: whoever fails it is left out. Read the senten
 
 ## Find
 
-`mktg leads find "20 roasters in Ontario that sell online" --dry-run --json` shows how the sentence was read and what it costs. Correct a word with `--input`, then run it without `--dry-run`. Nothing is saved before `mktg leads keep`.
+`mktg leads find "20 roasters in Ontario that sell online" --dry-run --json` shows how the sentence was read and what it costs. Correct a word with `--input`, then run it without `--dry-run`. It stops with `NEEDS_YES`: show the person what it names and the price, and after their yes run the command it suggests, with `--yes-by` and `--said`. Nothing is saved before `mktg leads keep`.
 
 - Other ways to begin, with `way`: `similar` (companies like their best customer), `news` (a topic), `people` (a role).
 - Search for the page that lists them, not for the thought behind it. "Indie developer tools" finds lists, "tools by founders without marketing" does not. The checks sort out the rest.
@@ -101,7 +101,7 @@ Could not open any page? Say so. Leave the table empty and do not fill it from m
 
 Each column is a question: `mktg leads column "Do they ship to the US?" --json`. Ask only what a check or a message needs.
 
-1. `mktg leads fill --dry-run --json` says the price. Tell the person, then run it. It stops at the limit they set for each source, and only they raise it.
+1. `mktg leads fill --dry-run --json` says the price. Tell the person, and after their yes run it with `--yes-by "<their name>" --said "<their words>"`. It stops at the limit they set for each source, and only they raise it.
 2. Firecrawl reads the company's own site. treg answers what is not on it: size, open roles, tools, news. Both are asked at once.
 3. A cell marked `open` waits for you: `mktg leads show <id> --json` has the text of the pages. Answer with `mktg leads answer`, the page and the sentence that shows it. A `quote` that is not on the page is refused. Nobody knows? Answer `null`.
 4. A cell marked `differs` has two answers. Open both pages and say which is right. Never pick one silently.

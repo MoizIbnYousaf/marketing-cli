@@ -96,6 +96,27 @@ test "first start begins with Read my project or telling your own business" {
     assert asked(mut s) == [.SetupBegin { said: .Some("Coffee for early cafes"), again: false }]
 }
 
+test "the card says what it reads until the reading is over, and why it asks again" {
+    let s = setup_studio(SETUP_BEGIN)
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Setup { what: .Begin { said: .Some("https://harbor.example") } }, mut cmds)
+    let own = ground.js.compact(core.shape.child(ground.js.ours(SETUP_BEGIN), "data"))
+    // The news comes as soon as the address is written down, long before the answer.
+    s.take_in(Said { ask: .Hear, status: 200, body: "{\"type\":\"start-changed\",\"payload\":$own}" })
+    let lines = spoken(s, 1280.0, 860.0)
+    assert lines.any({ l => l.contains("Reading https://harbor.example...") }) && !lines.any({ l => l.contains("Read my project") })
+
+    let _ = asked(mut s)
+    let question = "\"question\":{\"header\":\"Business\",\"ask\":\"What do you sell, and to whom?\",\"answers\":[]}"
+    let asks_again = SETUP_BEGIN.replace("I can read this project folder to see what you sell.", "That address only works on your computer.").replace("\"question\":null", question)
+    s.setup_settled(.SetupBegin { said: .Some("http://localhost:3000"), again: false }, .Data { body: asks_again })
+    // What is told to everybody afterwards does not know what they typed.
+    let after = ground.js.compact(core.shape.child(ground.js.ours(SETUP_BEGIN.replace("\"I can read this project folder to see what you sell.\"", "null").replace("\"question\":null", question)), "data"))
+    s.take_in(Said { ask: .Hear, status: 200, body: "{\"type\":\"start-changed\",\"payload\":$after}" })
+    let again = spoken(s, 1280.0, 860.0)
+    assert again.any({ l => l.contains("only works on your computer") }) && again.any({ l => l.contains("What do you sell, and to whom?") }) && !again.any({ l => l.contains("Reading ") })
+}
+
 test "brand card edits track previous values and pick colours from Mac panel" {
     let s = setup_studio(SETUP_BRAND_ASK)
     let lines = spoken(s, 1280.0, 860.0)

@@ -199,7 +199,7 @@ pub fn file_picker_over(s: Studio, mut v: ui.View<Msg>, picker: FilePicker) {
                     link_of(mut v, "close", "Close", TEXT, 13.0, look.ink_2, .Phone { what: .ClosePicker })
                 }
                 if picker.files.len() == 0 {
-                    paragraph(mut v, "empty", "No matching files found in this project folder.", look.ink_3)
+                    paragraph(mut v, "empty", "No matching files found in this project folder. Put the file there, then choose again.", look.ink_3)
                 } else {
                     v.scroll("list", ui.Box { w: .Fill, h: .Hug, max_h: 320.0 }) { mut v =>
                         v.col("items", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>

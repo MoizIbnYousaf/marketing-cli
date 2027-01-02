@@ -239,7 +239,7 @@ pub fn read_site(k: Keep, address: str, mut r: Reader) -> Reading needs { Sites 
     let for_engines = "the page's description for search engines, ${p.here}"
     let called = if text(manifest, "short_name") != "" { text(manifest, "short_name") } else { text(manifest, "name") }
     let first_label = ground.text.without_start(host, "www.").split(".")[0].clone()
-    let name = either(p.meta(["og:site_name", "application-name", "apple-mobile-web-app-title"]), either(found(text(seller, "name"), for_engines), either(found(called, "the app manifest"), in_title(title, host, p.here))))
+    let name = either(p.meta(["og:site_name", "application-name", "apple-mobile-web-app-title"]), either(found(text(seller, "name"), for_engines), either(found(called, "the app manifest"), in_title(from_them(title), host, p.here))))
     if name is .None { name = .Some(guessed(big(if first_label == "" { host } else { first_label }), "the web address")) }
     let description = either(p.meta(["description", "og:description", "twitter:description"]), found(text(seller, "description"), for_engines))
     if description is .None {

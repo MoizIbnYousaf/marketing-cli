@@ -60,6 +60,12 @@ test "where the plan stands is said in one line" {
         plan.state = state.clone()
         assert plan.standing() == said
     }
+    // Their own part is still open, so it is not over.
+    let half = a_move("link", "done")
+    half.source = "gap"
+    half.takes = "You change one link on your site."
+    let .Some(plan) = a_plan([a_move("1", "done"), half]).data else { assert false; return }
+    assert plan.standing() == "My part is done. The rest is yours"
 }
 
 /// A stand-in that keeps the moves, and answers as Studio does.

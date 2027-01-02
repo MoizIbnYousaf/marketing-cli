@@ -24,6 +24,16 @@ test "agent setup prompt is embedded cleanly for mktg setup --prompt" {
     }
 }
 
+test "each step of mktg leads that waits for the person's yes takes that yes, and no other step does" {
+    provide { std.os.Libc, std.sys.Host, ground.cmem.CMemory, mktg.inside.Files } {
+        let .Some(leads) = mktg.inside.command(mktg.inside.files(), "leads") else { assert false; return }
+        for m in core.leads.MOVES {
+            let trouble = mktg.flags.check(leads, [m.name.clone(), "--yes-by", "Mina Park", "--said", "yes, do it"])
+            assert trouble.unknown.is_empty() == (core.leads.theirs(m.name) is .Some(_))
+        }
+    }
+}
+
 test "the embedded CLI schema matches the checked-in pack after a rebuild" {
     provide { std.os.Libc, std.sys.Host, ground.cmem.CMemory, mktg.inside.Files } {
         let disk = std.sys.Fs.read("mktg/inside.pack")?

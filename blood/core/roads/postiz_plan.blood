@@ -73,6 +73,9 @@ priv fn platform(id: str) -> Option<Platform> {
         _ => return .None
     })
 }
+/// Those of them that only Postiz reaches. The others stand in [[core.places]].
+pub const ONLY_THERE: [str; 11] = ["nostr", "vk", "kick", "wrapcast", "gmb", "lemmy", "dribbble", "devto", "hashnode", "wordpress", "listmonk"]
+pub fn knows(id: str) -> bool { platform(id) is .Some(_) }
 /// "instagram-standalone" as a person writes it.
 priv fn name_of(id: str) -> str { if platform(id) is .Some(p) { p.name.clone() } else { id.clone() } }
 

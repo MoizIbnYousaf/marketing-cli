@@ -93,6 +93,7 @@ pub fn MarketingPlan.standing(p: MarketingPlan) -> str {
     if p.state == "change" { return "Your CMO is working in what you said" }
     if p.first("running") is .Some(title) { return "Being made now: $title" }
     if p.first("yes") is .Some(title) { return "Agreed. First comes: $title" }
+    if p.moves.any({ m => core.growth.is_half_done(m.state, m.source, m.takes) }) { return "${core.growth.HALF_DONE}. The rest is yours" }
     if p.first("done") is .Some(_) { "Every move is done" } else { "You left out every move. Your CMO looks for others" }
 }
 

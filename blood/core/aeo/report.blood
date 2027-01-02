@@ -372,8 +372,8 @@ priv fn how_asked(run: Run, score: Score, asked: [AskedThrough]) -> Vec<str> nee
     let there = asked_there(run)
     if run.country != "" {
         let country = country_after_from(run.country)
-        out.push(if there.n == there.of { "All of them were asked from $country." } else if there.n == 0 { "None of them was asked from $country, because nobody set a country for them." }
-            else { "${there.said()} answers were asked from $country. Nobody set a country for the others." })
+        out.push(if there.n == there.of { "All of them were asked from $country." } else if there.n == 0 { "These answers do not say where they were asked from. Your set is for $country." }
+            else { "${there.said()} answers were asked from $country. The others do not say where they were asked from." })
     }
     for a in asked {
         if a.ways.is_empty() { continue }
@@ -391,6 +391,8 @@ priv fn how_counted(run: Run, score: Score, asked: [AskedThrough], apart: Option
     for q in score.questions { if q.not_counted is .Some(_) { aside += 1 } }
     out.push("Only questions that name nobody are counted.${if aside > 0 { " ${core.say.count(aside, "question names", "questions name")} you or a competitor and ${if aside == 1 { "is" } else { "are" }} kept apart." } else { "" }}")
     out.push("Each question counts once for each engine. Repeats are shown with the question.")
+    let old = run.answered().count({ r => !r.answer.is_counted_now() })
+    if old > 0 { out.push("In ${of_all(old, score.answered)} answers names were counted in an older way, which misses other spellings, such as \"and\" for \"&\". Their words are not on this computer to count them again.") }
     if score.all_read { out.push("\"Most likely between\" says where the true share is, 19 times out of 20. Few answers make it wide.") }
     if score.all_read && !score.untracked.is_empty() { out.push("Names that nobody follows are counted in every answer that was read, repeats too.") }
     out.push("One check is one day. It is not a trend.")

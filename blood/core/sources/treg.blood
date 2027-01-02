@@ -313,7 +313,10 @@ priv fn read(came: core.calls.Came, by: Chosen) -> core.sources.Sent {
         .NoAnswer { .. } => return core.sources.unsure("treg did not answer in time")
         _ => return core.sources.no("This computer could not reach treg")
     }
-    let micro = ground.text.trim(r.header("x-treg-cost-micro") ?? "")
+    // An answer that treg gives a second time costs nothing, and says in a header of its own what the first one cost. That
+    // was paid, and our book has not heard of it yet. Whoever did write it down adds nothing now: [[core.spending.settle]].
+    let is_repeat = r.header("x-treg-idempotent-replay") == .Some("true")
+    let micro = ground.text.trim(r.header(if is_repeat { "x-treg-original-cost-micro" } else { "x-treg-cost-micro" }) ?? "")
     let cost: Option<f64> = if ground.text.number(micro) is .Some(n) { .Some(n / 1.0e6) } else { .None }
     if r.status == 200 {
         if (r.header("x-treg-upstream-failed") ?? "") != "" { return .Failed { say: "${by.tool.by} could not answer", cost, unsure: false } }

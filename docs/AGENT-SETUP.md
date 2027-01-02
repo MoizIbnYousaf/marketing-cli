@@ -1,6 +1,6 @@
 # Set up marketing-cli in this agent
 
-Copy and paste the prompt below into any coding agent (Claude Code, Codex, Antigravity, Cursor, Gemini CLI, OpenCode, Pi, or Grok Bot) to install and verify `marketing-cli` with the native Blood `mktg` CLI, Marketing Studio, and OpenSEO engine.
+Copy and paste the prompt below into any coding agent (Claude Code, Codex, Grok Build (formerly Cursor), Grok Bot, OpenClaw, Hermes, or [another one](agent-apps.md)) to install and verify `marketing-cli` with the native Blood `mktg` CLI, Marketing Studio, and OpenSEO engine.
 
 You can also print this prompt from the terminal at any time:
 
@@ -129,4 +129,4 @@ rex block call -b <block-id> theme '{"theme":"night"}'
 - **PATH shadowing and version check:** Keep `$HOME/.local/bin` first on `PATH` and verify both `command -v mktg` and `mktg --version --json` (including inside subshells or script runners). An older global npm shim earlier on `PATH` can silently shadow a newly built native binary.
 - **Scheduled outbox sending on Linux:** `mktg outbox timer on` configures macOS `launchd` and exits `4` (`TIMER_FAILED`) on Linux. On Linux, schedule `mktg outbox run --timer --json` every minute via `cron` or a `systemd --user` timer.
 - **Package root (`MKTG_CLI_ROOT`):** Both `mktg` and `mktg-studio` locate their skills and manifests relative to the real executable, or via `MKTG_CLI_ROOT`. When setting `MKTG_CLI_ROOT`, point it to a directory that contains `skills-manifest.json` (along with `package.json`, `catalogs-manifest.json`, `skills/`, and `data/`).
-- **Native-only `GET /` `503` vs `/api/health` and `/audio` `200`:** Native-only builds ship without a separate web UI bundle, so `GET http://127.0.0.1:<port>/` returns HTTP `503` even while `GET /api/health` and `GET /audio` return `200` and native macOS or full-pixel Rex Studio runs normally. Always check `/api/health` to verify Studio readiness.
+- **Is Studio there?** `GET http://127.0.0.1:<port>/api/health`, `GET /audio` and Studio in the browser at `GET /` all return `200`, without a separate web build. Check `/api/health`, which answers without a token.

@@ -29,7 +29,25 @@ pub fn write(folder: str, project: str, port: u16) needs { Folder, std.sys.Proce
 
 /// Only its own: another Studio may have been opened for the project since.
 pub fn forget(folder: str, project: str) needs { Folder, std.sys.Process } {
-    if read(folder, project) is .Some(at) && at.pid == std.sys.Process.pid().to_u64() { ground.files.clear(file(folder, project, "json")) }
+    if is_mine(folder, project) { ground.files.clear(file(folder, project, "json")) }
+}
+
+/// Whether the Studio of this project that is written down is this program.
+pub fn is_mine(folder: str, project: str) -> bool needs { Folder, std.sys.Process } { read(folder, project) is .Some(at) && at.pid == std.sys.Process.pid().to_u64() }
+
+/// One that ended without a word, as after a crash, left its file behind. This takes it away. `.None`: there is none, or its
+/// program still runs.
+pub fn clear_ended(folder: str, cwd: str) -> Option<At> needs { Folder, std.sys.Process } {
+    let at = real(cwd)
+    loop {
+        if read(folder, at) is .Some(there) {
+            if ground.lock.is_alive(there.pid) { return .None }
+            ground.files.clear(file(folder, at, "json"))
+            return .Some(there)
+        }
+        if at == "/" { return .None }
+        at = std.path.parent(at) ?? "/"
+    }
 }
 
 /// A page was still open at this port when Studio stopped. It finds the next one by itself.
@@ -53,6 +71,9 @@ pub fn find(folder: str, cwd: str) -> Option<At> needs { Folder } {
         at = std.path.parent(at) ?? "/"
     }
 }
+
+/// Whoever opens a Studio holds this until it is open, whatever the project.
+pub fn turn(folder: str) -> str { "$folder/studio-opens.lock" }
 
 /// What a Studio without a terminal says.
 pub fn log(folder: str, project: str) -> str needs { Folder } { file(folder, project, "log") }

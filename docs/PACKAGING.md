@@ -9,8 +9,8 @@ This document defines the multi-architecture release matrix, archive layout, ver
 | Target ID | OS / Arch | Runtime Requirements | Build Environment |
 | --- | --- | --- | --- |
 | `darwin-arm64` | macOS 15+ Apple Silicon | Native AppKit / Metal (desktop window, full-pixel `com.moiz.mktg.studio` Rex 1.1 block, `mktg studio --rex`, `/audio` companion; zero Node/Bun required) | macOS arm64 host + Blood 0.0.26 |
-| `linux-x64` | Linux x86-64 (glibc 2.38+, as built on Ubuntu 24.04) | Headless static-linked Cairo/Pango/litehtml plus static libjpeg-turbo and ICU. Runtime shared libraries: Pango, GLib, HarfBuzz, Pixman, Fontconfig, FreeType, libpng, libwebp, libcurl, SQLite, Brotli, OpenSSL, libstdc++. No distro `libjpeg.so.8` or ICU 74 requirement. Full-pixel Studio, zero X11/Wayland/GPU. | Linux x86_64 host + Blood 0.0.26 |
-| `linux-arm64` | Linux aarch64 (glibc 2.38+, as built on Ubuntu 24.04) | Same runtime as `linux-x64`, with `BLOOD_CPU=generic`. | Linux arm64 host + Blood 0.0.26 |
+| `linux-x64` | Linux x86-64 (glibc 2.35+, built on Ubuntu 24.04) | Headless static-linked Cairo/Pango/litehtml plus static libjpeg-turbo and ICU. Runtime shared libraries: Pango, GLib, HarfBuzz, Pixman, Fontconfig, FreeType, libpng, libwebp, libcurl, SQLite, Brotli, OpenSSL, libstdc++. No distro `libjpeg.so.8` or ICU 74 requirement. Full-pixel Studio, zero X11/Wayland/GPU. | Linux x86_64 host + Blood 0.0.26 |
+| `linux-arm64` | Linux aarch64 (glibc 2.35+, built on Ubuntu 24.04) | Same runtime as `linux-x64`, with `BLOOD_CPU=generic`. | Linux arm64 host + Blood 0.0.26 |
 
 All targets include the high-speed video engine (runtime `dlopen(libav*)` for zero-link in-process decoding when system FFmpeg libraries are present, with `ffmpeg` subprocess fallback, plus direct `z=0` Rex video compositing) and the built-in `/audio` remote companion page.
 
@@ -61,16 +61,18 @@ The same build also fails if `readelf -d` still lists `libjpeg.so*` or `libicu*`
 
 Prebuilt Linux binaries need:
 
-- glibc 2.38 or newer (Ubuntu 24.04+, Debian 13+)
-- Shared libraries: `libpangoft2-1.0.so.0`, `libpango-1.0.so.0`, `libglib-2.0.so.0`, `libharfbuzz.so.0`, `libpixman-1.so.0`, `libfontconfig.so.1`, `libfreetype.so.6`, `libpng16.so.16`, `libwebp.so.7`, `libcurl.so.4`, `libsqlite3.so.0`, `libbrotlidec.so.1`, `libcrypto.so.3`, `libstdc++.so.6`
+- glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+)
+- Shared libraries: `libpangoft2-1.0.so.0`, `libpango-1.0.so.0`, `libglib-2.0.so.0`, `libgobject-2.0.so.0`, `libharfbuzz.so.0`, `libpixman-1.so.0`, `libfontconfig.so.1`, `libfreetype.so.6`, `libpng16.so.16`, `libwebp.so.7`, `libcurl.so.4`, `libsqlite3.so.0`, `libbrotlidec.so.1`, `libcrypto.so.3`, `libz.so.1`, `libstdc++.so.6`
 
 On Debian/Ubuntu:
 
 ```sh
-sudo apt-get install -y libpangoft2-1.0-0 libpango-1.0-0 libglib2.0-0t64 libharfbuzz0b libpixman-1-0 libfontconfig1 libfreetype6 libpng16-16t64 libwebp7 libcurl4t64 libsqlite3-0 libbrotli1 libstdc++6
+sudo apt-get install -y libpangoft2-1.0-0 libpango-1.0-0 libglib2.0-0 libharfbuzz0b libpixman-1-0 libfontconfig1 libfreetype6 libpng16-16 libwebp7 libcurl4 libssl3 libsqlite3-0 libbrotli1 libstdc++6 zlib1g
 ```
 
-`libjpeg` and ICU are linked into the binary. `install.sh` runs `mktg --version` after install and stops with the missing library names if the host cannot start it.
+Ubuntu 24.04 and Debian 13 have new names for some of them, and take these too. On Fedora, run `mktg --version`: it prints the `dnf install` line with the libraries that are missing.
+
+`libjpeg` and ICU are linked into the binary. `blood/linux-older.c`, `blood/clang-linux` and `blood/ld-linux` keep the program from needing what only newer versions of glibc and GLib have, and `scripts/check-linux-portable.sh` refuses a build that needs more than glibc 2.35. `install.sh` stops before the download when glibc is too old or the system has musl, and after it when a library is missing. `bin/why.sh` says the same for who installed with npm. Both have the same text, and `scripts/verify-bundle.mjs` compares them.
 
 ## Distribution Channels
 
@@ -95,17 +97,17 @@ To keep `npm i -g marketing-cli` working seamlessly across macOS and Linux witho
   - `@moizibnyousaf/marketing-cli-darwin-arm64` (`os: ["darwin"]`, `cpu: ["arm64"]`)
   - `@moizibnyousaf/marketing-cli-linux-x64` (`os: ["linux"]`, `cpu: ["x64"]`)
   - `@moizibnyousaf/marketing-cli-linux-arm64` (`os: ["linux"]`, `cpu: ["arm64"]`)
-- The top-level `marketing-cli` package keeps all cross-platform skills, manifests, host plugin files, runtime `rex/` files, and `tools/clis/`, declares the three platform packages under `optionalDependencies`, and exposes a small shell launcher (`bin/mktg.sh`) that finds the platform binary inside or beside the package and replaces itself with it, so a call pays for no second program and signals reach `mktg` directly. When the binary is not there, it hands over to the Node shim (`bin/mktg.cjs`), which also searches with `require.resolve("@moizibnyousaf/marketing-cli-<target>/bin/mktg")` and falls back to a local `blood/bin/mktg` checkout build. `scripts/verify-bundle.mjs` runs the launcher in each layout.
-- If no matching platform package was installed (for example `--no-optional` or an unsupported architecture), the shim prints an actionable fix pointing to `install.sh`, GitHub Releases, or building from source with `./blood/check.sh`.
+- The top-level `marketing-cli` package keeps all cross-platform skills, manifests, host plugin files, runtime `rex/` files, and `tools/clis/`, declares the three platform packages under `optionalDependencies`, and exposes a small shell launcher (`bin/mktg.sh`) that finds the platform binary inside or beside the package and replaces itself with it, so a call pays for no second program and signals reach `mktg` directly. When the binary is not there, it hands over to the Node shim (`bin/mktg.cjs`), which also searches with `require.resolve("@moizibnyousaf/marketing-cli-<target>/bin/mktg")` and falls back to a local `blood/bin/mktg` checkout build. `scripts/verify-bundle.mjs` runs the launcher in each layout. Yarn 2 and newer start every command with Node, so `bin/mktg.sh` is also valid JavaScript that loads `bin/mktg.cjs`, and `bin/package.json` makes Node read it as CommonJS.
+- If no matching platform package was installed (for example with `--omit=optional`), the shim names the missing package, the npm command with `--include=optional` and the installer. In a checkout it also names `./blood/check.sh`. On an unsupported architecture it points to GitHub Releases.
 
 ## Release Verification Checklist
 
 Before cutting a public tag:
 
 1. Run the clean allowlist export and zero-leak audit against a staging directory.
-2. Run all 6 repository CI guards (`check-versions`, `check-em-dash`, `check-json-duplicates`, `check-hidden-content`, `derive-counts --check`, `verify-bundle`).
+2. Run the repository CI guards (`check-versions`, `check-em-dash`, `check-json-duplicates`, `check-hidden-content`, `derive-counts --check`, `check-package-pack`, `verify-bundle`).
 3. Verify `blood check`, `./blood/lint.sh`, and `./blood/check.sh` on macOS arm64 and Linux (x86_64 and arm64).
 4. Verify `mktg --version --json`, `mktg setup-rex --dry-run --json`, `mktg studio --rex --dry-run --json`, `scripts/smoke-setup-rex.py`, and `scripts/smoke-rex-block.py` (scratch Rex 1.1 E2E for `com.moiz.mktg.studio`) from each extracted archive in a fresh disposable `HOME`.
-5. On Linux, run `scripts/check-linux-portable.sh` and `scripts/smoke-debian13.sh` against the extracted `mktg` binary.
+5. On Linux, run `scripts/check-linux-portable.sh` and `scripts/smoke-older-linux.sh` against the extracted `mktg` binary.
 6. Confirm `scripts/check-install-sh-hosted.sh` succeeds, or publish the repository `install.sh` to marketing-cli.com.
 7. Publish release tarballs and `SHA256SUMS.txt` first; stage npm packages only after fresh-host install tests pass on both macOS and Linux.

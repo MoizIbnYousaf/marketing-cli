@@ -17,4 +17,34 @@ for src in "$@"; do
             ;;
     esac
 done
+# For a large program, Blood asks where lld is and what clang would tell it, and starts it without clang. What it
+# then starts is ld-linux.
+for arg in "$@"; do
+    case "$arg" in
+        -print-prog-name=ld.lld*)
+            [ ! -x "$("$cc" "$arg")" ] || { echo "$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)/ld-linux"; exit; }
+            ;;
+        "-###")
+            here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+            "$cc" "$@" 2>&1 | sed "s|\"[^\" ]*/ld[.]lld[^\" ]*\"|\"$here/ld-linux\"|" >&2
+            exit
+            ;;
+    esac
+done
+# The last step, which makes the program. Blood asks the linker for packed relocations there, and only glibc 2.36
+# and newer can start a program with them. Without them, and with linux-older.c, glibc 2.35 is enough.
+last=0
+for arg in "$@"; do [ "$arg" != "-Wl,-z,pack-relative-relocs" ] || last=1; done
+if [ "$last" = 1 ]; then
+    here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+    made=$(mktemp "${TMPDIR:-/tmp}/mktg-older.XXXXXX")
+    trap 'rm -f "$made"' EXIT
+    "$cc" -std=c11 -O2 -fPIC -fno-builtin -ffreestanding -Wall -Werror -c -o "$made" "$here/linux-older.c"
+    for arg in "$@"; do
+        shift
+        [ "$arg" = "-Wl,-z,pack-relative-relocs" ] || set -- "$@" "$arg"
+    done
+    "$cc" "$@" "$made"
+    exit
+fi
 exec "$cc" "$@"

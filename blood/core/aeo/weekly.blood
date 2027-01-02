@@ -8,7 +8,7 @@ const A_MONTH: f64 = 5.0
 pub fn weekly_leaves(root: str) -> core.yes.Leaving needs { core.sources.Asks } fails { core.Refusal } {
     let n = now(root)?
     let parts: Map<str, str> = Map.new()
-    parts.insert("does", "Asks the same questions again each week while Studio is open, under the monthly limits")
+    parts.insert("does", "Asks the same questions again each week while Studio is open, and stops at the monthly limits")
     let price = not_agreed().why
     if n.program.agreed is .Some(s) {
         parts.insert("asks", "${s.questions.len()} questions, on ${std.text.join([id_of(e).clone() for e in s.engines], ", ")}")
@@ -16,7 +16,7 @@ pub fn weekly_leaves(root: str) -> core.yes.Leaving needs { core.sources.Asks } 
         let list = plan_ask(n.program, s, [], n.today, .None)?.list
         price = list.say
         let month = ["${core.money.amount(t.most * A_MONTH, t.unit)} at ${t.source}" for t in list.totals]
-        if !month.is_empty() { parts.insert("each month", "4 or 5 checks, so up to ${std.text.join(month, " and ")}. The monthly limits hold all the same") }
+        if !month.is_empty() { parts.insert("each month", "4 or 5 checks, so up to ${std.text.join(month, " and ")}. It stops at the monthly limits") }
     }
     parts.insert("each time", price)
     .{ what: "The weekly questions to the AI engines", parts }

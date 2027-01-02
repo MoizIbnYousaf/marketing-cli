@@ -143,6 +143,8 @@ Three CLI tools, none bundled. `mktg doctor` detects them:
 | `ffmpeg` | Audio extraction, cleaning, resampling to 16kHz mono wav | `brew install ffmpeg` |
 | `yt-dlp` | Download from YouTube, TikTok, podcasts, any URL | `brew install yt-dlp` |
 
+On Debian and Ubuntu, `sudo apt-get install -y ffmpeg yt-dlp` gets two of them, on Fedora `sudo dnf install -y ffmpeg-free yt-dlp`. Build `whisper-cli` from [ggml-org/whisper.cpp](https://github.com/ggml-org/whisper.cpp) there.
+
 ### Model files
 
 Whisper models are stored at `~/.mktg/transcribe/models/ggml-<model>.bin`. Download the model you want:

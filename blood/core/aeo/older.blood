@@ -92,6 +92,8 @@ priv fn observed(o: std.json.Value, brand: str) -> Answer {
         say: if status == "valid" { .None } else { .Some(gap(status)) }
         sources: clean_sources(pages)
         names: if is_named { [us.clone()] } else { [] }, looked_for: if status == "valid" { [brand.clone()] } else { [] }, unsaid
+        // Somebody read the answer, and knows the name however it is written.
+        names_by: .Some(NAMES_BY)
         judged: if recommended is .Some(yes) { .Some(.{ on: ground.text.first_units(at, 10), recommended: if yes { [us.clone()] } else { [] }, wrong: [] }) } else { .None }
     }
 }

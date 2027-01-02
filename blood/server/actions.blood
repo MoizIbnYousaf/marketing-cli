@@ -54,18 +54,7 @@ priv fn allowed(x: server.table.Action, a: server.asked.Asked, enforce_browser: 
         if server.browser_policy.is_terminal_only_action(x.name) || who == "cmo" {
             fail server.browser_policy.terminal_only_refusal(x.name, "", post_id)
         }
-        if x.name == "seo.local" && (a.maybe("action") == .Some("run") || a.maybe("action") == .Some("remove")) {
-            fail server.browser_policy.terminal_only_refusal("seo.local (${a.maybe("action") ?? ""})", "/seo", .None)
-        }
-        if (x.name == "post.move" || x.name == "post.words" || x.name == "post.undo") && post_id is .Some(pid) {
-            let rows = core.sql.rows("SELECT status FROM posts WHERE id = ?", [.Int(pid.to_i64())])?
-            if rows.rows.len() > 0 && (rows.text(0, "status") == "scheduled" || rows.text(0, "status") == "approved") {
-                fail server.browser_policy.terminal_only_refusal("${x.name} (${rows.text(0, "status")})", "/posts/$pid", .Some(pid))
-            }
-        }
-        if x.name == "post.skip" && a.body.get_view("notOut") is .Some(_) {
-            fail server.browser_policy.terminal_only_refusal("post.skip (notOut)", if post_id is .Some(pid) { "/posts/$pid" } else { "" }, post_id)
-        }
+        not_from_a_tab(x.name, a, post_id)?
     }
     if a.dup_dry { fail core.invalid("dryRun may appear at most once in the query string", ["Pass either ?dryRun=true or omit dryRun"]) }
     let agent = a.maybe("agent")
@@ -91,6 +80,31 @@ priv fn allowed(x: server.table.Action, a: server.asked.Asked, enforce_browser: 
         fail core.Refusal { code: "CONFIRM_REQUIRED", exit: 2, message: "This cannot be undone: $does", fixes: ["Add ?dryRun=true to check it, or ?confirm=true to do it"] }
     }
     sent
+}
+
+/// What a tab may not do to a post that has a yes already, and what is a word of the person. The list of names is
+/// in [[server.browser_policy.is_terminal_only_action]].
+priv fn not_from_a_tab(name: str, a: server.asked.Asked, post_id: Option<u64>) needs { server.addresses.Here } fails { core.Refusal } {
+    if name == "seo.local" && (a.maybe("action") == .Some("run") || a.maybe("action") == .Some("remove")) {
+        fail server.browser_policy.terminal_only_refusal("seo.local (${a.maybe("action") ?? ""})", "/seo", .None)
+    }
+    if (name == "post.move" || name == "post.words" || name == "post.undo") && post_id is .Some(pid) {
+        let rows = core.sql.rows("SELECT status FROM posts WHERE id = ?", [.Int(pid.to_i64())])?
+        if rows.rows.len() > 0 && (rows.text(0, "status") == "scheduled" || rows.text(0, "status") == "approved") {
+            fail server.browser_policy.terminal_only_refusal("${name} (${rows.text(0, "status")})", "/posts/$pid", .Some(pid))
+        }
+    }
+    if name == "post.skip" && a.body.get_view("notOut") is .Some(_) {
+        fail server.browser_policy.terminal_only_refusal("post.skip (notOut)", if post_id is .Some(pid) { "/posts/$pid" } else { "" }, post_id)
+    }
+}
+
+/// The same limits for a tab that Studio draws itself, which comes in through [[server.near.at_once]].
+pub fn tab_may(t: server.table.Table, name: str, input: str) needs { server.addresses.Here } fails { core.Refusal } {
+    let (x, a) = near(t, name, input, false)?
+    let post_id: Option<u64> = if a.number("id") is .Some(n) && n > 0 { .Some(n.to_u64()) } else { .None }
+    if server.browser_policy.is_terminal_only_action(x.name) { fail server.browser_policy.terminal_only_refusal(x.name, "", post_id) }
+    not_from_a_tab(x.name, a, post_id)?
 }
 
 /// Everybody hears that it is done. That nobody could write down who was at it does not make it undone.

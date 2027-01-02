@@ -8,6 +8,11 @@ test "scorecard json is a snapshot of formats, unknown metrics stay null, and a 
         std.sys.Fs.make_dir_all(shop)?
         std.sys.Fs.make_dir_all("${tmp.path()}/home")?
         provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "${tmp.path()}/home")])?), mktg.place.At(.Some(tmp.path().clone()), "$shop/mktg", "", "") } {
+            // Before there is a database a look finds nothing, and leaves none behind.
+            for dry in [true, false] {
+                let none = run(mktg.call.Call { shared: mktg.call.Shared { json: true, cwd: shop.clone(), dry }, flags: Map.new(), words: [] })?
+                assert core.shape.list(ground.js.parse(none.json)?, "formats").is_empty() && core.disk.names(shop)?.is_empty()
+            }
             provide { core.tables.Kept(core.tables.file(shop)), core.Live.Nobody } {
                 for i in 1..=3 {
                     let _ = core.sql.run("INSERT INTO posts (id, title, status, agent, format, created_at, updated_at) VALUES (?, ?, 'posted', 'cmo', 'desktop-demo', '2026-12-01T09:00:00Z', '2026-12-01T09:00:00Z')",
@@ -40,6 +45,24 @@ test "scorecard json is a snapshot of formats, unknown metrics stay null, and a 
             provide { core.tables.Kept(core.tables.file(shop)), core.Live.Nobody } {
                 assert core.sql.rows("SELECT format FROM posts WHERE id = 1", [])?.text(0, "format") == "desktop-demo"
             }
+        }
+    }
+}
+
+test "a file that is not UTF-8 is refused in words, and nothing is saved" {
+    provide { std.os.Libc, std.sys.Host, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, mktg.place.Files, mktg.inside.Files, core.Stock.None } {
+        let tmp = std.r#test.TempDir.with_prefix("mktg-scorecard-latin")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let shop = tmp.path()
+        let bytes = std.bytes.of_str("post_id,source,impressions\n1,caf")
+        bytes.push(0xe9)
+        bytes.push_bytes(std.bytes.of_str(",7\n"))
+        std.sys.Fs.write("$shop/old.csv", bytes)?
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "$shop/home")])?), mktg.place.At(.Some(shop.clone()), "$shop/mktg", "", "") } {
+            let flags: Map<str, Vec<str>> = Map.new()
+            flags.insert("--file", ["old.csv"])
+            let no = (try run(mktg.call.Call { shared: mktg.call.Shared { json: true, cwd: shop.clone(), dry: false }, flags, words: ["import"] })).err()
+            assert no is .Some(r) && r.code == "INVALID_ARGS" && r.message.starts_with("old.csv is not saved as UTF-8") && r.fixes[0].contains("CSV UTF-8")
         }
     }
 }

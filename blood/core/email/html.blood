@@ -17,7 +17,7 @@ priv fn at(s: str, i: u64) -> u8 { if i < s.len() { s.byte(i) } else { 0 } }
 priv fn is_letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
 priv fn is_blank(c: u8) -> bool { c == ' ' || (c >= 9 && c <= 13) }
 /// `word` in small letters.
-priv fn stands(s: str, i: u64, word: str) -> bool { i + word.len() <= s.len() && std.text.ascii_lower_str(s[i..i + word.len()].clone()) == word }
+priv fn stands(s: str, i: u64, word: str) -> bool { i + word.len() <= s.len() && s.is_char_boundary(i) && s.is_char_boundary(i + word.len()) && std.text.ascii_lower_str(s[i..i + word.len()].clone()) == word }
 /// Right after the first `word` from `i` on, or the end.
 priv fn past(s: str, i: u64, word: str) -> u64 { if i < s.len() && ground.text.place_from(s, word, i) is .Some(n) { n + word.len() } else { s.len() } }
 

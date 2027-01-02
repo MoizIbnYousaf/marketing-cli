@@ -107,5 +107,12 @@ pub fn plain(text: str) -> str {
     if out == " " { "  " } else { out }
 }
 
+/// Whoever wants a post written has none yet, so "post to LinkedIn" is not what they ask for.
+pub fn wants_written(plain: str) -> bool { [" write ", " writes ", " writing ", " draft ", " caption "].any({ w => plain.contains(w) }) }
+pub fn is_to_post(plain: str) -> bool { plain.starts_with(" post ") && plain.contains(" to ") }
+/// Whoever pays for a post to be seen has it already, so "post for Instagram" is not what they ask for.
+pub fn wants_ads(plain: str) -> bool { !wants_written(plain) && !says_no(plain) && [" boost ", " ad ", " ads "].any({ w => plain.contains(w) }) }
+pub fn is_a_post(plain: str) -> bool { [" instagram post ", " facebook post ", " reddit post ", " post for "].any({ p => plain.contains(p) }) }
+
 /// "Do not send that post" is not what somebody wants who says "just send that post".
 pub fn says_no(plain: str) -> bool { [" no ", " not ", " never ", " without "].any({ n => plain.contains(n) }) }

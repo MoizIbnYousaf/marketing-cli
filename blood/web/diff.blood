@@ -137,6 +137,22 @@ pub fn Reconciler.update<Msg>(mut r: Reconciler<Msg>, move next: View<Msg>, mut 
     r.patch(move next, true, mut ops)
 }
 
+/// Notes that the field behind `slot_id` holds `val` in the browser now, as its own event said.
+pub fn Reconciler.note_value<Msg>(mut r: Reconciler<Msg>, slot_id: u32, val: str) {
+    let .Some(at) = r.binding_index(slot_id) else { return }
+    let node = r.current.bindings[at].node
+    for a in mut r.current.attrs {
+        if a.node == node && a.is_prop && !a.is_bool && a.name == "value" { a.val = val.clone() }
+    }
+}
+
+/// `update` for events that are on their way while a person types on. A field is written only where the
+/// view wants something else than it last held, see `note_value`, so an older answer cannot put back old
+/// words or move the caret.
+pub fn Reconciler.update_noted<Msg>(mut r: Reconciler<Msg>, move next: View<Msg>, mut ops: OpBuf) {
+    r.patch(move next, false, mut ops)
+}
+
 /// Resolves an event slot sent by the browser to its index in `current.bindings`.
 /// Returns `None` once the handler is gone or when the slot belongs to a `View.memo` subtree.
 pub fn Reconciler.binding_index<Msg>(r: Reconciler<Msg>, slot_id: u32) -> Option<u64> {

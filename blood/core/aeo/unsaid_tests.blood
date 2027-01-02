@@ -28,7 +28,7 @@ test "a check of 0.10.0 says nothing about the competitors, and nobody is told t
         // The next step is to ask again, and it says why.
         assert Now { pays: .Some(true), ..n.clone() }.next().say == "The check of 20 Dec 2026 is from an older version. It does not say whom else AI recommends. Ask the questions again."
         // Beside a new check, a competitor did not begin to be named.
-        let after = check(n.today, s, [("chatgpt/q$i-1", Answer { way: "pasted", ..says(["Roast Lane", "Harbor Coffee"], .Some(["Roast Lane"])) }) for i in 2..=11u64])
+        let after = check(n.today, s, [("chatgpt/q$i-1", Answer { way: "pasted", names_by: .Some(NAMES_BY), ..says(["Roast Lane", "Harbor Coffee"], .Some(["Roast Lane"])) }) for i in 2..=11u64])
         let .Some(c) = compare_runs([run, after], s, []) else { assert false; return }
         assert !c.say.contains("Roast Lane") && c.others.all({ o => o.named.way == .TooFew }) && c.named.now.n == 10 && c.named.before.n == 10
     }

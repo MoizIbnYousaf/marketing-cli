@@ -34,7 +34,7 @@ priv fn price_of(asks: [Asking]) -> Vec<Price> needs { core.sources.Asks } fails
         add_reading(mut prices, a.q, 1)?
         if !a.news { add_reading(mut prices, .Page { url: "https://example.com/", country: COUNTRY.clone() }, LISTS_READ)? }
     }
-    said_prices(prices)?
+    with_before(said_prices(prices)?, [a.q.clone() for a in asks if !a.is_web])?
 }
 
 /// A sentence, the words it was turned into, or both. A given word wins over the one from the sentence, and an empty one

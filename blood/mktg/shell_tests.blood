@@ -55,6 +55,24 @@ test "a registered Studio that does not answer is distinguished from a missing o
     }
 }
 
+test "closing a Studio that ended without a word clears what it left, once" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("studio-gone")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let folder = "$root/home/.mktg/.runtime"
+        std.sys.Fs.make_dir_all("$root/shop")?
+        server.place.prepare(folder)?
+        server.place.write(folder, "$root/shop", 9)?
+        // No computer gives a program this number.
+        for name in core.disk.names_or_none(folder) { ground.files.write_whole("$folder/$name", "{\"port\":9,\"pid\":9999999}")? }
+        let first = said(root, ["studio", "--close"])?
+        assert first.exit == 0 && core.shape.said(first.v, "mode") == "closed" && core.shape.texts(first.v, "notes") == [mktg.studio.HAD_ENDED]
+        assert core.shape.said(core.shape.child(first.v, "env"), "STUDIO_PORT") == "9" && server.place.find(folder, "$root/shop") is .None
+        assert said(root, ["studio", "--close"])?.code() == "STUDIO_NOT_OPEN"
+    }
+}
+
 test "each command says what it lacks, with an exit code and a call that works" {
     provide { Machine } {
         let tmp = std.r#test.TempDir.with_prefix("shell")?
@@ -70,6 +88,8 @@ test "each command says what it lacks, with an exit code and a call that works" 
             (["brand", "truth"], "NOT_FOUND", 1), (["brand", "truth", "check"], "NOT_FOUND", 1), (["brand", "truth", "sync"], "INVALID_ARGS", 2)
             (["catalog"], "INVALID_ARGS", 2), (["catalog", "info"], "INVALID_ARGS", 2), (["catalog", "add", "../x", "--input", "{}"], "INVALID_ARGS", 2), (["catalog", "sell"], "INVALID_ARGS", 2), (["index", "query"], "INVALID_ARGS", 2), (["index", "query", "rye", "--type", "bread"], "INVALID_ARGS", 2)
             (["index", "status", "now"], "INVALID_ARGS", 2), (["cleanup", "--confirm"], "MISSING_DEPENDENCY", 3), (["update", "--host", "cline"], "MISSING_DEPENDENCY", 3), (["doctor"], "MISSING_DEPENDENCY", 3), (["release"], "NOT_FOUND", 1), (["ship-check"], "MISSING_DEPENDENCY", 3), (["verify"], "MISSING_DEPENDENCY", 3), (["verify", "--parallel", "99"], "INVALID_ARGS", 2), (["verify", "--capture", "../out"], "INVALID_ARGS", 2), (["ship-check", "--fresh", "maybe"], "INVALID_ARGS", 2)
+            (["cmo", "doubt"], "INVALID_ARGS", 2), (["cmo", "doubt", "--as", "codex"], "INVALID_ARGS", 2), (["cmo", "doubt", "from $$18"], "INVALID_ARGS", 2), (["cmo", "sure"], "INVALID_ARGS", 2), (["cmo", "sure", "--as", "codex"], "INVALID_ARGS", 2), (["cmo", "sure", "3"], "INVALID_ARGS", 2), (["cmo", "listen", "--as", "codex", "--since", "0"], "INVALID_ARGS", 2)
+            (["studio", "--no-open", "--page", "/review"], "INVALID_ARGS", 2), (["studio", "--dry-run", "--project=.", "--night"], "INVALID_ARGS", 2), (["studio", "--no-open", "--loud", "--day"], "UNKNOWN_FLAG", 2)
         ]
         let wrong: Vec<str> = []
         for (line, code, exit) in lines {
@@ -266,7 +286,7 @@ test "mktg studio honors --port, keeps --dry-run clean on TTY vs JSON, and bare 
             }
             // Bare interactive `mktg setup` with Rex present mentions `mktg setup-rex` and never says "Nothing written."
             ground.files.make_folder("$at/home/.config/rex", 0o777)?
-            ground.files.write_whole("$at/home/.claude/plugins/installed_plugins.json", "{\"version\":2,\"plugins\":{\"marketing-cli@marketing-cli\":[{\"scope\":\"user\",\"installPath\":\"$at/home/.claude/plugins/cache/mktg\",\"version\":\"0.19.0\"}]}}")?
+            ground.files.write_whole("$at/home/.claude/plugins/installed_plugins.json", "{\"version\":2,\"plugins\":{\"marketing-cli@marketing-cli\":[{\"scope\":\"user\",\"installPath\":\"$at/home/.claude/plugins/cache/mktg\",\"version\":\"0.19.1\"}]}}")?
             ground.files.write_whole("$at/home/.claude/settings.json", r#"{"enabledPlugins":{"marketing-cli@marketing-cli":true}}"#)?
             provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "$at/home"), ("PATH", "/usr/bin:/bin"), ("NO_COLOR", "1")])?) } {
                 provide { core.Stock.None, core.calls.Line.Cut, core.calls.Kept, mktg.place.At(.Some(package.clone()), "$at/mktg", "", ""), std.sys.Dns.Cut } {

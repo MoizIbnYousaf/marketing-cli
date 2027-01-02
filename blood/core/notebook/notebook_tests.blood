@@ -134,3 +134,35 @@ test "dead_links with 3 or more broken links passes Notebook Page.faults without
         std.test.assert_eq("dead_links 3+ faults", check_faults, [])
     }
 }
+
+/// A site of two pages and a link to one that is gone.
+priv fn with_a_dead_link() -> core.site.walk.Walk needs { ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu } {
+    let home = "https://harbor.example/"
+    let front = core.site.page.read("<title>Harbor</title><h1>Harbor</h1><a href=\"/gone\">A</a>", home, [])
+    core.site.walk.Walk {
+        start: home.clone(), robots: .None, listed: .None, closed: [], stopped: .None
+        seen: [
+            core.site.walk.Seen { address: home.clone(), status: 200, ms: 10, moved_to: .None, refused: false, say: .None, page: .Some(front), clicks: .Some(0) }
+            core.site.walk.Seen { address: "https://harbor.example/gone", status: 404, ms: 10, moved_to: .None, refused: false, say: .None, page: .None, clicks: .Some(1) }
+        ]
+    }
+}
+
+test "a link that only they can mend is not called finished when the change is written down" {
+    provide { ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu } {
+        for (can_change, line) in [(true, "1. A link that leads nowhere: finished"), (false, "1. A link that leads nowhere: my part is done, the rest is yours")] {
+            let found = (SiteSeen { walk: .Some(with_a_dead_link()), name: "Harbor", can_change }).gaps("2026-03-10")
+            let g = core.growth.empty()
+            g.agree_gap(found[0].offer.gap(), "Ana", .Some("Go"), .{ brand: .None, text: "Seen on the page", url: .None }, "2026-03-10")?
+            let _what = g.finish_gap("page", "Page", ground.js.ours("{\"what\":\"Wrote down the change for the link\"}"), "2026-03-10")?
+            assert g.page("2026-03-10").split("\n").contains(line)
+        }
+    }
+}
+
+test "a site that lies in the folder has no address yet, and nobody offers to write it once more" {
+    for (can_change, title) in [(true, "A public address for Harbor"), (false, "A page for Harbor")] {
+        let found = (SiteSeen { walk: .None, name: "Harbor", can_change }).gaps("2026-03-10")
+        assert found.len() == 1 && found[0].offer.title == title && found[0].why.contains("no page for") == !can_change
+    }
+}

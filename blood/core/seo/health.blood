@@ -51,15 +51,35 @@ priv fn grouped(findings: [Finding]) -> Vec<Fault> {
 /// What only robots.txt or the sitemap can tell.
 const OF_THE_FILES: [str; 5] = ["site-closed", "no-sitemap", "wrong-in-sitemap", "no-way-in", "invalid-llms-txt"]
 
-/// Faults of `a` that `b` does not have. A page that `b` did not get to says nothing, and neither does a file that did not
-/// answer it. What is no fault any more was never repaired.
+/// What only a strict check looks for.
+const OF_STRICT: [str; 3] = ["broken-page", "no-outgoing-links", "canonicalized-page"]
+/// What nobody knows before every page is read.
+const OF_ALL_PAGES: [str; 2] = ["no-sitemap", "no-way-in"]
+/// What a page has because of another page, which a shorter check may not have read.
+const OF_TWO_PAGES: [str; 6] = ["dead-link", "same-title", "same-text", "same-description", "wrong-canonical", "hreflang-no-return"]
+
+/// A strict check has a name of its own for two faults that every check finds.
+priv fn usual(id: str) -> str { match id { "redirect-loop" => "long-way-round", "rate-limited-page" => "refused", _ => id.clone() } }
+priv fn mark_of(id: str, at: At) -> str { "${usual(id)} ${at.leads_to ?? at.address}" }
+
+/// Whether `h` would have found a fault like this one of `other`.
+priv fn Health.looked_for(h: Health, id: str, other: Health) -> bool {
+    if !h.strict && OF_STRICT.any({ one => one == id }) { return false }
+    if h.stopped is .Some(_) && (OF_ALL_PAGES.any({ one => one == id }) || (h.read < other.read && OF_TWO_PAGES.any({ one => one == id }))) { return false }
+    !(OF_THE_FILES.any({ one => one == id }) && h.faults.any({ f => f.id == "unread-file" }))
+}
+
+/// Faults of `a` that `b` does not have. What `b` did not look for says nothing, and neither does a page that it did not
+/// get to, or a file that did not answer it. What is no fault any more was never repaired.
 priv fn gone(a: Health, b: Health) -> u64 {
     let (has, read): (std.BTreeSet<str>, std.BTreeSet<str>) = (std.BTreeSet.new(), std.BTreeSet.new())
-    for f in b.faults { for p in f.pages { let _ = has.insert("${f.id} ${p.leads_to ?? p.address}") } }
+    for f in b.faults { for p in f.pages { let _ = has.insert(mark_of(f.id, p)) } }
     for p in b.pages { let _ = read.insert(p.address.clone()) }
     let n: u64 = 0
-    let is_blind = b.faults.any({ f => f.id == "unread-file" })
-    for f in a.faults { if (is_blind && OF_THE_FILES.any({ id => id == f.id })) || !is_known(f.id) { continue } ; for p in f.pages { if !has.contains("${f.id} ${p.leads_to ?? p.address}") && (b.stopped is .None || read.contains(p.address)) { n += 1 } } }
+    for f in a.faults {
+        if !is_known(f.id) || !b.looked_for(f.id, a) { continue }
+        for p in f.pages { if !has.contains(mark_of(f.id, p)) && (b.stopped is .None || read.contains(p.address)) { n += 1 } }
+    }
     n
 }
 
@@ -68,7 +88,7 @@ priv fn gone(a: Health, b: Health) -> u64 {
 /// are read, and of how many.
 priv fn walk_and_check(address: str, most: u64, own: bool, strict: bool, told: |u64, u64|) -> (core.site.walk.Walk, Health, Vec<UrlStatus>) needs { core.site.walk.Reads } fails { core.Refusal } {
     let host: Option<str> = if own && core.site.address.read(address) is .Some(u) { .Some(core.site.address.place(u)) } else { .None }
-    let v = core.site.visit.visitor(host)
+    let v = core.site.visit.visitor_twice(host, SLOW_MS)
     let w = core.site.walk.walk(address, most, mut v, told)
     let first: Option<core.site.walk.Seen> = .None
     for s in w.seen { if first is .None || s.address == w.start { first = .Some(s.clone()) } }
@@ -77,6 +97,7 @@ priv fn walk_and_check(address: str, most: u64, own: bool, strict: bool, told: |
             let there = if core.site.address.read(to) is .Some(u) { core.site.address.origin(u) } else { to.clone() }
             fail not_read("$address sends people to $there. Check that address instead")
         }
+        if circle_of(w.seen) is .Some(say) { fail core.Refusal { fixes: ["Look at the redirect rules of the site, and take out the one that leads back. Then check again"], ..not_read(say) } }
         if s.status != 200 && !s.refused { fail not_read("${s.address} did not load: ${s.say.clone() ?? "it answered ${s.status}"}") }
     }
     let findings = find_faults_with(w, strict)
@@ -96,7 +117,7 @@ priv fn walk_and_check(address: str, most: u64, own: bool, strict: bool, told: |
         read += 1
         if !harmed.contains(s.address) { fine += 1 }
     }
-    let h = Health { site: w.start.clone(), at: core.now(), read, fine, faults: grouped(findings), stopped: w.stopped.clone(), closed: w.closed.len(), pages, before: .None }
+    let h = Health { site: w.start.clone(), at: core.now(), read, fine, faults: grouped(findings), stopped: w.stopped.clone(), closed: w.closed.len(), pages, strict, before: .None }
     (w, h, statuses)
 }
 
