@@ -116,15 +116,38 @@ pub fn problem(root: str, given: str, platforms: [str], caption: str) -> Option<
 /// platform fetches itself by its address.
 pub fn problem_of(root: str, platform: str, draft: core.sending.Draft) -> Option<str> needs { std.sys.Fs } {
     let .Some(book) = load(root) catch { r => return .Some(core.project.reason(r)) } else { return .None }
+    book.problem_of(platform, draft)
+}
+priv fn Book.problem_of(book: Book, platform: str, draft: core.sending.Draft) -> Option<str> {
     let to = [place_of(platform, draft.options)]
     for f in draft.media {
-        if why_not(std.path.file_name(f.path) ?? f.path, book.assets.lookup(f.sha256), to, draft.text) is .Some(why) { return .Some(why) }
+        // The copy has a name that nobody knows, and lies where nothing can be recorded.
+        let named = f.from ?? "<the file that became ${std.path.file_name(f.path) ?? f.path} in the outbox>"
+        if why_not(named, book.assets.lookup(f.sha256), to, draft.text) is .Some(why) { return .Some(why) }
     }
     for url in web_of(draft.options) {
         let key = named(url)
         if why_not(key, book.assets.lookup(key), to, draft.text) is .Some(why) { return .Some(why) }
     }
     .None
+}
+
+/// A post that was approved and waits, and that the register does not let go as it stands.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct HeldUp { pub id: str, pub platform: str, pub send_at: str, pub text: str, pub why: str }
+
+/// What waits in the outbox for this project and could not leave, with `saved` in the register. The first record of a
+/// project begins the check for every file, also for posts that have their yes.
+pub fn held_up(root: str, waiting: [core.sending.Post], saved: Saved) -> Vec<HeldUp> needs { std.sys.Fs } fails { core.Refusal } {
+    let (here, book) = (ground.files.real(root), load(root)? ?? Book { version: 1, assets: ground.by_name.ByName.new() })
+    book.assets.insert(saved.sha256.clone(), saved.asset.clone())
+    let out: Vec<HeldUp> = []
+    for p in waiting {
+        if p.project != here || !(p.state is .Scheduled | .Yours | .SignIn | .Late) { continue }
+        if book.problem_of(p.platform, p.draft) is .Some(why) { out.push(.{ id: p.id.clone(), platform: p.platform.clone(), send_at: p.send_at.clone(), text: core.say.one_line(p.draft.text, 80), why }) }
+    }
+    out
 }
 
 /// The pictures and films that a platform fetches from the web by itself, out of the settings for it.

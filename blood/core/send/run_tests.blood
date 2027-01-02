@@ -183,9 +183,39 @@ test "a scheduled picture leaves only after its hash is cleared for that place" 
         let p = put(home, with_picture)?
         let ran = run(home, .None, false)?
         assert Town.sends() == 0 && ran.changed.len() == 1
-        assert (one(home, p.id) ?? p).detail is .Some(why) && why.contains("not in marketing/assets/rights.json")
+        // It is named as the file they know, so that what is said there can be done.
+        assert (one(home, p.id) ?? p).detail == .Some("tea.png is not in marketing/assets/rights.json. Record its clearance with mktg rights add tea.png --input '{...}' --json. Nothing was sent.")
         core.rights.allow("$home/shop", ["tea.png"], ["x"])?
         assert retry(home, p.id, .None, .None)?.state == .Sent && Town.sends() == 1
+    }
+}
+
+test "the first record names what waits with a file that nobody cleared, and so does the brief" {
+    provide { std.os.Libc, std.sys.Host, std.sys.ProcSys, core.Mac, std.tasks.Tasks = std.tasks.PoolTasks, Harbor } {
+        let tmp = std.r#test.TempDir.with_prefix("core-run-held-up")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = ground.files.real(tmp.path())
+        let root = "$home/shop"
+        signed_in(home, "x")?
+        std.sys.Fs.make_dir_all("$root/art")?
+        ground.files.write_whole("$root/art/tea.png", "a picture")?
+        ground.files.write_whole("$root/cup.png", "another picture")?
+        let with_picture = to(home, "x", "Two new teas", in_hours(30))
+        with_picture.draft.media = [Media { path: "$root/art/tea.png", mime: "image/png", bytes: 9, sha256: ground.hash.sha256(std.bytes.of_str("a picture")) }]
+        let (p, _) = (put(home, with_picture)?, put(home, to(home, "x", "No picture", in_hours(31)))?)
+        assert posting(home, root)?.held_up.is_empty()
+        let cleared = ground.js.ours("{\"audio\":\"none\",\"people\":\"none\",\"clearedPlatforms\":[\"x\"],\"clearedBy\":\"Ana\"}")
+        let why = "art/tea.png is not in marketing/assets/rights.json. Record its clearance with mktg rights add art/tea.png --input '{...}' --json."
+        // A dry run says it before it is so.
+        for dry in [true, false] {
+            let held = core.rights.held_up(root, read(home)?.posts, core.rights.add(root, "cup.png", cleared, dry)?)?
+            assert held.len() == 1 && held[0].id == p.id && held[0].why == why
+        }
+        assert posting(home, root)?.held_up.len() == 1 && needs(home, root)?.any({ line => line.contains("has its yes and would not leave. $why") })
+        let area = core.areas.posts(root, home)?
+        assert area.state == .NeedsPerson && area.now.contains("1 cannot leave before its files are cleared") && area.next[0].why.contains(why)
+        assert core.rights.held_up(root, read(home)?.posts, core.rights.add(root, "art/tea.png", cleared, false)?)?.is_empty()
+        assert posting(home, root)?.held_up.is_empty()
     }
 }
 

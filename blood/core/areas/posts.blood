@@ -98,6 +98,10 @@ pub fn posts(root: str, home: str) -> Area needs { Reads } fails { core.Refusal 
     } else if own_stuck.get_cloned(0) is .Some((p, says)) {
         next.push(for_person("mktg outbox --json", "What should happen with the ${core.places.name(p.platform)} post \"${core.say.one_line(p.draft.text, 50)}\"?", "It ${core.say.one_line(says, 160)}"))
     }
+    if sending.held_up.get_cloned(0) is .Some((p, why)) {
+        let more = if sending.held_up.len() > 1 { " (${sending.held_up.len()} posts like this)" } else { "" }
+        next.push(for_person("mktg rights list --json", "May the files of \"${core.say.one_line(p.draft.text, 50)}\" go out on ${core.places.name(p.platform)}?", "It has your yes for ${at_time(p.send_at)}, and would not leave. $why$more"))
+    }
     if theirs.get_cloned(0) is .Some(p) {
         let place = core.places.name(p.platform)
         next.push(for_person(p.leads_on(), if p.state == .Yours { "Shall I open $place with the post for today?" } else { "Shall I open $place? One press there, and the post for today goes out." }, "It is the day of \"${core.say.one_line(p.draft.text, 50)}\""))
@@ -112,6 +116,7 @@ pub fn posts(root: str, home: str) -> Area needs { Reads } fails { core.Refusal 
     let said: Vec<str> = []
     if stuck > 0 { said.push("$stuck ${if stuck == 1 { "is" } else { "are" }} stuck") }
     if k.waiting.len() > 0 { said.push("${k.waiting.len()} ${if k.waiting.len() == 1 { "waits" } else { "wait" }} for the person") }
+    if sending.held_up.len() > 0 { said.push("${sending.held_up.len()} cannot leave before its files are cleared") }
     if theirs.len() > 0 { said.push("${theirs.len()} for today ${if theirs.len() == 1 { "waits" } else { "wait" }} for a press") }
     if k.working.len() > 0 { said.push("${k.working.len()} being written") }
     if last is .Some(day) { said.push("${planned.len()} planned, the last for ${on_day(day)}") }
@@ -122,7 +127,7 @@ pub fn posts(root: str, home: str) -> Area needs { Reads } fails { core.Refusal 
         services.sort()
         said.push("${given.len()} went to ${std.text.join(services, " and ")}")
     }
-    let state: State = if stuck > 0 { .Broken } else if k.waiting.len() + theirs.len() + queue > 0 { .NeedsPerson } else if all == 0 { .Empty } else if next.len() > 0 { .Work } else { .Good }
+    let state: State = if stuck > 0 { .Broken } else if k.waiting.len() + theirs.len() + sending.held_up.len() + queue > 0 { .NeedsPerson } else if all == 0 { .Empty } else if next.len() > 0 { .Work } else { .Good }
     .{
         area: "posts", state, now: if said.len() > 0 { "Posts: ${std.text.join(said, ", ")}." } else if all == 0 { "No posts yet." } else { "Nothing is planned." }
         numbers: weeks_out(out, today), next: first_three(next), more: if has_studio { "mktg studio read posts --json" } else { "mktg outbox --json" }, skill: "social-campaign"
