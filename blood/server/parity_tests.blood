@@ -226,6 +226,18 @@ test "cloud_sync HMAC canonical signing matches cloud/src/sync.ts and handles CO
             // Push CONFLICT_COPY strips local approval seal and moves post to needs_you
             let p = core.posts.create(core.posts.New { agent: "codex", title: "Sync post", versions: [core.posts.Draft { platform: "x", text: "Sync text" }] }, false)?
             let _u = core.sql.run("UPDATE posts SET status = 'scheduled', seal = 'fake-seal' WHERE id = ?", [.Int(p.id)])?
+            // A dry run says what would leave, and nothing does. Only the person sends the words of a post there.
+            let env = std.sys.EnvMap.from([("MKTG_CLOUD_HMAC_SECRET", "top-secret-key")])?
+            provide { std.sys.Env.Fixed(move env), ConflictCloudLine } {
+                let asked = server.asked.own("{\"postId\":${p.id}}")
+                asked.dry = true
+                assert server.cloud_sync.sync_now(asked)?.status == 200 && server.cloud_sync.words_of(p.id)?.texts == ["Sync text"]
+                asked.dry = false
+                asked.is_person = false
+                assert (try server.cloud_sync.sync_now(asked)) is .Err(r) && r.code == "ONLY_THE_PERSON"
+                let still = core.sql.rows("SELECT status, seal, cloud_id FROM posts WHERE id = ?", [.Int(p.id)])?
+                assert still.text(0, "status") == "scheduled" && still.text(0, "seal") == "fake-seal" && still.maybe(0, "cloud_id") is .None
+            }
             let cfg = server.cloud_sync.CloudConfig { cloud_url: "https://cloud.example.com", device_id: "dev-studio-1", hmac_secret: std.Redacted.new<str>("top-secret-key") }
             provide { ConflictCloudLine } {
                 let res = server.cloud_sync.push_post(cfg, p.id, "mut-1")?
