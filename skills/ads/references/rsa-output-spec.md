@@ -14,13 +14,15 @@ When the user requests Google Ads RSAs (Responsive Search Ads), output MUST comp
 ## Required sidecar artifacts (always include with RSA request)
 
 1. **Ad group structure**, labeled `Ad group structure:` - list each ad group with its theme, target keywords (match types), and which RSAs map to it.
-2. **Negative keyword list**, labeled `Negative keywords:` - minimum **8** entries, group-level vs campaign-level called out.
+2. **Negative keyword list**, labeled `Negative keywords:`, with campaign level and ad group level called out. Where the words come from decides how many there are:
+   - **New campaign, no report yet:** the starter list in [google-search-playbook.md](google-search-playbook.md), and only the words that fit. Take out every word that the business sells or its buyers use: a roofer who offers free quotes does not block "free".
+   - **Account that runs:** only words out of its search terms report. Without the report, write `Negative keywords: MISSING, needs the search terms report` and ask for it ([audit-guardrails.md](audit-guardrails.md)).
 3. **Sitelinks** (≥ 4), **Callouts** (≥ 4 ≤25 chars), **Structured snippets** if relevant.
 
 ## Output ORDER (mandatory, emit in this order to avoid truncation)
 
 1. **Ad group structure** (short)
-2. **Negative keywords** (≥8, MANDATORY - emit BEFORE RSAs so it isn't dropped if output runs long)
+2. **Negative keywords** (MANDATORY, as a list or as `MISSING` - emit BEFORE RSAs so it isn't dropped if output runs long)
 3. **Sitelinks** (≥4)
 4. **Callouts** (≥4)
 5. **RSA1, RSA2, RSA3** (largest section, last - safe to truncate gracefully)
@@ -32,15 +34,13 @@ Ad group structure:
 - AG1 [theme]: keywords (match types) → RSA1, RSA2
 - AG2 [theme]: ...
 
-Negative keywords:
+Negative keywords (from: <starter list, or the search terms report of DATE>):
   Campaign-level:
     - <kw>
     - <kw>
-    (≥4 here)
   Ad-group level:
     - AG1: <kw>, <kw>
     - AG2: <kw>, <kw>
-    (≥4 more here - TOTAL ≥8 entries)
 
 Sitelinks (≥4):
   - <title (≤25)> | <desc1 (≤35)> | <desc2 (≤35)> | URL
@@ -71,7 +71,7 @@ Before sending the output, run this checklist mentally:
 
 - [ ] Each RSA has exactly 15 headlines, exactly 4 descriptions.
 - [ ] Every headline is ≤30 chars; every description is ≤90 chars. Character counts printed.
-- [ ] Negative keyword list labeled and ≥8 entries.
+- [ ] Negative keyword list labeled, with where it came from, and no word in it that the business sells. Or `MISSING`, on an account that runs and gave no report.
 - [ ] Ad group structure labeled.
 
 If any check fails, rewrite before responding. Do not ship partial RSAs.

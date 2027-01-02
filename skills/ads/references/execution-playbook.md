@@ -69,12 +69,12 @@ Once you've gathered audience identifiers, here's how to put each kind into the 
 - **Hopes / desired outcomes** → transformation copy + CTAs
 - **Objections + "why they didn't buy last time"** → objection-handling retargeting ads (see the 4-component retargeting framework below)
 - **Their language / vocabulary** → the entire copy voice - never use industry jargon they don't
-- **Existing customer base** → still feed it for lookalike audiences (see Key Concepts below)
+- **Existing customer base** → still feed it as a source for similar people (see Key Concepts below)
 - **Niche / segment they identify with** → identity-trigger keywords in headline ("for dentists" / "for B2B founders" / "for parents of toddlers")
 
 ### Key Concepts (still apply)
 
-- **Lookalikes**: Base on best customers (by LTV), not all customers. Still high-value across platforms.
+- **People like your customers**: Base it on best customers (by LTV), not all customers. Meta and TikTok call it lookalike audiences. On LinkedIn it is a predictive audience, and on Google a signal for optimized targeting: both removed the old kind (see [audience-targeting.md](audience-targeting.md)).
 - **Retargeting**: Segment by funnel stage (visitors vs. cart abandoners). See Retarget with different offers below and the 4-component retargeting framework below for the modern playbook.
 - **Exclusions**: Exclude existing customers and recent converters - showing ads to people who already bought wastes spend.
 

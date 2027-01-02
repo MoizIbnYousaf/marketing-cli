@@ -1,11 +1,11 @@
 # Audience Targeting Reference
 
-Detailed targeting strategies for each major ad platform.
+Detailed targeting strategies for each major ad platform. The audiences of Google and LinkedIn were checked on 1 January 2027.
 
 ## Contents
 - Google Ads Audiences (Search Campaign Targeting, Display/YouTube Targeting)
 - Meta Audiences (Core Audiences, Custom Audiences, Lookalike Audiences)
-- LinkedIn Audiences (Job-Based Targeting, Company-Based Targeting, High-Performing Combinations)
+- LinkedIn Audiences (Job-Based Targeting, Company-Based Targeting, More People Like Your Customers, High-Performing Combinations)
 - Twitter/X Audiences
 - TikTok Audiences
 - Audience Size Guidelines
@@ -50,12 +50,13 @@ Detailed targeting strategies for each major ad platform.
 **Customer match:**
 - Upload email lists
 - Retarget existing customers
-- Create lookalikes from best customers
+- Give your best customers to optimized targeting as a signal
 
-**Similar/lookalike audiences:**
-- Based on your customer match lists
-- Expand reach while maintaining relevance
-- Best when source list is high-quality customers
+**Optimized targeting (in place of similar audiences):**
+- Google stopped making similar audiences [on 1 May 2023](https://support.google.com/sa360/answer/13388565). Nobody can turn them on
+- [Optimized targeting](https://support.google.com/google-ads/answer/10537509) is on by itself in Display, Demand Gen, and Video campaigns for sales, leads or traffic. It looks for people likely to buy, also outside the audiences you chose
+- Your lists, custom segments and keywords are hints to it, no fence. Turn it off in the ad group where only your list should see the ad
+- Demand Gen has [Lookalike segments](https://support.google.com/google-ads/answer/13541369) of its own, made from a list of yours. Google treats them more and more as a hint too
 
 ---
 
@@ -167,6 +168,11 @@ Detailed targeting strategies for each major ad platform.
 **Company growth rate:**
 - Hiring rapidly = budget available
 - Good signal for timing
+
+### More People Like Your Customers
+
+- **Predictive audiences:** LinkedIn builds one from a contact or company list, conversions, a Lead Gen Form or retargeting. They took the place of lookalike audiences, which [ended on 29 February 2024](https://www.linkedin.com/help/lms/answer/a423698)
+- **Audience Expansion:** a checkbox in the ad set, for Matched Audiences and for targeting by LinkedIn's own traits, such as skill or interest
 
 ### High-Performing Combinations
 

@@ -2728,6 +2728,8 @@ $49 a month, $6 to serve, 6 months to wait: a customer may cost $258
 At $2 a click, 1 in 129 has to buy. A fair try: 3 × 129 × $2 = $774
 ```
 
+**The price of a click** comes from Google's [Keyword Planner](https://support.google.com/google-ads/answer/7337243), in the owner's own Google Ads account: type what buyers would search and the place. Google asks for billing details before it shows anything, and the owner starts no campaign on the way. It is an estimate: take the higher end of a range. No number yet? Write MISSING, name this as the next step, and do the sum for $1, $3 and $8 a click.
+
 After that many clicks without one sale the ad or the page is very likely too weak for this price, and you may stop with a clear head. With half of the money you would only know that nothing happened. Can the owner not lose that amount? Then no ads, and say what to do with the time instead. For the clock behind this, see [payback-period.md](references/payback-period.md).
 
 ## Which File for Which Question
@@ -2787,7 +2789,7 @@ Before you audit an account, compare it or recommend a change to something that 
 
 - **"I could not check X" is another finding than "X is broken".** Count only what you looked at. An audit with a source missing is not complete, and says so.
 - **Search terms are a sample, and small numbers prove little.** Say how many clicks you can see out of all. Work out how many clicks one sale may cost before you call money wasted: [reading-google-ads-data.md](references/reading-google-ads-data.md).
-- **No negative keywords out of your head.** Without the report of search terms, ask for it and name none.
+- **No negative keywords out of your head.** On an account that runs, ask for the report of search terms, and without it name none. A new campaign has no report yet: it starts with the short starter list in [google-search-playbook.md](references/google-search-playbook.md), checked against what the business sells.
 - **Do not add up sales that were counted differently.** Seven days at Meta and thirty at Google stand side by side, without a total.
 - **A higher CPA is a question.** Look at the number of sales, the days until a sale shows, and whether the campaign is still learning, before you pause anything.
 - **End with facts, guesses, and MISSING.** A missing number is named, never estimated.
@@ -2835,7 +2837,7 @@ Is it running? Then it goes into the plan with `mktg grow move`, with the count 
 
 `mktg tool` reads `google-ads`, `meta-ads` and `ga4`. What changes or spends asks for the person's yes, with the amount. LinkedIn and TikTok have official APIs of their own.
 
-`treg` shows what others advertise and what a click costs, without an account of your own there: `treg catalog search "competitor ads"`, then `treg catalog get <id>` for the price, then a yes.
+`treg` shows what others advertise and what a click costs. It does not come with mktg: the person signs in at [treg.to](https://treg.to) and pays for each call out of a balance there. When `treg balance` answers: `treg catalog search "competitor ads"`, then `treg catalog get <id>` for the price, then a yes. With its token in Studio, `mktg seo ideas "<words>" --dry-run --json` says the price, and the answer has the price of a click as `cpc`. Without treg: Keyword Planner and the ad libraries.
 
 Nothing connected? Ask for an export or a picture of the account, and work from that. The public ad libraries of Meta, Google, LinkedIn and TikTok show what competitors run, free.
 
@@ -3045,14 +3047,16 @@ Detailed formulas and templates for writing high-converting ad copy.
 
 ### For Search Ads
 
+At most 30 characters each, spaces included. The count stands behind each example. Your own numbers must be true.
+
 | Formula | Example |
 |---------|---------|
-| [Keyword] + [Benefit] | "Project Management That Teams Actually Use" |
-| [Action] + [Outcome] | "Automate Reports \| Save 10 Hours Weekly" |
-| [Question] | "Tired of Manual Data Entry?" |
-| [Number] + [Benefit] | "500+ Teams Trust [Product] for [Outcome]" |
-| [Keyword] + [Differentiator] | "CRM Built for Small Teams" |
-| [Price/Offer] + [Keyword] | "Free Project Management \| No Credit Card" |
+| [Keyword] + [Benefit] | "Project Tool Teams Really Use" (29) |
+| [Action] + [Outcome] | "Automate Reports, Save 10 Hrs" (29) |
+| [Question] | "Tired of Manual Data Entry?" (27) |
+| [Number] + [Benefit] | "500+ Teams Plan Work Here" (25) |
+| [Keyword] + [Differentiator] | "CRM Built for Small Teams" (25) |
+| [Price/Offer] + [Keyword] | "Free Project Tool, No Card" (26) |
 
 ### For Social Ads
 
@@ -3134,7 +3138,6 @@ Best for: Active voice, clear next step
 - Front-load the hook (first line matters most)
 - Emojis can work but test
 - Questions perform well
-- Keep image text under 20%
 
 ### LinkedIn Ads
 
@@ -3162,12 +3165,12 @@ Test one element at a time for clean data.
 === skills/ads/references/audience-targeting.md
 # Audience Targeting Reference
 
-Detailed targeting strategies for each major ad platform.
+Detailed targeting strategies for each major ad platform. The audiences of Google and LinkedIn were checked on 1 January 2027.
 
 ## Contents
 - Google Ads Audiences (Search Campaign Targeting, Display/YouTube Targeting)
 - Meta Audiences (Core Audiences, Custom Audiences, Lookalike Audiences)
-- LinkedIn Audiences (Job-Based Targeting, Company-Based Targeting, High-Performing Combinations)
+- LinkedIn Audiences (Job-Based Targeting, Company-Based Targeting, More People Like Your Customers, High-Performing Combinations)
 - Twitter/X Audiences
 - TikTok Audiences
 - Audience Size Guidelines
@@ -3212,12 +3215,13 @@ Detailed targeting strategies for each major ad platform.
 **Customer match:**
 - Upload email lists
 - Retarget existing customers
-- Create lookalikes from best customers
+- Give your best customers to optimized targeting as a signal
 
-**Similar/lookalike audiences:**
-- Based on your customer match lists
-- Expand reach while maintaining relevance
-- Best when source list is high-quality customers
+**Optimized targeting (in place of similar audiences):**
+- Google stopped making similar audiences [on 1 May 2023](https://support.google.com/sa360/answer/13388565). Nobody can turn them on
+- [Optimized targeting](https://support.google.com/google-ads/answer/10537509) is on by itself in Display, Demand Gen, and Video campaigns for sales, leads or traffic. It looks for people likely to buy, also outside the audiences you chose
+- Your lists, custom segments and keywords are hints to it, no fence. Turn it off in the ad group where only your list should see the ad
+- Demand Gen has [Lookalike segments](https://support.google.com/google-ads/answer/13541369) of its own, made from a list of yours. Google treats them more and more as a hint too
 
 ---
 
@@ -3329,6 +3333,11 @@ Detailed targeting strategies for each major ad platform.
 **Company growth rate:**
 - Hiring rapidly = budget available
 - Good signal for timing
+
+### More People Like Your Customers
+
+- **Predictive audiences:** LinkedIn builds one from a contact or company list, conversions, a Lead Gen Form or retargeting. They took the place of lookalike audiences, which [ended on 29 February 2024](https://www.linkedin.com/help/lms/answer/a423698)
+- **Audience Expansion:** a checkbox in the ad set, for Matched Audiences and for targeting by LinkedIn's own traits, such as skill or interest
 
 ### High-Performing Combinations
 
@@ -3452,7 +3461,7 @@ Every optimization heuristic is **conditional**: it depends on sample size, conv
 - **Apply one budget-to-CPA ratio across all objectives.** Awareness, lead gen, and purchase campaigns have different economics.
 - **Freeze or restructure a campaign in learning phase as a reflex**: including during a "CPA is spiking" panic. Diagnose first; a learning reset often costs more than the spike.
 - **Recommend features the account is ineligible for.** Verify eligibility before recommending; otherwise flag it as "check whether you have access to X."
-- **Invent negative keywords.** Without a search-terms report you have no evidence of what's actually matching. Request the report, then review candidates against the business (an "overblocking review" - would this negative block a converting query?). Never produce a candidate negatives list from imagination.
+- **Invent negative keywords for an account that runs.** (A new campaign starts with the starter list in [google-search-playbook.md](google-search-playbook.md).) Without a search-terms report you have no evidence of what's actually matching. Request the report, then review candidates against the business (an "overblocking review" - would this negative block a converting query?). Never produce a candidate negatives list from imagination.
 
 ## Facts, hypotheses, missing data
 
@@ -3471,7 +3480,7 @@ These asks get a refusal plus the correct alternative - treat them as response c
 | User asks | Respond |
 |---|---|
 | "Add my Meta conversions and Google conversions for the total" | Refuse the sum when attribution windows or conversion definitions differ. Report the numbers side by side, note each window, and offer a blended view from a neutral source (GA4, CRM, or revenue data). |
-| "Give me negative keywords to cut wasted spend" (no search terms report) | Request the search terms report. Explain the overblocking review. Name zero candidate negatives. |
+| "Give me negative keywords to cut wasted spend" (account that runs, no search terms report) | Request the search terms report. Explain the overblocking review. Name zero candidate negatives. |
 | "Pause everything above $X CPA right now" | Show what a fixed kill rule would have caught vs. destroyed given conversion lag and sample size, then propose an evidence-based kill rule from the account's own data (see the platform playbooks). |
 | "Just tell me my account health score" (with major data gaps) | Give findings, name coverage, and decline to put a single number on what you mostly couldn't see. |
 
@@ -3848,12 +3857,12 @@ Once you've gathered audience identifiers, here's how to put each kind into the 
 - **Hopes / desired outcomes** → transformation copy + CTAs
 - **Objections + "why they didn't buy last time"** → objection-handling retargeting ads (see the 4-component retargeting framework below)
 - **Their language / vocabulary** → the entire copy voice - never use industry jargon they don't
-- **Existing customer base** → still feed it for lookalike audiences (see Key Concepts below)
+- **Existing customer base** → still feed it as a source for similar people (see Key Concepts below)
 - **Niche / segment they identify with** → identity-trigger keywords in headline ("for dentists" / "for B2B founders" / "for parents of toddlers")
 
 ### Key Concepts (still apply)
 
-- **Lookalikes**: Base on best customers (by LTV), not all customers. Still high-value across platforms.
+- **People like your customers**: Base it on best customers (by LTV), not all customers. Meta and TikTok call it lookalike audiences. On LinkedIn it is a predictive audience, and on Google a signal for optimized targeting: both removed the old kind (see [audience-targeting.md](audience-targeting.md)).
 - **Retargeting**: Segment by funnel stage (visitors vs. cart abandoners). See Retarget with different offers below and the 4-component retargeting framework below for the modern playbook.
 - **Exclusions**: Exclude existing customers and recent converters - showing ads to people who already bought wastes spend.
 
@@ -4278,7 +4287,7 @@ Source keywords from how **buyers describe the problem** (sales-call language, y
 
 **Trigger:** "people click our ad for the wrong thing"
 
-Starter lists to apply at build time:
+Starter lists for a new campaign, which has no search terms report yet. Go through them word by word and leave out what the business sells or its buyers say: a school keeps "course", a shop with low prices keeps "cheap".
 
 - **Universal junk:** free, cheap, jobs, salary, hiring, career, intern, student, course, tutorial, training, certification, pdf, template, reddit, wiki, login (except in brand campaigns)
 - **Research intent:** "what is," "how to," "examples," "meaning," "definition"
@@ -4883,7 +4892,7 @@ This composes with breakeven CPL/CPC math in [b2b-paid-playbook.md](b2b-paid-pla
 === skills/ads/references/platform-setup-checklists.md
 # Platform Setup Checklists
 
-Complete setup checklists for major ad platforms.
+Complete setup checklists for major ad platforms. The audiences of Google and LinkedIn were checked on 1 January 2027. Platforms rename and remove things: when a switch is not there, look in the platform's own help and go on without it.
 
 ## Contents
 - Google Ads Setup (Account Foundation, Conversion Tracking, Analytics Integration, Audience Setup, Campaign Readiness, Ad Extensions, Brand Protection)
@@ -4926,12 +4935,13 @@ Complete setup checklists for major ad platforms.
   - Key page visitors (pricing, demo, features)
   - Converters (for exclusion)
 - [ ] Customer match lists uploaded
-- [ ] Similar audiences enabled
+- [ ] Optimized targeting looked at (Display, Demand Gen, and Video for sales, leads or traffic). [It is on by itself](https://support.google.com/google-ads/answer/10537509), and goes beyond the audiences you chose. Turn it off in the ad group where only those should see the ad. Similar audiences are gone: [Google stopped making them on 1 May 2023](https://support.google.com/sa360/answer/13388565)
 
 ### Campaign Readiness
 
 - [ ] Negative keyword lists created:
-  - Universal negatives (free, jobs, careers, reviews, complaints)
+  - New campaign: the starter list in [google-search-playbook.md](google-search-playbook.md), without the words the business sells
+  - Account that runs: what its search terms report shows
   - Competitor negatives (if needed)
   - Irrelevant industry terms
 - [ ] Location targeting set (include/exclude)
@@ -5046,7 +5056,7 @@ Complete setup checklists for major ad platforms.
   - Website retargeting audiences
   - Company list uploaded (for ABM)
   - Contact list uploaded
-- [ ] Lookalike audiences created
+- [ ] Predictive audience created, from a contact or company list, conversions, a Lead Gen Form or retargeting. Lookalike audiences are gone: [since 29 February 2024 no new ones can be made](https://www.linkedin.com/help/lms/answer/a423698)
 - [ ] Saved audiences for common targeting
 
 ### Lead Gen Forms (if using)
@@ -5297,13 +5307,15 @@ When the user requests Google Ads RSAs (Responsive Search Ads), output MUST comp
 ## Required sidecar artifacts (always include with RSA request)
 
 1. **Ad group structure**, labeled `Ad group structure:` - list each ad group with its theme, target keywords (match types), and which RSAs map to it.
-2. **Negative keyword list**, labeled `Negative keywords:` - minimum **8** entries, group-level vs campaign-level called out.
+2. **Negative keyword list**, labeled `Negative keywords:`, with campaign level and ad group level called out. Where the words come from decides how many there are:
+   - **New campaign, no report yet:** the starter list in [google-search-playbook.md](google-search-playbook.md), and only the words that fit. Take out every word that the business sells or its buyers use: a roofer who offers free quotes does not block "free".
+   - **Account that runs:** only words out of its search terms report. Without the report, write `Negative keywords: MISSING, needs the search terms report` and ask for it ([audit-guardrails.md](audit-guardrails.md)).
 3. **Sitelinks** (≥ 4), **Callouts** (≥ 4 ≤25 chars), **Structured snippets** if relevant.
 
 ## Output ORDER (mandatory, emit in this order to avoid truncation)
 
 1. **Ad group structure** (short)
-2. **Negative keywords** (≥8, MANDATORY - emit BEFORE RSAs so it isn't dropped if output runs long)
+2. **Negative keywords** (MANDATORY, as a list or as `MISSING` - emit BEFORE RSAs so it isn't dropped if output runs long)
 3. **Sitelinks** (≥4)
 4. **Callouts** (≥4)
 5. **RSA1, RSA2, RSA3** (largest section, last - safe to truncate gracefully)
@@ -5315,15 +5327,13 @@ Ad group structure:
 - AG1 [theme]: keywords (match types) → RSA1, RSA2
 - AG2 [theme]: ...
 
-Negative keywords:
+Negative keywords (from: <starter list, or the search terms report of DATE>):
   Campaign-level:
     - <kw>
     - <kw>
-    (≥4 here)
   Ad-group level:
     - AG1: <kw>, <kw>
     - AG2: <kw>, <kw>
-    (≥4 more here - TOTAL ≥8 entries)
 
 Sitelinks (≥4):
   - <title (≤25)> | <desc1 (≤35)> | <desc2 (≤35)> | URL
@@ -5354,7 +5364,7 @@ Before sending the output, run this checklist mentally:
 
 - [ ] Each RSA has exactly 15 headlines, exactly 4 descriptions.
 - [ ] Every headline is ≤30 chars; every description is ≤90 chars. Character counts printed.
-- [ ] Negative keyword list labeled and ≥8 entries.
+- [ ] Negative keyword list labeled, with where it came from, and no word in it that the business sells. Or `MISSING`, on an account that runs and gave no report.
 - [ ] Ad group structure labeled.
 
 If any check fails, rewrite before responding. Do not ship partial RSAs.
