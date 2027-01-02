@@ -1,0 +1,67 @@
+/// What is done is not asked for again.
+namespace core.areas
+
+/// Plain words in the outbox of this project, as `mktg` writes them.
+priv fn boxed(root: str, n: u64, state: str, at: str, more: str) needs { ground.files.Turns } fails { std.sys.IoError } {
+    let id = "20261201-aaaaaaaaa$n"
+    ground.files.write_whole("${core.sending.folder_of(root, id)}/post.json", "{\"version\":1,\"id\":\"$id\",\"project\":\"${ground.files.real(root)}\",\"campaign\":\"c\",\"platform\":\"whatsapp\",\"account\":{\"id\":\"whatsapp\",\"name\":\"whatsapp\"},\"draft\":{\"text\":\"Words $n\",\"media\":[],\"options\":{}},\"sendAt\":\"$at\",\"createdAt\":\"$at\",\"state\":\"$state\",\"nextTryAt\":null,\"changedAt\":\"$at\"$more}")?
+}
+
+test "the next week is asked for near the end of what is planned, and not on the day that a week got its yes" {
+    provide { std.os.Libc, std.sys.Host, std.sys.ProcSys, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu } {
+        for (days, asks) in [(6i64, false), (4i64, false), (3i64, true), (1i64, true)] {
+            let tmp = std.r#test.TempDir.with_prefix("ahead")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let root = tmp.path()
+            boxed(root, 1, "scheduled", "${core.days.add(core.days.today(), days)}T12:00:00.000Z", "")?
+            assert posts(root, root)?.next.view_of().any({ s => s.how == "post.create" }) == asks
+        }
+    }
+}
+
+test "a post that was opened for them is asked about, and not opened a second time" {
+    provide { std.os.Libc, std.sys.Host, std.sys.ProcSys, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("opened")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let past = core.steps.from_now(-3_600_000)
+        boxed(root, 1, "yours", past, "")?
+        assert posts(root, root)?.next[0].ask == "Shall I open WhatsApp with the post for today?"
+        boxed(root, 2, "yours", past, ",\"openedAt\":\"$past\"")?
+        let step = posts(root, root)?.next[0].clone()
+        assert step.how == "mktg outbox mark-sent 20261201-aaaaaaaaa2 --json" && step.ask == "Is the WhatsApp post \"Words 2\" out?" && step.who == "person" && step.why.starts_with("I opened it for you on ")
+    }
+}
+
+priv fn out(id: i64, on: str) needs { ground.db.Db } fails { core.Refusal } {
+    let _post = core.sql.run("INSERT INTO posts (id, title, status, agent, created_at, updated_at) VALUES (?, ?, 'posted', 'cmo', ?, ?)", [.Int(id), .Text("Post $id"), .Text(on.clone()), .Text(on.clone())])?
+    let _version = core.sql.run("INSERT INTO post_versions (post_id, platform, position, text, edited_by, delivery_state, delivery_at, updated_at) VALUES (?, 'x', 0, 'Words', 'agent', 'sent', ?, ?)", [.Int(id), .Text(on.clone()), .Text(on.clone())])?
+}
+priv fn reading(id: i64, at: str) needs { ground.db.Db } fails { core.Refusal } {
+    let _row = core.sql.run("INSERT INTO post_results (post_id, platform, metric, value, measured_at, auto) VALUES (?, 'x', 'likes', 5, ?, 1)", [.Int(id), .Text(at.clone())])?
+}
+priv fn ago(days: i64) -> str needs { std.sys.Clock } { core.steps.from_now(-days * 86_400_000) }
+priv fn asks_to_learn(root: str) -> bool needs { Reads } fails { core.Refusal } { results(root, root)?.next.view_of().any({ s => s.how == "result.learned" }) }
+
+test "a lesson from three posts is not asked for again when they are counted once more, only for three new ones" {
+    provide { std.os.Libc, std.sys.Host, std.sys.ProcSys, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("learned")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        provide { ground.db.Db.Open(core.tables.file(root)), core.Live.Nobody, core.Place.At(root, root) } {
+            core.tables.bring_up()?
+            for id in 1..=3i64 { out(id, ago(10))?; reading(id, ago(8))? }
+        }
+        assert asks_to_learn(root)?
+        provide { ground.db.Db.Open(core.tables.file(root)), core.Live.Nobody, core.Place.At(root, root) } {
+            let _row = core.sql.run("INSERT INTO learnings (headline, changes, created_at) VALUES ('Hours first', '[]', ?)", [.Text(ago(6))])?
+            for id in 1..=3i64 { reading(id, ago(1))? }
+        }
+        assert !asks_to_learn(root)?
+        // One of these had its first count an hour after it went out, before the lesson. That said nothing yet.
+        provide { ground.db.Db.Open(core.tables.file(root)), core.Live.Nobody, core.Place.At(root, root) } {
+            for id in 4..=6i64 { out(id, ago(7))?; reading(id, ago(if id == 4 { 7 } else { 2 }))?; reading(id, ago(1))? }
+        }
+        assert asks_to_learn(root)?
+    }
+}

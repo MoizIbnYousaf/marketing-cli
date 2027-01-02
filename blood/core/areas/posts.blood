@@ -2,7 +2,9 @@
 /// of the outbox), and what lies with a service or in the old queue.
 namespace core.areas
 
-const PLAN_AHEAD_DAYS: i64 = 7
+/// The next week is asked for when no more than this is left of what is planned, not on the day that a week gets its yes.
+const ASK_BEFORE_DAYS: i64 = 3
+const WEEK: i64 = 7
 const LINE_WEEKS: i64 = 12
 
 priv struct Post { id: i64, title: str, due: str, question: str, doing: str }
@@ -65,7 +67,7 @@ priv fn queue_step(n: u64) -> AreaStep {
 /// Left for later in the set-up: that holds for a week.
 priv fn rests(root: str, today: str) -> bool needs { std.sys.Clock, std.sys.Fs } {
     core.shape.list(core.disk.json_or_null("$root/${core.start.FILE}"), "answers").any({ a =>
-        core.shape.said(a, "id") == "week" && core.shape.said(a, "choice") == "later" && core.days.between(core.days.of(core.shape.said(a, "at")), today) < PLAN_AHEAD_DAYS
+        core.shape.said(a, "id") == "week" && core.shape.said(a, "choice") == "later" && core.days.between(core.days.of(core.shape.said(a, "at")), today) < WEEK
     })
 }
 
@@ -89,7 +91,7 @@ pub fn posts(root: str, home: str) -> Area needs { Reads } fails { core.Refusal 
     planned.sort()
     out.sort()
     let last: Option<str> = if planned.len() > 0 { .Some(planned[planned.len() - 1].clone()) } else { .None }
-    let ahead = if last is .Some(day) { core.days.between(today, day) >= PLAN_AHEAD_DAYS } else { false }
+    let ahead = if last is .Some(day) { core.days.between(today, day) > ASK_BEFORE_DAYS } else { false }
 
     let next: Vec<AreaStep> = []
     let stuck = k.stuck.len() + own_stuck.len()
@@ -98,7 +100,11 @@ pub fn posts(root: str, home: str) -> Area needs { Reads } fails { core.Refusal 
     } else if own_stuck.get_cloned(0) is .Some((p, says)) {
         next.push(for_person("mktg outbox --json", "What should happen with the ${core.places.name(p.platform)} post \"${core.say.one_line(p.draft.text, 50)}\"?", "It ${core.say.one_line(says, 160)}"))
     }
-    if theirs.get_cloned(0) is .Some(p) {
+    // Opened a second time it could go out twice, so that one is asked about first.
+    let opened: Vec<core.sending.Post> = [p.clone() for p in theirs if p.opened_at is .Some(_)]
+    if opened.get_cloned(0) is .Some(p) {
+        next.push(for_person("mktg outbox mark-sent ${p.id} --json", "Is the ${core.places.name(p.platform)} post \"${core.say.one_line(p.draft.text, 50)}\" out?", "I opened it for you on ${at_time(p.opened_at ?? "")}"))
+    } else if theirs.get_cloned(0) is .Some(p) {
         let place = core.places.name(p.platform)
         next.push(for_person(p.leads_on(), if p.state == .Yours { "Shall I open $place with the post for today?" } else { "Shall I open $place? One press there, and the post for today goes out." }, "It is the day of \"${core.say.one_line(p.draft.text, 50)}\""))
     }
