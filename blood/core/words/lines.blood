@@ -97,7 +97,9 @@ priv fn mark_of(p: ground.rx.Pattern, words: str) -> Mark {
 
 /// A heading or a label as people mean it, whatever they put around it.
 priv fn flat(s: str) -> str needs { ground.text.Icu } {
-    let words = ground.text.lower(ground.text.trim(s.replace("*", "").replace("_", "").replace("`", "")))
+    // "_Top pain_" is written thin, and "top_pain" is two words.
+    let apart = ground.rx.of("([\\p{L}\\p{N}])_+(?=[\\p{L}\\p{N}])", "gu").replace_all(s, { f => "${f.text(s, 1)} " })
+    let words = ground.text.lower(ground.text.trim(apart.replace("*", "").replace("_", "").replace("`", "")))
     let one = ground.rx.of(r"\s+", "g").replace_all(words, { _ => " " }).replace("\u{2019}", "'")
     ground.text.without_end(one, ":")
 }

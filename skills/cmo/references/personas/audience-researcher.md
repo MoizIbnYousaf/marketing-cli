@@ -40,12 +40,12 @@ primary_persona: <name>
 ## Archetypes
 
 ### Archetype: <Name>
-- **one_liner:** <who they are and what they want>
-- **demographic:** <role, size of the company or household, how technical>
-- **top_pain:** <the biggest one, in their words>
-- **top_desire:** <what they wish for, in their words>
-- **watering_hole:** <the best place to find them>
-- **language_quote:** "<one real sentence>" (from: <page>, <day>)
+- **In one line:** <who they are and what they want>
+- **Who they are:** <role, size of the company or household, how technical>
+- **Top pain:** <the biggest one, in their words>
+- **Top wish:** <what they wish for, in their words>
+- **Where they meet:** <the best place to find them>
+- **In their words:** "<one real sentence>" (from: <page>, <day>)
 
 ## Objections
 - **<"what they ask">** <the answer, and what proves it> (from: <page>, <day>)
