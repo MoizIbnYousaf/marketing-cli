@@ -19767,7 +19767,7 @@ Works with no key and no account.
 3. **Open each company's own site.** It exists, still trades, and fits the sentence, or you leave it out.
 4. **Add 10 to 25** with `mktg leads add`: the name, the site, `url` (the page you found it on), and a `signal` when something happened there, with the page that says so.
 
-Without the command, write `marketing/leads/{company}_leads_{YYYY-MM-DD}.csv` with `company_name`, `website`, `why_fit`, `icp_fit_score` (1 to 10), `contact`, `source_url`, `how_known`, `checked_on`. `mktg leads bring` reads it later.
+Without the command, write `marketing/leads/{company}_leads_{YYYY-MM-DD}.csv` with `company_name`, `website`, `why_fit`, `icp_fit_score` (1 to 10), `contact` (a name), `email`, `source_url`, `how_known`, `checked_on`. `mktg leads bring` reads it later.
 
 Could not open any page? Say so. Leave the table empty and do not fill it from memory.
 
@@ -19777,7 +19777,7 @@ Each column is a question: `mktg leads column "Do they ship to the US?" --json`.
 
 1. `mktg leads fill --dry-run --json` says the price. Tell the person, and after their yes run it with `--yes-by "<their name>" --said "<their words>"`. It stops at the limit they set for each source, and only they raise it.
 2. Firecrawl reads the company's own site. treg answers what is not on it: size, open roles, tools, news. Both are asked at once.
-3. A cell marked `open` waits for you: `mktg leads show <id> --json` has the text of the pages. Answer with `mktg leads answer`, the page and the sentence that shows it. A `quote` that is not on the page is refused. Nobody knows? Answer `null`.
+3. A cell marked `open` waits for you: `mktg leads show <id> --json` has the text of the pages. Answer with `mktg leads answer`, the page and the sentence that shows it. A `quote` that is not on the page is refused. When nobody can open the page, the answer is kept as a guess, and `why` says so. Nobody knows? Answer `null`.
 4. A cell marked `differs` has two answers. Open both pages and say which is right. Never pick one silently.
 
 A company is checked when its own site says the same. "Its own site does not agree" means look before anybody writes.
