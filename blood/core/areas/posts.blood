@@ -45,7 +45,8 @@ priv fn stuck_step(v: ground.db.Rows, i: u64, state: str) -> AreaStep needs { st
         else if v.text(i, "delivery_needs") == "look" { ("post.found", "Is $name, on $place? Please look there.", "It may be out already") }
         else { ("post.retry", "Send $name, to $place again?", "It did not go out") }
     let (at, detail) = (v.text(i, "due_at"), core.say.one_line(v.text(i, "delivery_detail"), 160))
-    for_person(how, ask, "${if at == "" { "" } else { "It was due on ${on_day(at)}. " }}${if detail == "" { usual } else { detail }}")
+    let is_to_come = core.days.moment(at) is .Some(due) && due > std.sys.Clock.wall()
+    for_person(how, ask, "${if at == "" { "" } else { "It ${if is_to_come { "is" } else { "was" }} due on ${on_day(at)}. " }}${if detail == "" { usual } else { detail }}")
 }
 
 priv fn waiting_step(p: Post, all: u64) -> AreaStep needs { std.sys.Clock } {

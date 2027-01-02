@@ -178,6 +178,11 @@ priv fn Saved.write_one(mut p: Saved, a: Answered, mut told: core.Told) needs { 
 }
 
 priv fn Saved.leave_out(mut p: Saved, by: str, mut told: core.Told) -> Post needs { core.World } fails { core.Refusal } {
+    p.becomes_an_idea(by, mut told)?
+    p.kept(mut told)?
+}
+/// Nothing of it goes out. The caller saves.
+fn Saved.becomes_an_idea(mut p: Saved, by: str, mut told: core.Told) needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
     let undo = remember(p, "leaving it out", if by == YOU { .None } else { .Some(by.clone()) })
     p.clear_approval()
     if p.due_at is .Some(_) { p.rev = next(p.rev)? }
@@ -188,7 +193,6 @@ priv fn Saved.leave_out(mut p: Saved, by: str, mut told: core.Told) -> Post need
     p.doing = .None
     p.set_undo(undo)
     let _ = tell(p.id, by, "skipped", "left it out and kept it as an idea", .None, core.now(), mut told)?
-    p.kept(mut told)?
 }
 
 /// Nobody has to be asked. What a service has and does not give back is said, with its name. Anything
