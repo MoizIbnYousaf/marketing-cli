@@ -62,7 +62,7 @@ A reel sent through the API ([Meta's Reel specifications](https://developers.fac
 - 3 seconds to 15 minutes, at most 300 MB, variable bitrate up to 25 Mbps.
 - Cover: a JPEG in sRGB, at most 8 MB, 9:16 recommended. Any other shape is cropped to its middle 9:16, and a reel shared to the feed shows its middle square. Check the profile grid preview too, and keep the cover's text in the middle.
 
-For ads in [Reels](https://www.facebook.com/business/ads-guide/update/video/instagram-reels) and [Stories](https://www.facebook.com/business/ads-guide/update/video/instagram-story), Meta says to keep the top 14%, the bottom 35% and 6% on each side free of key elements, text and logos (read on 1 January 2027). On 1080x1920 that is 672 pixels.
+For ads in [Reels](https://www.facebook.com/business/ads-guide/update/video/instagram-reels) and [Stories](https://www.facebook.com/business/ads-guide/update/video/instagram-story), Meta says to keep the top 14%, the bottom 35% and 6% on each side free of key elements, text and logos (read on 1 January 2027). On 1080x1920 the bottom is 672 pixels.
 
 ## TikTok, reels and Shorts
 

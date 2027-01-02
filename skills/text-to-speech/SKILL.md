@@ -98,7 +98,7 @@ mktg voice say script.txt --out audio/launch.mp3 --captions --dry-run --json   #
 mktg voice say script.txt --out audio/launch.mp3 --captions --json
 ```
 
-When the dry run lists something under `needsConfirm`, show it to the person first. A file that would be replaced needs `--confirm`. More than 5,000 characters, or more than are left, needs their yes: the command answers `NEEDS_YES` and says how to pass it on. With the app's connection, count first (`wc -m script.txt`) and ask above 5,000 characters. Save the file into the project.
+When the dry run lists something under `needsConfirm`, show it to the person first. A file that would be replaced needs `--confirm`. Every new recording needs their yes, also a single line: the command answers `NEEDS_YES` and says how to pass it on. Say how many characters it takes and how many are left. With the app's connection, count first (`wc -m script.txt`) and ask the same way. Save the file into the project.
 
 Somebody listens to all of it before it is done: for names, numbers, the end of each sentence, and a change of tone where a long text was joined. If you cannot hear audio, say so and ask the person.
 
