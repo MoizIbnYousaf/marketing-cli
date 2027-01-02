@@ -47,11 +47,11 @@ For visual ad campaigns, drive the deterministic CLI pipeline instead of jumping
    ```bash
    mktg ad concept add <campaign> --id c1 --title "..." --angle-type proof --premise "..." --visual-idea "..." --headline "..." --body "..." --cta "..." --caption "..."
    ```
-3. **Write the job files, then make the pictures:** `mktg ad render` writes `render-job.json` for each concept and draws nothing. Make each picture from it, and put its path as `outputPath` of the concept in `ad-pack.json`. Keep exact logos, wordmarks, UI captures, and fonts intact (use `html` composite mode or reference-image attachments; never redraw real brand logos or fake UI screenshots with AI):
+3. **Write the job files, then make the pictures:** `mktg ad render` writes `render-job.json` for each concept and draws nothing. Make each picture from it, and put its path as `outputPath` of the concept in `ad-pack.json`, and the same idea in the other sizes as a list in `outputPaths`: one picture for each placement. Keep exact logos, wordmarks, UI captures, and fonts intact (use `html` composite mode or reference-image attachments; never redraw real brand logos or fake UI screenshots with AI):
    ```bash
    mktg ad render <campaign> --backend html|gemini|higgsfield
    ```
-4. **Native-size QA and handoff pack:** Verify exact pixel dimensions, aspect ratio tolerance (`<= 2%`), unmodified locked assets, and unresolved disclosure reminders (`legalApproval: "not-claimed"`):
+4. **Native-size QA and handoff pack:** Names each placement that has no fitting picture (with `--strict` that fails). Verify exact pixel dimensions, aspect ratio tolerance (`<= 2%`), unmodified locked assets, and unresolved disclosure reminders (`legalApproval: "not-claimed"`):
    ```bash
    mktg ad check <campaign> --strict --json
    mktg ad pack <campaign> --out marketing/ads/<campaign>/handoff

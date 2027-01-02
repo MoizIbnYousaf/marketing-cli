@@ -12,6 +12,7 @@ const path = require('path');
 const os = require('os');
 const readline = require('readline');
 const edit = require('./draft-edit.cjs');
+const yes = require('./yes.cjs');
 
 // Allow overriding API base for tests / self-hosted mocks.
 const API_BASE = process.env.TYPEFULLY_API_BASE || 'https://api.typefully.com/v2';
@@ -75,7 +76,15 @@ function output(data) {
   console.log(JSON.stringify(data, null, 2));
 }
 
+// The yes that the person gave to what runs now, until somebody says what came of it.
+let going = null;
+function came(outcome) {
+  if (going) yes.came(going, outcome);
+  going = null;
+}
+
 function error(message, details = {}) {
+  came(`It stopped: ${message}. Look in Typefully before another try`);
   output({ error: message, ...details });
   process.exit(1);
 }
@@ -863,6 +872,51 @@ async function getAllConnectedPlatforms(socialSetId) {
   return connected;
 }
 
+/**
+ * What goes out by itself from now on, or can be read by others, needs the person's yes: a time to publish, new words in
+ * something that has one already, and a link for everybody. A private draft needs none.
+ */
+async function askFirst({ socialSetId, existing, body }) {
+  const timed = body.publish_at != null;
+  const waiting = existing?.status === 'scheduled' && body.publish_at === undefined && !body.plan_at;
+  if (!timed && !body.share && !(waiting && body.platforms)) return;
+  const set = await apiRequest('GET', `/social-sets/${socialSetId}`);
+  const after = { ...existing?.platforms, ...body.platforms };
+  const names = Object.keys(after).filter((name) => after[name]?.enabled);
+  const to = (name) => [name, set.platforms?.[name]?.profile_url].filter(Boolean).join(' ');
+  const parts = {
+    through: 'Typefully',
+    account: `${[set.name, set.username && `@${set.username}`].filter(Boolean).join(' ') || 'no name'} (social set ${socialSetId})`,
+    to: names.map(to).join(', '),
+  };
+  if (timed) parts.when = { now: 'now', 'next-free-slot': 'the next free slot in Typefully' }[body.publish_at] ?? body.publish_at;
+  else parts.when = waiting ? `${existing.scheduled_date}, as planned before` : 'not yet, it stays a draft';
+  if (body.share) parts.link = 'Everybody with the link can read it';
+  const said = names.map((name) => (after[name].posts ?? []).map((post) => post.text).join('\n---\n'));
+  if (new Set(said).size <= 1) parts.text = said[0] ?? '';
+  else names.forEach((name, i) => { parts[`text on ${name}`] = said[i]; });
+  // Everything else, so that a change after the yes is always seen.
+  for (const name of names) {
+    const media = (after[name].posts ?? []).map((post) => (post.media_ids ?? []).join(', '));
+    if (media.some(Boolean)) parts[`media on ${name}`] = media.map((ids, i) => `post ${i + 1}: ${ids || 'none'}`).join('; ');
+    const rest = (after[name].posts ?? []).map(({ text, media_ids, ...more }) => Object.fromEntries(Object.entries(more).filter(([, v]) => v != null)));
+    if (rest.some((more) => Object.keys(more).length)) parts[`more on ${name}`] = JSON.stringify(rest);
+    const settings = Object.entries(after[name].settings ?? {}).filter(([, v]) => v != null);
+    if (settings.length) parts[`settings of ${name}`] = JSON.stringify(Object.fromEntries(settings));
+  }
+  const first = (said[0] ?? '').trim().replace(/\s+/g, ' ');
+  going = yes.granted({
+    root: process.cwd(),
+    skill: path.resolve(__dirname, '..'),
+    subject: `typefully ${socialSetId} ${existing ? existing.id : `new ${names.join(' ')}`}`,
+    say: body.share && !timed && !waiting ? 'Shall I make a link to this that everybody can open?' : 'Shall I let this go out through Typefully, exactly as it is here?',
+    about: [`${names.join(', ')}, ${parts.when}: "${first.length > 80 ? `${first.slice(0, 77)}...` : first}" (through Typefully)`],
+    leaves: [{ what: existing ? `draft ${existing.id} (Typefully)` : 'new post (Typefully)', parts }],
+    argv: ['node', ...process.argv.slice(1, 2), ...typed.rest],
+    passed: typed.passed,
+  });
+}
+
 const commonDraftFlags = ['platform','social-set-id','social_set_id','text','file','media','title','tags','share','notes','schedule','plan','expect-profile','dry-run'];
 const createFlags = [...commonDraftFlags,'all','reply-to','community'];
 const updateFlags = [...commonDraftFlags,...Object.keys(edit.flags),'expected-updated-at'];
@@ -982,7 +1036,9 @@ async function cmdDraftsCreate(args) {
   }
 
   if (parsed['dry-run']) return output({ dryRun: true, social_set_id: socialSetId, body });
+  await askFirst({ socialSetId, body });
   const data = await apiRequest('POST', `/social-sets/${socialSetId}/drafts`, body);
+  came(`Typefully took it: ${data.status ?? 'no state named'}, draft ${data.id}.`);
   output(data);
 }
 
@@ -1005,9 +1061,11 @@ async function cmdDraftsUpdate(args) {
     return output({ dryRun: true, id: existing.id, status: existing.status,
       scheduled_date: existing.scheduled_date, updated_at: existing.updated_at, targets, body });
   }
+  await askFirst({ socialSetId, existing, body });
   await apiRequest('PATCH', path, body);
   const actual = await apiRequest('GET', path);
   edit.verifyEdit(existing, body, actual);
+  came(`Typefully took it: ${actual.status ?? 'no state named'}, draft ${actual.id}.`);
   output({ ...actual, verified: true });
 }
 
@@ -1282,6 +1340,13 @@ function showHelp() {
 USAGE:
   typefully.js <command> [arguments]
 
+THE PERSON'S YES:
+  Publishing, --schedule, --share and new words in a scheduled post answer NEEDS_YES (exit 2) and send nothing.
+  Show the person all of error.yes.leaves, then run error.yes.command with:
+    --yes-by <name>                          Who said yes
+    --said <words>                           Their own words
+  The yes covers exactly what was shown, once, and stands in marketing/yes.json. Run this from the project's folder.
+
 NOTE:
   Commands that take a social_set_id as a positional argument also accept:
     --social-set-id <id>   (or --social_set_id <id>)
@@ -1497,8 +1562,11 @@ const COMMANDS = {
   '-h': showHelp,
 };
 
+// The yes is for the question and for no command.
+const typed = yes.take(process.argv.slice(2));
+
 async function main() {
-  const args = process.argv.slice(2);
+  const args = typed.rest;
   const command = args[0] || 'help';
   const commandArgs = args.slice(1);
 
@@ -1511,6 +1579,10 @@ async function main() {
   try {
     await handler(commandArgs);
   } catch (err) {
+    if (err instanceof yes.NeedsYes) {
+      output(err.answer);
+      process.exit(err.answer.exitCode);
+    }
     if (err.code === 'ENOENT') {
       error(`File not found: ${err.path}`);
     }

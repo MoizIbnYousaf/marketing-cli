@@ -23,6 +23,56 @@ test "what would embarrass the sender is counted" {
     }
 }
 
+test "what a mail service fills in may stay, and a gap that somebody forgot may not" {
+    provide { core.Mac } {
+        // As their own pages write them: Resend, Kit, beehiiv, Klaviyo, Buttondown, Listmonk and Mailchimp.
+        for theirs in [
+            "{{{RESEND_UNSUBSCRIBE_URL}}}", "{{{contact.first_name|there}}}", "{{{contact.company_name}}}", "{{first_name}}", "{{ subscriber.first_name }}", "{{ subscriber.first_name | strip | default: \"there\" }}", "{{ unsubscribe_url }}"
+            "{{ message_content }}", "{{first name | Reader}}", "{{First Name}}", "{{favourite tea | tea}}", "{{subscriber_preferences_url}}", "{{ first_name|default:'friend' }}", "{{ person|lookup:'Favorite Color' }}", "{{ .Subscriber.FirstName }}"
+            "{{ UnsubscribeURL }}", "*|FNAME|*", "*|UNSUB|*"
+        ] {
+            let c = check("<p>Hi $theirs</p>", .Some("Hi"), "x")
+            std.test.assert_eq(theirs, std.text.join(c.service_fields, "~"), theirs)
+            assert c.ok && c.errors().is_empty() && c.warnings()[0].contains(theirs)
+        }
+        for forgotten in ["{{name}}", "{{{PRODUCT}}}", "{{company_name}}", "{{Your Company}}", "{{price|}}", "{{{ }}}", "{{email}}", "{{ address }}", "[NEED a price]", "[TO FILL OUT]", "{{{RESEND_SOMETHING}}}", "{{contact}}"] {
+            let c = check("<p>Hi $forgotten</p>", .Some("Hi"), "x")
+            std.test.assert_eq(forgotten, std.text.join(c.unresolved_tokens, "~"), forgotten)
+            assert !c.ok
+        }
+        // Kit puts both in. Without its link out they may as well be a gap.
+        assert check("{{ address }} {{ email }} <a href=\"{{ unsubscribe_url }}\">x</a>", .Some("Hi"), "x").ok
+    }
+}
+
+test "a field of their own passes when it is named, and nothing else does" {
+    provide { core.Mac } {
+        let c = check("{{{CUSTOMER}}} {{{TOTAL}}} {{PRICE}} [NEED a date]", .Some("Hi"), "x")
+        assert c.errors()[0].contains("--service-fields \"CUSTOMER,TOTAL,PRICE\"")
+        c.filled_in(["CUSTOMER", "TOTAL", "NEED a date", ""])
+        assert !c.ok && std.text.join(c.unresolved_tokens, "|") == "{{PRICE}}|[NEED a date]" && c.service_fields.len() == 2
+        c.filled_in(["PRICE"])
+        assert !c.ok && !c.errors()[0].contains("--service-fields")
+        let fine = check("{{{CUSTOMER}}}", .Some("Hi"), "x")
+        fine.filled_in(["CUSTOMER"])
+        assert fine.ok && fine.errors().is_empty()
+    }
+}
+
+test "a notice says who writes, and news also how to leave" {
+    provide { core.Mac } {
+        for html in [
+            "<p>Harbor Coffee, 12 Quay Street, Bristol BS1 4XX</p>", "Harbor Coffee<br>12 Old Harbor Rd", "Hafenstraße 12<br>20457 Hamburg", "12 rue de la Paix, Paris", "P.O. Box 12, Galway", "Guelph, ON N1H 3A1", "San Jose, CA 95110", "Calle de Alcalá, 12", "<footer>x</footer>"
+            "<address>x</address>", "<a href=x>Unsubscribe</a>", "{{first_name}} <a href='{{{RESEND_UNSUBSCRIBE_URL}}}'>Leave the list</a>", "*|FNAME|* <a href='*|UNSUB|*'>No more of these</a>"
+        ] {
+            std.test.assert_eq(html, check(html, .Some("Hi"), "x").missing_unsubscribe_or_footer, false)
+        }
+        for html in ["<p>Our prices change on 1 March 2027.</p>", "12 Cups for 20 Dollars", "Order 20457 is on its way", "Hi {{first_name}}<footer>12 Quay Street, Bristol</footer>", ""] {
+            std.test.assert_eq(html, check(html, .Some("Hi"), "x").missing_unsubscribe_or_footer, true)
+        }
+    }
+}
+
 test "a number that the subject names must stand in the email, and not only as a part of another" {
     for (head, body, missing) in [
         ("Save 20%", "Save 20% today", ""), ("Save 20%", "Now 120% better", "20%"), ("Save 20%", "20 percent", "20%"), ("Only $20", "It is $200", "$20"), ("Only $20", "It is $20.", ""), ("Only $20.", "It is $20 now", "")

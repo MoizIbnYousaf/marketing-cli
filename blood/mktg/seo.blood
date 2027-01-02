@@ -476,6 +476,15 @@ priv fn local_config_from_call(c: mktg.call.Call, root: str) -> core.seo.LocalGr
     }
 }
 
+/// The saved grid, when the command names none and describes none.
+priv fn local_grid_meant(c: mktg.call.Call, root: str, action: str) -> core.seo.LocalGridConfig needs { std.sys.Fs } fails { core.Refusal } {
+    if ["--id", "--keyword", "--business", "--place-id", "--cid", "--lat", "--lng", "--size", "--radius", "--lang"].any({ flag => c.has(flag) }) { return local_config_from_call(c, root)? }
+    let saved = core.seo.list_local_grid_configs(root)?
+    if saved.is_empty() { fail core.invalid("No local grid is saved yet", ["mktg seo local save --keyword \"<what people search for>\" --business \"<name on Google Maps>\" --lat <deg> --lng <deg>"]) }
+    if saved.len() > 1 { fail core.invalid("${saved.len()} local grids are saved. Name the one you mean", ["mktg seo local $action --id ${g.id}" for g in saved]) }
+    saved[0].clone()
+}
+
 const NO_LOCAL_KEY: str = "This scan asks DataForSEO, and no DataForSEO key is here"
 const LOCAL_KEY_WAY: str = "The person types the login and password of their DataForSEO account in Studio, on the page Sources, as login:password, and sets a monthly limit there. In a file it is DATAFORSEO_API_KEY in .env.local"
 priv fn local(c: mktg.call.Call, word: Option<str>) -> mktg.output.Done needs { Outside, ground.db.Sqlite } fails { core.Refusal } {
@@ -502,7 +511,7 @@ priv fn local(c: mktg.call.Call, word: Option<str>) -> mktg.output.Done needs { 
             .{ json: json(LocalStatus { grids: items }), display: .Some(std.text.join(lines, "\n")) }
         }
         "grid" => {
-            let cfg = local_config_from_call(c, root)?
+            let cfg = local_grid_meant(c, root, action)?
             let pts = core.seo.generate_local_grid(cfg)?
             let zoom = core.seo.local_grid_zoom(cfg.center_lat, cfg.radius_km)
             let scan = core.seo.latest_local_grid_scan(root, cfg.id) catch { core.Refusal { .. } => .None }
@@ -519,7 +528,7 @@ priv fn local(c: mktg.call.Call, word: Option<str>) -> mktg.output.Done needs { 
             .{ json: json(LocalRemovedOut { id: id.clone(), removed }), display: .Some(if removed { "Removed local grid '$id'" } else { "Local grid '$id' not found" }) }
         }
         "run" => {
-            let cfg = local_config_from_call(c, root)?
+            let cfg = local_grid_meant(c, root, action)?
             core.seo.validate_local_grid_config(cfg)?
             let zoom = core.seo.local_grid_zoom(cfg.center_lat, cfg.radius_km)
             let total_points = cfg.grid_size * cfg.grid_size

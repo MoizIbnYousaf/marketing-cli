@@ -72,7 +72,7 @@ pub struct How { pub dry: bool = false, pub offline: bool = false }
 /// The file as it stands. Missing is a refusal: there is nothing to check against.
 pub fn read(root: str) -> Truth needs { ground.text.Icu, std.sys.Fs } fails { core.Refusal } {
     let .Some(text) = core.project.read_text(root, FILE)? else {
-        fail core.not_found(FILE, ["Write $FILE with Sources, Pricing, Plans, Platforms, Requirements, Shipped and Retired", "mktg brand truth --json"])
+        fail core.not_found(FILE, ["Write $FILE with the headings ## Sources (the pages to read, one address on each line), ## Pricing, ## Plans, ## Platforms, ## Requirements and ## Shipped, and one fact on each line that begins with a dash", "What is no longer true goes into ${core.brand_claims.FILE}, in the table under ## Retired: | Claim | Why | Say instead |", "mktg brand truth --json"])
     }
     if core.pages.sections(FILE, text).view_of().any({ s => ground.text.lower(ground.text.trim(s.title)).starts_with("retired") }) {
         fail core.invalid("$FILE has a Retired section, which is not read", ["Move each phrase to the table under ## Retired in ${core.brand_claims.FILE}: | Claim | Why | Say instead |", "Then take the Retired section out of $FILE"])

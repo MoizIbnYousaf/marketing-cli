@@ -180,7 +180,7 @@ pub struct Jobs { campaign: str, backend: str, pub rendered: Vec<Job>, failed: V
 @std.Json(rename_all: "camelCase")
 struct Render { backend: str, concept_id: str, locked_assets: std.json.Value, placements: std.json.Value, generated_at: str }
 
-const NOT_DRAWN: str = "Nothing is drawn yet. Make each picture from its render-job.json, then put its path as outputPath of the concept in ad-pack.json, so that mktg ad check can look at it."
+const NOT_DRAWN: str = "Nothing is drawn yet. Make each picture from its render-job.json, then put its path as outputPath of the concept in ad-pack.json, and those in the other sizes as a list in outputPaths, so that mktg ad check can look at them."
 
 pub struct Which {
     /// The id of one idea, or "" for all.
@@ -247,18 +247,31 @@ pub fn check(root: str, campaign: str, strict: bool) -> Report needs { ground.ha
         if copy.contains("\u{2014}") { r.errors.push("Concept '$id' contains em dash (U+2014)") }
         for (_, why) in forbidden.in_text(copy) { r.errors.push("Concept '$id': $why") }
         if sentences(core.shape.said(c, "caption")) > 2 { r.warnings.push("Concept '$id' caption exceeds 2 sentences") }
-        let picture = core.shape.said(c, "outputPath")
-        if picture == "" { r.warnings.push("Concept '$id' has no picture yet. Put its path as outputPath in ${file(campaign)}"); continue }
-        let path = core.project.resolve(root, picture)
-        if !core.disk.is_file(path) { r.errors.push("Concept '$id' output missing: $picture"); continue }
-        let .Some(s) = core.pictures.size_of(path) else { r.errors.push("Concept '$id' output is not a readable PNG/JPEG/WebP: $picture"); continue }
-        let matches_placement = placements.any({ p => if size(p) is .Some(want) { fits(s, want) } else { false } })
-        if !matches_placement { r.errors.push("Concept '$id' image ${s.width}x${s.height} does not meet ${std.text.join(placements, " or ")} (<=2% ratio tolerance)") }
-        r.asset_checks.push(.{ concept_id: id, path: picture, width: s.width, height: s.height, matches_placement })
+        let pictures = pictures_of(c)
+        if pictures.is_empty() { r.warnings.push("Concept '$id' has no picture yet. Put its path as outputPath in ${file(campaign)}"); continue }
+        let open = placements.clone()
+        for picture in pictures {
+            let path = core.project.resolve(root, picture)
+            if !core.disk.is_file(path) { r.errors.push("Concept '$id' output missing: $picture"); continue }
+            let .Some(s) = core.pictures.size_of(path) else { r.errors.push("Concept '$id' output is not a readable PNG/JPEG/WebP: $picture"); continue }
+            let met: Vec<str> = [p.clone() for p in placements if fits_in(s, p)]
+            if met.is_empty() { r.errors.push("Concept '$id' image ${s.width}x${s.height} does not meet ${std.text.join(placements, " or ")} (<=2% ratio tolerance)") }
+            open = [p.clone() for p in open if !met.contains(p)]
+            r.asset_checks.push(.{ concept_id: id.clone(), path: picture.clone(), width: s.width, height: s.height, matches_placement: !met.is_empty() })
+        }
+        if !open.is_empty() { r.warnings.push("Concept '$id' has no picture for ${std.text.join(open, ", ")}. Add its path to outputPaths in ${file(campaign)}, or take the size out with --placement") }
     }
     r.ok = r.errors.is_empty() && !(strict && r.warnings.len() > 0)
     r
 }
+/// `outputPath` is the picture, and `outputPaths` are those in the other sizes. Both are written by hand.
+priv fn pictures_of(c: std.json.Value) -> Vec<str> {
+    let (out, first): (Vec<str>, str) = ([], core.shape.said(c, "outputPath"))
+    if first != "" { out.push(first) }
+    for p in core.shape.texts(c, "outputPaths") { if p != "" && !out.contains(p) { out.push(p.clone()) } }
+    out
+}
+priv fn fits_in(s: core.pictures.Size, placement: str) -> bool { if size(placement) is .Some(want) { fits(s, want) } else { false } }
 /// Large enough, and of the same shape.
 priv fn fits(s: core.pictures.Size, want: core.pictures.Size) -> bool {
     let shape = want.width.to_f64() / want.height.to_f64()
@@ -278,7 +291,7 @@ pub fn handoff(root: str, campaign: str, out: Option<str>, dry: bool) -> std.jso
     let ideas: Vec<std.json.Value> = []
     for c in core.shape.list(pack, "concepts") {
         let one = std.json.object()
-        for name in ["id", "title", "angleType", "premise", "visualIdea", "headline", "body", "cta", "caption", "outputPath", "editableUrl", "warnings"] { one.push(name, core.shape.child(c, name)) }
+        for name in ["id", "title", "angleType", "premise", "visualIdea", "headline", "body", "cta", "caption", "outputPath", "outputPaths", "editableUrl", "warnings"] { one.push(name, core.shape.child(c, name)) }
         ideas.push(one.finish())
     }
     v.push("concepts", ground.js.list(ideas))

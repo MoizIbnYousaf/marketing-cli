@@ -80,9 +80,10 @@ struct Paired {
 fn Paired.says_counting(p: Paired) -> str {
     let (apart, older) = (p.all.count({ one => !one.is_counted_alike() }), p.all.count({ one => one.is_counted_alike() && !one.now.is_counted_now() }))
     let out: Vec<str> = []
-    if older > 0 { out.push("In ${core.say.count(older, "answer", "answers")} names are compared as they were counted before, without other spellings. Not all the words are on this computer to count them again") }
+    if older > 0 { out.push("In ${core.say.count(older, "answer", "answers")} names are compared as they were counted before. Not all the words are on this computer to count them again") }
     if apart > 0 {
-        out.push("Names are now counted in other spellings too. ${core.say.count(apart, "answer was counted the older way, and its words are", "answers were counted the older way, and their words are")} not on this computer")
+        let signs = p.all.any({ one => (one.before.names_by ?? 0) < IN_ANY_SIGNS || (one.now.names_by ?? 0) < IN_ANY_SIGNS })
+        out.push("${if signs { "Names are now counted in other spellings too" } else { "An everyday word in small letters no longer counts as a name" }}. ${core.say.count(apart, "answer was counted the older way, and its words are", "answers were counted the older way, and their words are")} not on this computer")
         out.push("Open the project on the computer that asked to compare whom they name")
     }
     std.text.join(out, ". ")

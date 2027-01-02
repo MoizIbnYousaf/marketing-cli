@@ -51,6 +51,8 @@ If you change only one account’s text in a multi-platform draft, pass `--platf
 
 ### Scheduling & Publishing
 
+**The person's yes:** `drafts:publish`, `drafts:schedule`, `--schedule`, `--share` and new words in a scheduled post answer `NEEDS_YES` (exit 2) and send nothing. Show the person all of `error.yes.leaves` and ask `error.yes.say`. After their yes run `error.yes.command` from the project's folder, with their name in `--yes-by` and their own words in `--said`. The yes covers exactly what was shown, once, and stands in `marketing/yes.json`. Ask about one post at a time.
+
 **Safety note**: These commands require `--use-default` when using the default social set with a single argument (to prevent accidental operations from ambiguous syntax).
 
 | Command | Description |
@@ -100,7 +102,7 @@ See `references/typefully-examples.md` for the full example library (drafts, med
 # Cross-platform post
 ./scripts/typefully.js drafts:create --platform x,linkedin --text "Big announcement!"
 
-# Schedule for next slot
+# Schedule for next slot (answers NEEDS_YES first)
 ./scripts/typefully.js drafts:create --text "Scheduled post" --schedule next-free-slot
 
 # Upload media and attach to post

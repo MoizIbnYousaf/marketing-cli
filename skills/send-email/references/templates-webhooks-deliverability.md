@@ -38,6 +38,7 @@ await resend.emails.send({
 - `id` is the id or the alias of a **published** template. A draft is refused.
 - Names are case-sensitive, at most 50 in one template. `FIRST_NAME`, `LAST_NAME`, `EMAIL` and `UNSUBSCRIBE_URL` are taken.
 - A variable without a value and without a fallback refuses the email.
+- In the HTML a variable is `{{{CUSTOMER}}}`. `mktg email qa --file receipt.html --service-fields CUSTOMER,TOTAL` checks it: a name you do not list there counts as forgotten.
 - Not together with `html`, `text` or `react`. `{{{contact.first_name}}}` works in broadcasts only.
 - `mktg tool resend templates list` shows them.
 

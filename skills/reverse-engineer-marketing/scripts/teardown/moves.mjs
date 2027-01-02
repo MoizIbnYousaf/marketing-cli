@@ -1,7 +1,7 @@
 // A log of moves against a line of traffic: which cluster came before growth.
 
-import { readFileSync, writeFileSync } from 'node:fs';
-import { mean, monthKey, parseCsv, round1, toCsv } from './rows.mjs';
+import { readFileSync } from 'node:fs';
+import { mean, monthKey, parseCsv, round1, saveCsv } from './rows.mjs';
 
 // Blank cells are missing data, not zero.
 const cell = v => (v == null || String(v).trim() === '' ? NaN : Number(v));
@@ -137,13 +137,13 @@ function diffMoves(oldMoves, newMoves) {
 export function cmdMoves(opts) {
   if (!opts.moves || !opts.traffic) throw new Error('moves needs --moves moves.csv --traffic traffic.csv');
   const result = analyzeMoves(parseCsv(readFileSync(opts.moves, 'utf8')), parseCsv(readFileSync(opts.traffic, 'utf8')));
-  if (opts.out) writeFileSync(opts.out, toCsv(result.clusters));
+  if (opts.out) saveCsv(opts.out, result.clusters);
   return result;
 }
 
 export function cmdDiff(opts) {
   if (!opts.old || !opts.new) throw new Error('diff needs --old moves-previous.csv --new moves.csv');
   const added = diffMoves(parseCsv(readFileSync(opts.old, 'utf8')), parseCsv(readFileSync(opts.new, 'utf8')));
-  if (opts.out) writeFileSync(opts.out, toCsv(added));
+  if (opts.out) saveCsv(opts.out, added);
   return { new_moves: added.length, moves: added };
 }

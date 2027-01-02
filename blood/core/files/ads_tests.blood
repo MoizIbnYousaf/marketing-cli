@@ -74,3 +74,38 @@ test "a picture fits when it is large enough and has the shape" {
     assert size("1080x1350") == .Some(.{ width: 1080, height: 1350 }) && size("story") == .Some(.{ width: 1080, height: 1920 })
     for odd in ["1x1", "12345x10", "1080X1350", "1080x1350 ", ""] { assert size(odd) is .None }
 }
+
+priv fn png(width: u64, height: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let sign: Vec<u8> = [0x89, 'P', 'N', 'G', 13, 10, 26, 10]
+    for part in [sign, core.clips.big_end(13, 4), std.bytes.of_str("IHDR"), core.clips.big_end(width, 4), core.clips.big_end(height, 4)] { for b in part { out.push(b) } }
+    out
+}
+/// The strict check, after somebody wrote these pictures beside the idea.
+priv fn made(root: str, one: str, others: Vec<str>) -> Report needs { ground.hash.CommonCrypto, ground.text.Icu, std.os.Libc, std.sys.Fs } fails { core.Refusal, std.sys.IoError } {
+    let pack = need(root, "spring")?
+    let c = core.shape.with(core.shape.with(core.shape.list(pack, "concepts")[0], "outputPath", ground.js.of(one.clone())), "outputPaths", ground.js.of(others.clone()))
+    ground.files.write_whole("$root/${file("spring")}", text(core.shape.with(pack, "concepts", ground.js.list([c]))))?
+    check(root, "spring", true)?
+}
+
+test "each size that was ordered needs a picture of its own" {
+    provide { std.os.Libc, std.sys.Host, core.Stock.None, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("ads-sizes")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/project"
+        ground.files.write_whole("$root/logo.svg", "<svg/>")?
+        let all = asked("Calm", true)
+        all.placements = .Some(["1080x1080", "1080x1350", "1080x1920"])
+        let _ = set(root, "spring", all, false)?
+        let _ = add(root, "spring", idea("Fresh every Monday"), false)?
+        for (name, height) in [("square", 1080u64), ("portrait", 1350u64), ("story", 1920u64)] { ground.files.write_whole_bytes("$root/$name.png", png(1080, height))? }
+        let one = made(root, "square.png", [])?
+        assert !one.ok && one.errors.is_empty() && one.warnings.len() == 1 && one.warnings[0].contains("has no picture for 1080x1350, 1080x1920.")
+        assert check(root, "spring", false)?.ok
+        let three = made(root, "square.png", ["portrait.png", "story.png"])?
+        assert three.ok && three.warnings.is_empty() && three.asset_checks.len() == 3
+        assert made(root, "", ["square.png", "portrait.png", "story.png"])?.ok
+        assert made(root, "square.png", ["portrait.png", "none.png"])?.errors == ["Concept 'c1' output missing: none.png"]
+    }
+}

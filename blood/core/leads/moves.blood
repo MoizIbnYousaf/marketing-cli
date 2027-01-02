@@ -41,7 +41,7 @@ pub fn move_named(name: str) -> Option<Move> { for m in MOVES { if m.name == nam
 
 /// Does it, and says what was changed. `by`: an agent's name, or [[YOU]] for the person. `dry` does all of it but the
 /// saving, and asks nobody who costs something.
-pub fn do_move(root: str, name: str, input: std.json.Value, by: str, dry: bool) -> std.json.Value needs { ground.files.Turns, Fills } fails { core.Refusal } {
+pub fn do_move(root: str, name: str, input: std.json.Value, by: str, dry: bool) -> std.json.Value needs { ground.files.Turns, Fills, core.site.visit.Web } fails { core.Refusal } {
     match name {
         "find" => {
             let begun = begin_find(root, input, by, dry)?
@@ -177,7 +177,7 @@ priv fn prices_in(dry: std.json.Value) -> str {
 }
 
 /// Does one of theirs once they said yes, by the one road for that. `outcome` is what is written down with the yes.
-pub fn do_theirs(root: str, name: str, input: std.json.Value, by: str, typed: core.gate.Typed) -> std.json.Value needs { ground.files.Turns, Fills, core.gate.Asking } fails { core.Refusal } {
+pub fn do_theirs(root: str, name: str, input: std.json.Value, by: str, typed: core.gate.Typed) -> std.json.Value needs { ground.files.Turns, Fills, core.site.visit.Web, core.gate.Asking } fails { core.Refusal } {
     let t = theirs(name) ?? fail core.invalid("Unknown step '$name'", [])
     let m = move_named(name) ?? fail core.invalid("Unknown step '$name'", [])
     if typed.dry { return do_move(root, name, t.input(input, SOMEBODY), by, true)? }

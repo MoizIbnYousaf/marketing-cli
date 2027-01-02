@@ -168,7 +168,7 @@ priv fn evidence(c: mktg.call.Call, root: str) -> mktg.output.Done needs { groun
     let files = core.evidence.pages(root, named, more)?
     let summary = core.evidence.summary(files)
     let wrong = if c.has("--strict") { summary.wrong() } else { [] }
-    if wrong.len() > 0 { fail core.Refusal { code: "EVIDENCE_STRICT_FAILED", exit: 1, message: "Brand evidence strict check failed: ${std.text.join(wrong, "; ")}", fixes: wrong } }
+    if wrong.len() > 0 { fail core.Refusal { code: "EVIDENCE_STRICT_FAILED", exit: 1, message: "Brand evidence strict check failed: ${std.text.join(wrong, "; ")}", fixes: core.evidence.repairs(files) } }
     .{ json: std.json.encode(Evidence { source: "brand/", summary, files, strict_passed: true }) }
 }
 

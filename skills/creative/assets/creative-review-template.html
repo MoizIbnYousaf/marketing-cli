@@ -114,7 +114,7 @@
   .fb-actions span { flex: 1; text-align: center; padding: 8px 0; font-size: 13px; font-weight: 600; color: var(--muted); }
 
   .board { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; box-shadow: var(--shadow); margin-bottom: 20px; }
-  .board .frames-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 12px; }
+  .board .frames-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; align-items: start; margin-top: 12px; }
   @media (max-width: 480px) { .board .frames-grid { grid-template-columns: repeat(2, 1fr); } }
   .thumb { border: 0; background: transparent; padding: 0; cursor: pointer; text-align: left; font: inherit; color: inherit; }
   .thumb .box { aspect-ratio: 4/5; border-radius: 9px; overflow: hidden; border: 2px solid transparent; background: #e4e4e7;
@@ -364,11 +364,13 @@ function localImageSource(value) {
 }
 
 // placeholder underneath + image on top; a missing/broken image removes itself → placeholder shows
+// The frame takes the shape of its picture, so nothing of an ad is cut off. 4:5 holds only without one.
+const OWN_SHAPE = "if (this.naturalWidth) this.parentNode.style.aspectRatio = this.naturalWidth + '/' + this.naturalHeight";
 function frameVisual(f, phCls) {
   const ph = `<div class="${phCls}"><div class="plabel">${esc(f.label)}</div><div class="pprompt">${esc(f.prompt || "")}</div></div>`;
   // Only local/relative or data: image sources. Remote URLs are blocked, so the page stays offline and cannot beacon on open.
   const localImg = localImageSource(f.image);
-  const img = localImg ? `<img src="${esc(localImg)}" alt="${esc(f.label)}" onerror="this.remove()" />` : "";
+  const img = localImg ? `<img src="${esc(localImg)}" alt="${esc(f.label)}" onload="${OWN_SHAPE}" onerror="this.remove()" />` : "";
   return ph + img;
 }
 

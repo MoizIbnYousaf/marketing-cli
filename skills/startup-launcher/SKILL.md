@@ -49,7 +49,7 @@ Check before fixing a launch date. Any **no** moves the date or drops this to a 
 - Signup and payment work end-to-end on a phone with a real address.
 - The primary outcome metric is tracked (`conversion-tracking`).
 - There is real proof (a consented customer quote, measured result, or live product demo); otherwise state honestly that it is new (never write "loved by hundreds").
-- The live site and the launch drafts say the same offer. Write `brand/product-truth.md` and run `mktg brand truth check --json`. A pricing page that still says the old beta, or a draft that still asks people to join a closed waitlist, moves the date.
+- The live site and the launch drafts say the same offer. Write `brand/product-truth.md` and run `mktg brand truth check --json`: without the file it says which headings it reads. A pricing page that still says the old beta, or a draft that still asks people to join a closed waitlist, moves the date.
 
 ### 3. Channels (Owned, Rented, Borrowed) & Five Launch Steps
 

@@ -27,7 +27,7 @@ test "a table is written once, a row on each line, and only when something chang
     }
 }
 
-priv fn done(root: str, name: str, input: str) -> Result<std.json.Value, core.Refusal> needs { ground.files.Turns, Fills } fails { std.json.Bad } { let given = ground.js.parse(input)?; try do_move(root, name, given, YOU, false) }
+priv fn done(root: str, name: str, input: str) -> Result<std.json.Value, core.Refusal> needs { ground.files.Turns, Fills, core.site.visit.Web } fails { std.json.Bad } { let given = ground.js.parse(input)?; try do_move(root, name, given, YOU, false) }
 
 test "whoever said no is not found, kept or written to again, however they are written" {
     provide { std.os.Libc, std.sys.Host } {
@@ -119,4 +119,46 @@ test "the price at treg says what may be paid already, and nobody else's does" {
             assert after[0].say.starts_with("Up to $$0.02 at treg. treg was asked this already") && after[1].say == "Free"
         }
     }
+}
+
+/// A company's own site, where no source on this computer can read it.
+const SITE_OF_HARBOR: str = r#"{"pages":{"https://harbor.example/contact":"<title>Harbor</title><p>We bake bread every morning, and we ship it to all of Canada in paper bags.</p><p>Ana Bell answers your letters. She has done so since we opened the shop behind the harbor, and she knows which bread keeps for a week on a boat and which one you should eat on the same day.</p><a href='mailto:hello%40harbor.example'>Write to us</a>","https://harbor.example/app":"<div id=root></div><script>draw()</script>","https://harbor.example/short":"<p>We are closed.</p>"}}"#
+
+priv fn by_agent(root: str, column: str, page: str, quote: str) -> Result<Answered, core.Refusal> needs { ground.files.Turns, Fills, core.site.visit.Web } {
+    try answer(root, ground.js.ours("{\"answers\":[{\"id\":\"harbor.example\",\"column\":\"$column\",\"value\":true,\"url\":\"https://harbor.example/$page\",\"quote\":\"$quote\"}]}"), "claude", false)
+}
+
+test "a page that somebody names is read without Firecrawl too, and an invented sentence is refused" {
+    provide { std.os.Libc, std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("leads-look")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        std.sys.write_text("$root/web.json", SITE_OF_HARBOR)?
+        provide { std.tasks.PoolTasks, core.Place.At(root.clone(), root.clone()), Computer, core.sources.Settings.Of(["MADE_UP_WEB=$root/web.json", "PATH=/nonexistent", "HOME=$root/home", "MKTG_BLOOD_BROWSER=none"]), NoWay, Told.Nobody } {
+            assert done(root, "add", r#"{"companies":[{"name":"Harbor","site":"harbor.example"}]}"#)?.is_ok()
+            assert done(root, "contact", r#"{"id":"harbor.example","name":"Ana Bell","address":"hello@harbor.example","found":"https://harbor.example/contact"}"#)?.is_ok()
+            assert load(root)?.rows[0].contact is .Some(c) && c.address == .Some("hello@harbor.example") && c.found == "https://harbor.example/contact"
+            assert done(root, "contact", r#"{"id":"harbor.example","address":"ana@harbor.example","found":"https://harbor.example/contact"}"#)? is .Err(no) && no.message.contains("is not on that page")
+            assert done(root, "contact", r#"{"id":"harbor.example","address":"ana@harbor.example","found":"https://harbor.example/app"}"#)? is .Err(thin) && thin.message.contains("only come in a browser")
+            assert done(root, "contact", r#"{"id":"harbor.example","address":"ana@harbor.example","found":"https://harbor.example/gone"}"#)? is .Err(gone) && gone.message.contains("could not be read") && gone.message.contains("mktg asked the site itself too")
+
+            let .Ok(asked) = done(root, "column", r#"{"ask":"Do they ship to Canada?"}"#)? else { assert false; return }
+            let column = core.shape.said(asked, "id")
+            assert by_agent(root, column, "contact", "we ship it to all of Canada") is .Ok(sure) && sure.answered == 1 && sure.guesses == 0 && sure.why.is_empty()
+            for page in ["contact", "short"] { assert by_agent(root, column, page, "We grind coffee for the whole town") is .Err(invented) && invented.message.contains("quote is not on https://harbor.example/$page") }
+            // What nobody could look at is no proof, and the answer says so.
+            for (page, says) in [("gone", "did not get the page"), ("app", "only come in a browser")] {
+                assert by_agent(root, column, page, "We grind coffee for the whole town") is .Ok(kept) && kept.guesses == 1 && kept.why.len() == 1 && kept.why[0].contains("answers[0] counts as a guess") && kept.why[0].contains(says)
+            }
+        }
+    }
+}
+
+test "an address in the column of the person is where to write to" {
+    let list = lines_of("company_name,website,contact\nSpruce,spruce.example,info@spruce.example\nHarbor,harbor.example,Ana Bell <ana@harbor.example>\nPier,pier.example,\"bo@pier.example, Bo Reed\"\nQuay,quay.example,Cleo Marsh\nDock,dock.example,see @dock").lines
+    let seen: Vec<str> = ["${l.contact}|${l.email}" for l in list]
+    assert seen == ["|info@spruce.example", "Ana Bell|ana@harbor.example", "Bo Reed|bo@pier.example", "Cleo Marsh|", "see @dock|"]
+    // With a column of its own the other one stays as it is.
+    let both = lines_of("company,contact,email\nHarbor,Ana @ the desk,ana@harbor.example").lines
+    assert both[0].contact == "Ana @ the desk" && both[0].email == "ana@harbor.example"
 }

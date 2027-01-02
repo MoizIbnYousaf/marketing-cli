@@ -67,7 +67,7 @@ What goes public, reaches people, changes an account or costs money needs a yes 
 - What is the person's to do in Studio takes a yes from an agent by the same rule, and Activity shows their words. Five things take none and are only for the person in Studio: connecting an account with a key they type, letting posts go out without asking, a higher monthly limit, saying whether the CMO is right about something it doubts, and what they have seen.
 - Studio in a browser that is not connected refuses every yes, and what only the person may do, with `403 TERMINAL_ONLY` ([`blood/server/browser_policy.blood`](blood/server/browser_policy.blood)). That also covers a message to the CMO. See [A connected browser](#a-connected-browser).
 - `mktg seo`, `mktg aeo` and `mktg leads` spend inside a monthly limit instead. Only the person can raise it, in Studio, and without one nothing paid is asked. It is in `~/.mktg/spending.json`.
-- Scripts inside a skill, such as the Typefully one, are not `mktg` commands and ask for nothing.
+- The Typefully script inside the skill `social-campaign` is not an `mktg` command. It asks in the same way before it publishes, schedules, shares a link or changes a scheduled post, and writes into the same record. Deleting a draft there takes no yes.
 
 ## A connected browser
 
