@@ -5,6 +5,7 @@
 - `Session expired.` → `higgsfield auth login`
 - `Stored credentials are for ... but current environment ...` → `higgsfield auth login` for the current API URL.
 - `Not authenticated.` → first `higgsfield auth login`.
+- `No workspace selected.` → its hint names `hf workspace set`, and version 1.2.5 (21 December 2026) says the same when nobody is signed in. So first `higgsfield auth login`. Only when it comes back after that: `higgsfield workspace list`, then `higgsfield workspace set <id>` with the one the person names.
 
 ## Validation
 
