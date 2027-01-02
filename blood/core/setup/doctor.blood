@@ -12,9 +12,9 @@ pub enum Severity { Info, Warn, Error }
 @derive(std.Json)
 pub struct Check { pub name: str, pub status: Status, @std.Json(omit_empty) pub severity: Option<Severity> = .None, pub detail: str, @std.Json(omit_empty) pub fix: Option<str> = .None }
 
-/// Only some jobs need it, and the job says so when it comes.
+/// Only some jobs need it, and the job says so when it comes. What is optional and not for later has no severity.
 pub fn Check.is_for_later(c: Check) -> bool {
-    if c.status == .Optional { return c.name != "project-setup" }
+    if c.status == .Optional { return c.severity == .Some(.Info) }
     c.status == .Warn && (c.severity == .Some(.Info) || c.name.starts_with("integration-") || c.name.starts_with("catalog-"))
 }
 
@@ -117,7 +117,8 @@ pub fn apps(w: Where, asked: str) -> Vec<Check> needs { core.cleanup.Looking, gr
         }
         match r.state {
             .Ready => c.status = .Pass
-            .Missing => if first && !anywhere { c.status = .Fail } else { c.status = .Optional; c.severity = .Some(.Info) }
+            // An app that gets copies may be left without on purpose. One that could have the plugin is named to the person.
+            .Missing => if first && !anywhere { c.status = .Fail } else { c.status = .Optional; if r.route == .Copy { c.severity = .Some(.Info) } }
             // A patch apart still works together.
             .Behind | .CliBehind => if r.route == .Plugin && !r.far_apart { c.status = .Pass; c.severity = .Some(.Info) }
             .Copies | .Off => {}

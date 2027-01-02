@@ -537,3 +537,23 @@ test "a plugin that Claude Code has for one project counts there, and nowhere el
         }
     }
 }
+
+test "an app without its plugin is named with its command, also when another app has it" {
+    provide { std.sys.Host, core.Mac, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("second-app")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let c = computer(tmp.path())?
+        write("${c.home}/.cursor/plugins/local/marketing-cli/.cursor-plugin/plugin.json", r#"{"name":"marketing-cli","version":"1.0.0"}"#)?
+        for name in ["cmo", "seo"] { write("${c.home}/.cursor/plugins/local/marketing-cli/skills/$name/SKILL.md", "# $name\n")? }
+        ground.files.make_folder("${c.home}/.codex", 0o777)?
+        write("${tmp.path()}/bin/codex", "#!/bin/sh\n")?
+        rights("${tmp.path()}/bin/codex", 0o755)?
+        provide { std.sys.Env.Fixed(shell("${tmp.path()}/bin")?) } {
+            let w = core.doctor.Where { root: tmp.path().clone(), home: c.home.clone(), ours: c.ours.clone(), studio: .None }
+            let checks = core.doctor.apps(w, "auto")
+            let codex = [x.clone() for x in checks if x.detail.starts_with("Codex does not have the plugin")]
+            // Nothing is broken, so it is no failure and no warning. It is not put away with what comes later either.
+            assert codex.len() == 1 && codex[0].status == .Optional && !codex[0].is_for_later() && codex[0].fix is .Some(_)
+        }
+    }
+}
