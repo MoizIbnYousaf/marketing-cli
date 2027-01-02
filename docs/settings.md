@@ -54,6 +54,7 @@ The small commands of `mktg tool` read the keys in [their table](../README.md#to
 | Variable | What it does |
 |---|---|
 | `POSTIZ_API_BASE`, `TYPEFULLY_API_BASE`, `OPENSEO_MCP_URL`, `DATAFORSEO_API_BASE` | Another server for that service, for example your own Postiz |
+| `FIRECRAWL_API_URL` | Your own Firecrawl server. Firecrawl's own command line reads it. Only from your shell |
 | `OPENSEO_MCP_CONFIGURED` | `1`: your agent app is already connected to OpenSEO |
 | `MKTG_STUDIO_BIN`, `MKTG_STUDIO_DISABLE_LOCAL` | Another starter for Studio; `1`: do not use the one in the package |
 | `MKTG_CLI_ROOT`, `MKTG_CLI_PATH` | Which marketing-cli folder Studio and repository checks work with |
@@ -68,8 +69,12 @@ The small commands of `mktg tool` read the keys in [their table](../README.md#to
 
 The file belongs to the project, and you may have cloned that project from somebody. So [`blood/core/files/env.blood`](../blood/core/files/env.blood) takes keys from it and refuses everything that decides how programs run or where your own keys go:
 
-- what starts programs or changes them: `PATH`, `HOME`, `NODE_OPTIONS`, `BUN_OPTIONS`, every name ending in `_BIN` or starting with `LD_`, `DYLD_`, `NPM_CONFIG_`, `GIT_` or `BUN_CONFIG_`
+- what starts programs or changes them: `PATH`, `HOME`, `NODE_OPTIONS`, `BUN_OPTIONS`, every name ending in `_BIN`, `_PATH`, `_DIR`, `_HOME` or `_ROOT`, or starting with `LD_`, `DYLD_`, `NPM_CONFIG_`, `GIT_` or `BUN_CONFIG_`
 - proxies and certificates, such as `HTTPS_PROXY`
 - everything about Studio's token, address, folders and browser, and any yes
-- where a sign-in or a post goes: `MKTG_<PLATFORM>_SERVER`, `MKTG_<PLATFORM>_API`, `MKTG_SIGN_IN_PORT`
-- another server for a service whose key is in your shell. Your key would go to an address the project chose
+- where a sign-in comes back to: `MKTG_SIGN_IN_PORT`
+- every address that a key could go to. That is every name with the word `URL`, `URI`, `ENDPOINT`, `HOST`, `BASE`, `ORIGIN`, `SERVER`, `DOMAIN`, `GATEWAY` or `PROXY` in it, or `_API` at its end, such as `FIRECRAWL_API_URL` or `MKTG_BLUESKY_SERVER`. Your key would go to a server the project chose
+
+Two kinds of address still work there: `GSC_SITE_URL`, which is the site itself, and `POSTIZ_API_BASE`, `TYPEFULLY_API_BASE`, `OPENSEO_MCP_URL` and `DATAFORSEO_API_BASE`, when the key for that service stands in the same file and none is in your shell.
+
+For a server of your own, set its address in your shell. mktg always takes it from there.

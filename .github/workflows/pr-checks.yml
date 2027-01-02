@@ -33,6 +33,7 @@ jobs:
           node scripts/check-hidden-content.mjs
           node scripts/derive-counts.cjs --check
           node scripts/check-package-pack.mjs
+          node scripts/check-privacy.mjs
           node scripts/verify-bundle.mjs --source-only
           bun scripts/check-brand-io.ts
           node scripts/build-grok-bot-template.mjs --check
@@ -42,6 +43,8 @@ jobs:
       - name: Script syntax checks
         run: |
           sh -n install.sh
+          sh -n hooks/session-start.sh
+          sh -n hooks/antigravity.sh
           sh -n scripts/install-linux.sh
           sh -n scripts/check-install-sh-hosted.sh
           sh -n scripts/check-linux-portable.sh

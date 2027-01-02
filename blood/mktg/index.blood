@@ -65,7 +65,7 @@ priv fn query(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } f
     if !c.shared.dry && old != b.index.root_hash { b.index.save(root)? }
 
     let about: Vec<str> = [s.file.clone() for s in core.rank.pages(term, core.known.sections(root))]
-    let skills = core.library.skills(all, core.skills.finder(mktg.place.home(), mktg.place.Package.root()), root)
+    let skills = core.library.skills(all, core.skills.finder_in(mktg.place.home(), mktg.place.Package.root(), root), root)
     let places = core.rank.skills(term, skills)
     for i in 0..std.num.min(3u64, places.len()) {
         let name = skills[places[i].skill].name

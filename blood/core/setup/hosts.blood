@@ -54,6 +54,11 @@ priv fn about(id: str, copies: str) -> Host {
             name: "Cursor", detect: [".cursor"], agents: .Some(".cursor/agents")
             install: ["git clone --depth 1 https://github.com/$REPO $CURSOR"], update: ["git -C $CURSOR fetch --depth 1 origin main", "git -C $CURSOR checkout -B main FETCH_HEAD"]
         }
+        // The same program as the app, and another place for plugins. It lies in `~/.grok/bin`.
+        "grok" => Host {
+            name: "Grok Build (terminal)", detect: [".grok/bin"], get_program: .Some("https://docs.grok.com/build/overview")
+            install: ["grok plugin install https://github.com/$REPO --trust"], update: ["grok plugin update marketing-cli"]
+        }
         "opencode" => Host {
             name: "OpenCode", detect: [".config/opencode"], agents: .Some(".config/opencode/agents")
             // It never looks for a newer `latest` while it has one, not even with --force.
@@ -108,4 +113,11 @@ pub fn of(asked: str, home: str) -> Vec<Host> needs { ground.text.Icu, std.sys.E
 pub fn Host.program(h: Host) -> str { h.install[0].split(" ")[0].clone() }
 
 /// Those that seem to be on this computer.
-pub fn here(home: str) -> Vec<Host> needs { std.sys.Fs } { [h.clone() for h in all() if h.detect.view_of().any({ dir => core.disk.exists("$home/$dir") })] }
+pub fn here(home: str) -> Vec<Host> needs { std.sys.Env, std.sys.Fs } {
+    let out = [h.clone() for h in all() if h.detect.view_of().any({ dir => core.disk.exists("$home/$dir") })]
+    if !out.view_of().any({ h => h.id == "grok" }) { return out }
+    // Grok Build in the terminal and a Grok Bot share `~/.grok`, and it is one of the two. Both read the copies there, so
+    // somebody who has those, and no plugin, has the skills already.
+    let other = if core.plugins.of("grok", home, false).on || !core.disk.exists("$home/.grok/skills/cmo/SKILL.md") { "grok-bot" } else { "grok" }
+    [h.clone() for h in out if h.id != other]
+}

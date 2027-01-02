@@ -116,10 +116,12 @@ pub struct Finder { folders: Vec<str>, plugins: Vec<core.plugins.Plugin>, packag
 pub struct Found { pub installed: bool, pub path: str }
 
 /// Looks each app up once, for every skill that is asked for.
-pub fn finder(home: str, package: str) -> Finder needs { std.sys.Env, std.sys.Fs } {
+pub fn finder(home: str, package: str) -> Finder needs { std.sys.Env, std.sys.Fs } { finder_in(home, package, "") }
+/// The same in a project, which can have a plugin of its own.
+pub fn finder_in(home: str, package: str, project: str) -> Finder needs { std.sys.Env, std.sys.Fs } {
     let folders: Vec<str> = []
     for a in core.plugins.apps() { if !folders.contains("$home/${a.copies}") { folders.push("$home/${a.copies}") } }
-    Finder { folders, plugins: core.plugins.on(home), package: package.clone() }
+    Finder { folders, plugins: core.plugins.on(home, project), package: package.clone() }
 }
 
 pub fn Finder.find(f: Finder, name: str) -> Found needs { std.sys.Fs } {

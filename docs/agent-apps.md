@@ -13,6 +13,7 @@ The last column says what was really tried. Installing was. **No run of the whol
 | Codex | `codex plugin marketplace add MoizIbnYousaf/marketing-cli --sparse .agents --sparse .codex-plugin --sparse skills --sparse assets`<br>`codex plugin add marketing-cli@marketing-cli` | `codex plugin marketplace upgrade marketing-cli`<br>`codex plugin add marketing-cli@marketing-cli` | `codex plugin remove marketing-cli@marketing-cli`<br>`codex plugin marketplace remove marketing-cli` | Codex itself adds, updates and removes it in every CI run |
 | Antigravity | `agy plugin install https://github.com/MoizIbnYousaf/marketing-cli` | `agy plugin install https://github.com/MoizIbnYousaf/marketing-cli` | `agy plugin uninstall marketing-cli` | Antigravity's own program added, updated and removed it in a run by hand. No session was tried, that takes a Google sign-in |
 | Grok Build (formerly Cursor) | `git clone --depth 1 https://github.com/MoizIbnYousaf/marketing-cli ~/.cursor/plugins/local/marketing-cli` | `git -C ~/.cursor/plugins/local/marketing-cli fetch --depth 1 origin main`<br>`git -C ~/.cursor/plugins/local/marketing-cli checkout -B main FETCH_HEAD` | `rm -rf ~/.cursor/plugins/local/marketing-cli` | The files lie where the app documents them. Not tried in the app |
+| Grok Build (terminal) | `grok plugin install https://github.com/MoizIbnYousaf/marketing-cli --trust` | `grok plugin update marketing-cli` | `grok plugin uninstall marketing-cli --confirm` | Grok 2.0.31 itself added it, turned it off and on, and removed it in a run by hand, and listed the 43 skills. No session was tried |
 | OpenCode | `opencode plugin marketing-cli@latest --global` | `rm -rf ~/.cache/opencode/packages/marketing-cli@latest`<br>`opencode plugin marketing-cli@latest --global` | Take `marketing-cli@latest` out of the plugin list in `~/.config/opencode/opencode.jsonc` | OpenCode 1.19 itself added it and listed the skills and commands in a run by hand. No session was tried |
 | Pi | `pi install npm:marketing-cli` | `pi update npm:marketing-cli` | `pi remove npm:marketing-cli` | Prepared, not tried in Pi |
 | Cline | `mktg update --host cline` | `mktg update --host cline` | `mktg cleanup --host cline --uninstall --confirm` | Copying is tested. Not tried in Cline |
@@ -20,7 +21,13 @@ The last column says what was really tried. Installing was. **No run of the whol
 | Grok Bot | `mktg update --host grok-bot` | `mktg update --host grok-bot` | `mktg cleanup --host grok-bot --uninstall --confirm` | Copying is tested. Not tried as a Grok Bot session |
 <!-- apps:end -->
 
-Cursor is called Grok Build now. Its folder is still `~/.cursor`, and `mktg update --host cursor` is still the name `mktg` uses for it. Did you make commits of your own in that folder? Give them a branch before you update: `git -C ~/.cursor/plugins/local/marketing-cli branch mine`.
+Cursor is called Grok Build now, and there are two: the app window and the `grok` command in the terminal. Each has its own place for plugins, so add it in the one you use, or in both. The app window's folder is still `~/.cursor`, and `mktg update --host cursor` is still the name `mktg` uses for it. Did you make commits of your own in that folder? Give them a branch before you update: `git -C ~/.cursor/plugins/local/marketing-cli branch mine`.
+
+With the plugin come the skills, one line about your project when a session starts, and the two servers named in [PRIVACY.md](../PRIVACY.md#your-ai-agent). Not every app gets all of it:
+
+- **Antigravity** gets all three. Its own program finds the 43 skills, the hook and both servers. No session was tried.
+- **Grok Build (terminal)** gets the skills and both servers. It runs the hook too, but does not pass on what a hook says at the start of a session, so your agent hears nothing about your project until you ask. If you have the plugin in Claude Code, Grok shows those skills as well, and you need not add it again.
+- **Grok Build (formerly Cursor)**, the app window, gets the skills only. Add the servers there yourself if you want them.
 
 Did you try marketing-cli in OpenCode before 0.19.1? Then use the two lines under Update, also when OpenCode does not show it yet.
 
@@ -45,12 +52,12 @@ Each of these finds a manifest in the repository. The ones that are not in the t
 |---|---|
 | Claude Code | `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json` |
 | Codex | `.codex-plugin/plugin.json`, `.agents/plugins/marketplace.json` |
-| Antigravity | `.antigravity-plugin/plugin.json` |
+| Antigravity | `.antigravity-plugin/plugin.json`, `mcp_config.json`, `hooks.json` |
 | Grok Build (formerly Cursor) | `.cursor-plugin/plugin.json` |
 | OpenCode | `.opencode/plugins/marketing-cli.js` |
 | Pi, oh-my-pi | `package.json#pi`, `.pi/extensions/marketing-cli.ts`, `.omp-plugin/marketplace.json` |
 | Copilot CLI, Droid, Qwen, MiniMax | `.claude-plugin/plugin.json` |
-| Kimi, Grok, Devin | `.kimi-plugin/plugin.json`, `.grok-plugin/plugin.json`, `.devin-plugin/plugin.json` |
+| Kimi, Grok Build (terminal), Devin | `.kimi-plugin/plugin.json`, `.grok-plugin/plugin.json`, `.devin-plugin/plugin.json` |
 | Grok Bot | `.grok-plugin/plugin.json`, or copies in `~/.grok/skills` from `mktg update --host grok-bot` |
 | Gemini CLI | `gemini-extension.json` |
 | Any other | `plugin.json` in the root |

@@ -75,6 +75,20 @@
       "remove": ["rm -rf ~/.cursor/plugins/local/marketing-cli"]
     },
     {
+      "id": "grok",
+      "name": "Grok Build (terminal)",
+      "route": "plugin",
+      "tried": "Grok 2.0.31 itself added it, turned it off and on, and removed it in a run by hand, and listed the 43 skills. No session was tried",
+      "detect": [".grok/bin"],
+      "copies": ".grok/skills",
+      "agents": null,
+      "alsoReads": [".agents/skills"],
+      "getCommand": "https://docs.grok.com/build/overview",
+      "install": ["grok plugin install https://github.com/MoizIbnYousaf/marketing-cli --trust"],
+      "update": ["grok plugin update marketing-cli"],
+      "remove": ["grok plugin uninstall marketing-cli --confirm"]
+    },
+    {
       "id": "opencode",
       "name": "OpenCode",
       "route": "plugin",

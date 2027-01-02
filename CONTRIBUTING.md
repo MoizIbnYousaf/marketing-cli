@@ -65,6 +65,7 @@ docs/                      Contracts, exit codes, packaging matrix, agent setup 
 plugin.json                Root schema-less plugin manifest
 gemini-extension.json      Gemini CLI extension manifest
 .antigravity-plugin/       Antigravity host manifest
+mcp_config.json, hooks.json  The two servers and the session start for Antigravity, which reads only these names
 .claude-plugin/            Claude Code plugin and marketplace manifests
 .codex-plugin/             Codex plugin manifest
 .agents/                   Codex local marketplace manifest
@@ -73,7 +74,7 @@ gemini-extension.json      Gemini CLI extension manifest
 .opencode/                 OpenCode runtime plugin adapter
 .pi/                       Pi runtime extension adapter
 .kimi-plugin/              Kimi plugin manifest
-.grok-plugin/              Grok plugin manifest. Grok Bot copies skills with `mktg update --host grok-bot`
+.grok-plugin/              Grok plugin manifest, for the terminal. Grok Bot copies skills with `mktg update --host grok-bot`
 .devin-plugin/             Devin plugin manifest
 hooks/                     Host lifecycle hook definitions
 ```
@@ -162,6 +163,7 @@ The [PR checks workflow](.github/workflows/pr-checks.yml) runs on every push to 
    - `node scripts/build-grok-bot-template.mjs --check`
    - `node scripts/validate-grok-bot-template.mjs`
    - `node --test scripts/*.test.mjs` (the clip tests need `ffmpeg`)
+   - `node scripts/check-privacy.mjs`
 2. **Script syntax:**
    - `sh -n install.sh`
    - `sh -n scripts/install-linux.sh`

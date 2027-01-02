@@ -162,11 +162,29 @@ priv fn indexnow(c: mktg.call.Call, word: Option<str>) -> mktg.output.Done needs
         }
         "submit" => {
             let urls = each(c, "--urls")
-            let r = core.seo.indexnow_submit(root, urls, .{ sure: c.has("--confirm"), dry })?
-            if !dry && r.submitted {
+            let asks = c.yes()
+            let sure = c.has("--confirm") || asks.passed is .Some(_)
+            let goes = sure && !dry
+            let r = core.seo.indexnow_submit(root, urls, .{ sure: sure && dry, dry })?
+            if goes {
+                // The same yes as in Studio: for these addresses, and for the services that hear about them.
+                let parts: Map<str, str> = Map.new()
+                parts.insert("pages", std.text.join(r.urls, "\n"))
+                parts.insert("key file", r.key_location.clone())
+                parts.insert("goes to", "Bing, Yandex or Yep, which tell each other")
+                let yes = core.gate.Ask {
+                    place: .Project { root: root.clone() }, subject: "seo indexnow submit", kind: .Sends
+                    say: "Shall I tell the search engines Bing, Yandex and Yep that ${if r.urls.len() == 1 { "this page" } else { "these ${r.urls.len()} pages" }} changed? It is free."
+                    about: ["${r.urls.len()} changed page${if r.urls.len() == 1 { "" } else { "s" }} of ${r.host}, for IndexNow"]
+                }.granted(asks, { => .Ok(core.gate.Seen { leaves: [.{ what: "changed pages of ${r.host}", parts: parts.clone() }] }) })?
+                let sent = try core.seo.indexnow_submit(root, urls, .{ sure: true })
+                yes.came(match sent { .Ok(s) => s.message.clone(), .Err(no) => no.message.clone() })
+                r = sent?
+            }
+            if r.submitted {
                 let _v = (try core.seo.save_indexnow_verified(root, .{ host: r.host.clone(), key_location: r.key_location.clone(), status: "found", message: r.message.clone() })).ok()
             }
-            .{ json: json(r), display: .Some(r.message.clone()), help: if r.needs_confirm is .Some(_) { ["mktg seo indexnow submit --urls ... --confirm --json"] } else { [] } }
+            .{ json: json(r), display: .Some(r.message.clone()), help: if r.needs_confirm is .Some(_) { ["mktg seo indexnow submit --urls ... ${core.gate.WITH_YES} --json"] } else { [] } }
         }
         _ => fail core.invalid("Unknown indexnow action: '$action'", ["Use one of: setup, check, submit"])
     }
