@@ -287,9 +287,13 @@ test "P0: mktg outbox mark-sent binds --url into yes receipt and preserves --url
         assert leaves.len() == 1 && core.shape.said(core.shape.child(leaves[0], "parts"), "at") == live_url
 
         // 2. Passing --input without url alongside --url preserves --url and marks the post sent with that URL.
-        let sent = said(at, ["outbox", "mark-sent", id, "--url", live_url.clone(), "--input", "{\"said\":\"yes it is live on x\"}", "--json"])?
+        // Whose words they are has to be said: nobody is written down as "the owner".
+        let whose = said(at, ["outbox", "mark-sent", id.clone(), "--url", live_url.clone(), "--input", "{\"said\":\"yes it is live on x\"}", "--json"])?
+        assert whose.exit == 2 && whose.code() == "INVALID_ARGS" && core.shape.said(core.shape.child(whose.v, "error"), "message").contains("the name of the person who said yes")
+        let sent = said(at, ["outbox", "mark-sent", id, "--url", live_url.clone(), "--input", "{\"said\":\"yes it is live on x\",\"by\":\"Ana\"}", "--json"])?
         assert sent.exit == 0 && core.shape.said(core.shape.child(sent.v, "post"), "state") == "sent"
         assert core.shape.said(core.shape.child(sent.v, "post"), "url") == live_url
+        assert std.sys.Fs.read_text("$shop/marketing/yes.json")?.contains("\"who\": \"Ana\"")
     }
 }
 

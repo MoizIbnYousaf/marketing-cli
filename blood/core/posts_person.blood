@@ -294,11 +294,11 @@ priv fn Saved.put_back(mut p: Saved, b: Before) {
 
 pub fn remove(id: i64, ask: core.Ask) needs { core.World } fails { core.Refusal } {
     if !(ask.who is .Agent { name: .None }) { let _ = signer(ask)? }
-    let over = core.change<Vec<str>, core.Refusal>(ask.dry) { mut told => take_away(id, mut told)? }?
+    let over = core.change<Vec<str>, core.Refusal>(ask.dry) { mut told => take_away(id, ask, mut told)? }?
     if !ask.dry { let_go_of(over) }
 }
 
-priv fn take_away(id: i64, mut told: core.Told) -> Vec<str> needs { core.World } fails { core.Refusal } {
+priv fn take_away(id: i64, ask: core.Ask, mut told: core.Told) -> Vec<str> needs { core.World } fails { core.Refusal } {
     let p = load(id)?
     if p.status == .Publishing { fail leaving_now() }
     let now = core.now()
@@ -314,5 +314,9 @@ priv fn take_away(id: i64, mut told: core.Told) -> Vec<str> needs { core.World }
     core.requests.go_with(id, mut told)?
     let _ = core.sql.run("DELETE FROM posts WHERE id = ?", [.Int(id)])?
     told.tell(.PostChanged { id })
+    let was_out: Vec<str> = [called(v.platform) for v in p.versions if v.delivery.state == .Sent]
+    let words: Vec<str> = ["${called(v.platform)}${if v.delivery.url is .Some(link) { ", $link" } else { "" }}\n${v.text}" for v in p.versions]
+    let about = "${core.activity.by_whom(ask)} deleted the post \"${p.title}\" and its history${if was_out.len() > 0 { ". It is out on ${std.text.join(was_out, ", ")}, and stays there" } else { "" }}"
+    core.activity.gone(ground.text.first_units(about, 500), .Some(ground.text.first_units(std.text.join(words, "\n\n"), 8_000)), .Some(id), mut told)?
     over
 }

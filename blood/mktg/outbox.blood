@@ -237,20 +237,24 @@ priv fn Order.after_theirs(o: Order, p: core.sending.Post) -> core.next.Step nee
 }
 
 /// The yes that was passed on, and the link to the post. An agent may give both in one `--input`, so that nothing of the
-/// person's words has to be quoted for a shell. Nobody is asked for their name there.
+/// person's words has to be quoted for a shell: `said` with `by`, their name, and `yesTo`, the code of what they saw.
 priv fn person(c: mktg.call.Call, what: str) -> (core.gate.Typed, Option<str>) needs { ground.text.Icu } fails { core.Refusal } {
     let yes = c.yes()
     let flag_url = c.text("--url")
-    if !(what == "retry" || what == "mark-sent" || what == "take-down") || yes.passed is .Some(_) { return (yes, flag_url) }
+    if !(what == "retry" || what == "mark-sent" || what == "take-down") { return (yes, flag_url) }
     let .Some(input) = c.input()? else { return (yes, flag_url) }
     let f = core.fields.of(input)
-    let (said, by, input_url) = (f.text("said", "their own words, as they wrote them"), f.optional_text("by"), f.optional_link("url"))
+    let (input_url, to) = (f.optional_link("url"), f.optional_text("yesTo"))
+    // A yes needs both. Without either, this only asks what to show them.
+    let has_yes = ["said", "by"].any({ name => !(core.shape.child(input, name) is .Null) })
+    let given: Option<core.gate.Passed> = if has_yes { .Some(.{ said: f.text("said", "their own words, as they wrote them"), by: f.text("by", "the name of the person who said yes"), to }) } else { .None }
     let wrong = f.problems()
     if wrong.len() > 0 { fail core.invalid("${std.text.join(wrong, "; ")}.", []) }
     if flag_url is .Some(a) && input_url is .Some(b) && a != b {
         fail core.invalid("--url and --input url disagree", ["Pass one link for the post"])
     }
-    yes.passed = .Some(core.gate.Passed { by: by ?? "the owner", said })
+    // What stands behind the command is the newer one: it came with the refusal of the other.
+    if yes.passed is .None { yes.passed = given }
     (yes, if input_url is .Some(_) { input_url } else { flag_url })
 }
 

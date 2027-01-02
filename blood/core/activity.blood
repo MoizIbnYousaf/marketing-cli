@@ -59,7 +59,7 @@ pub fn passed_on(p: Passed, shown: Vec<core.yes.Leaving>, post: Option<i64>) nee
 
 /// The newest first. An empty word asks for all.
 pub fn list(kind: str, skill: str, limit: i64, offset: i64) -> Vec<Line> needs { core.Place, ground.db.Db, ground.hash.CommonCrypto, std.sys.Fs } fails { core.Refusal } {
-    let sql = "SELECT id, kind, skill, summary, detail, files_changed, meta, created_at FROM activity"
+    let sql = LINES.clone()
     let values: Vec<ground.db.Value> = []
     let rules: Vec<str> = []
     if kind != "" { rules.push("kind = ?"); values.push(core.sql.text(kind)) }
@@ -68,14 +68,14 @@ pub fn list(kind: str, skill: str, limit: i64, offset: i64) -> Vec<Line> needs {
     values.push(.Int(limit))
     values.push(.Int(offset))
     let r = core.sql.rows("$sql ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?", values)?
-    let out: Vec<Line> = []
-    for i in 0..r.rows.len() {
-        out.push((Line {
-            id: r.int(i, "id"), kind: r.text(i, "kind"), skill: r.maybe(i, "skill"), summary: r.text(i, "summary"), detail: r.maybe(i, "detail")
-            files_changed: ground.js.or_none(r.maybe(i, "files_changed") ?? "[]") ?? ground.js.list([]), meta: ground.js.or_null(r.maybe(i, "meta") ?? "null"), created_at: r.text(i, "created_at")
-        }).opened())
-    }
-    out
+    [line_of(r, i) for i in 0..r.rows.len()]
+}
+const LINES: str = "SELECT id, kind, skill, summary, detail, files_changed, meta, created_at FROM activity"
+priv fn line_of(r: ground.db.Rows, i: u64) -> Line needs { core.Place, ground.hash.CommonCrypto, std.sys.Fs } {
+    (Line {
+        id: r.int(i, "id"), kind: r.text(i, "kind"), skill: r.maybe(i, "skill"), summary: r.text(i, "summary"), detail: r.maybe(i, "detail")
+        files_changed: ground.js.or_none(r.maybe(i, "files_changed") ?? "[]") ?? ground.js.list([]), meta: ground.js.or_null(r.maybe(i, "meta") ?? "null"), created_at: r.text(i, "created_at")
+    }).opened()
 }
 
 /// `line`: its number and its time are given here.
@@ -100,14 +100,35 @@ fn recorded(line: Line, mut told: core.Told) -> Line needs { core.World } fails 
 /// this down: then only the Activity page misses a line.
 pub fn note(line: Line) needs { core.World } { let _ = (try log(line, false)).ok() }
 
-pub fn remove(id: i64, dry: bool) needs { core.World } fails { core.Refusal } {
-    core.change<(), core.Refusal>(dry) { mut told =>
-        if core.sql.rows("SELECT id FROM activity WHERE id = ?", [.Int(id)])?.rows.len() == 0 {
-            fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "activity row $id does not exist", fixes: ["GET /api/activity to list valid ids"] }
-        }
+/// A line that an agent takes away leaves one that says so. What the person said yes to and what was deleted stays: that
+/// they can read it later is what it is for.
+pub fn remove(id: i64, ask: core.Ask) needs { core.World } fails { core.Refusal } {
+    // No line changes once it is written, so it is read before.
+    let r = core.sql.rows("$LINES WHERE id = ?", [.Int(id)])?
+    if r.rows.len() == 0 {
+        fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "activity row $id does not exist", fixes: ["GET /api/activity to list valid ids"] }
+    }
+    let line = line_of(r, 0)
+    if ask.who != .Person && (line.yes is .Some(_) || core.shape.yes(line.meta, DELETED)) {
+        fail core.conflict("Line $id says ${if line.yes is .Some(_) { "what the person said yes to" } else { "what was deleted" }}, so it stays", "When something about it is not right, write another line with the action activity.log")
+    }
+    core.change<(), core.Refusal>(ask.dry) { mut told =>
         let _ = core.sql.run("DELETE FROM activity WHERE id = ?", [.Int(id)])?
         told.tell(.ActivityDeleted { id })
+        if ask.who != .Person { gone("${by_whom(ask)} took a line out of the activity: \"${ground.text.first_units(line.summary, 300)}\"", line.detail.clone(), .None, mut told)? }
     }?
+}
+const DELETED: str = "deleted"
+/// Something is deleted for good. `detail`: what there was to see of it.
+fn gone(move summary: str, move detail: Option<str>, post: Option<i64>, mut told: core.Told) needs { core.World } fails { core.Refusal } {
+    let meta = std.json.object()
+    meta.push(DELETED, .Bool { value: true })
+    if post is .Some(id) { meta.push("postId", ground.js.of(id)) }
+    let _ = recorded(.{ kind: "custom", summary, detail, files_changed: ground.js.list([]), meta: meta.finish() }, mut told)?
+}
+/// Who asks, at the start of a line.
+fn by_whom(ask: core.Ask) -> str {
+    match ask.who { .Person => "You", .Agent { name } => name.clone() ?? "An agent that did not say its name", .PassedOn { agent, .. } => agent.clone() }
 }
 
 priv fn given(v: std.json.Value) -> ground.db.Value { if v is .Null { .Null } else { .Text(ground.js.compact(v)) } }
