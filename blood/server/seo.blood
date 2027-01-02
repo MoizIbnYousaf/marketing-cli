@@ -106,15 +106,27 @@ fn check(job: CheckJob) needs { Works } {
 /// What the person turned on, when it is a week old. The places are looked up only when their price fits the limit.
 fn weekly() needs { Works } fails { core.Refusal } {
     let due = core.seo.due(core.Place.root())?
-    if due.site is .Some(p) && Check.begin(CheckJob { plan: p }) { if Check.take() is .Some(job) { check(job) } }
+    if due.site is .Some(p) && Check.begin(CheckJob { plan: p }) {
+        if Check.take() is .Some(job) { check(job) }
+        if Check.trouble() is .Some(why) { missed(core.seo.MISSED_SITE, why)? }
+    }
     if due.places {
         let from = std.sys.Clock.wall().ns
         defer server.turns.Turns.wrote(from)
-        match core.seo.check_places(core.Place.root())? {
-            .Got(_) => changed()
-            .No(no) => std.sys.Stdio.eprintln("Your places were not looked up this week: ${no.say}")
+        let looked = try core.seo.check_places(core.Place.root())
+        match looked {
+            .Ok(.Got(_)) => changed()
+            .Ok(.No(no)) => missed(core.seo.MISSED_PLACES, no.say)?
+            .Err(r) => missed(core.seo.MISSED_PLACES, core.project.reason(r))?
         }
     }
+}
+/// The page and the brief say it, or nobody would know that a week is missing.
+fn missed(what: core.seo.Shelf, why: str) needs { Works } fails { core.Refusal } {
+    let from = std.sys.Clock.wall().ns
+    defer server.turns.Turns.wrote(from)
+    what.missed(core.Place.root(), why)?
+    changed()
 }
 
 // --- What is kept in .seo/

@@ -106,6 +106,9 @@ pub fn seo_goes_on(s: Studio, mut v: ui.View<Msg>, now: Seo, room: f32) {
             progress(mut v, look, "Pages read", far.read, std.f64.max(std.f64.max(far.of, far.read), 1.0), room - 38.0)
         }
     } else if now.trouble is .Some(why) { notice(mut v, "trouble", [Bit { text: "The site was not checked. ${ended(why)}", ink: look.bad }], room) }
+    // A check that failed a moment ago says the same of the site.
+    let shown = [m.clone() for m in now.missed if now.trouble is .None || !m.starts_with("Your site")]
+    if now.checking is .None && !shown.is_empty() { notice(mut v, "missed", [Bit { text: std.text.join([ended(m) for m in shown], " "), ink: look.bad }], room) }
 }
 
 priv fn searches_part(s: Studio, mut v: ui.View<Msg>, now: Seo, room: f32) {

@@ -85,6 +85,7 @@ pub fn area(root: str) -> core.areas.Area needs { Reads } fails { core.Refusal }
         said.push(f.what)
     }
     if step is .Some(s) && next_steps.len() < 3 { next_steps.push(s.clone()) }
+    said.append_cloned(k.missed)
     said.push(k.better.say.clone())
     if k.better.why != "" { said.push(k.better.why.clone()) }
     let now = if k.site is .None { "Nothing is measured yet. Checking a site is free, and so is a place on Google Maps for whoever has none." } else { std.text.join(["$s." for s in said], " ") }

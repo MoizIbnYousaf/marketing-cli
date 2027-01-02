@@ -1,0 +1,27 @@
+/// The weekly look that did not happen, and why. Studio makes it while nobody looks, so the reason is kept until the next
+/// one works, and the page, the brief and `mktg seo` all say it.
+namespace core.seo
+
+@derive(std.Json)
+pub struct Missed { pub at: str, pub why: str }
+
+/// The newest reason is enough.
+pub const MISSED_PLACES: Shelf = .{ folder: ".seo/missed", name: "missed-places", most: 1 }
+pub const MISSED_SITE: Shelf = .{ folder: ".seo/missed", name: "missed-site", most: 1 }
+
+pub fn Shelf.missed(s: Shelf, root: str, why: str) needs { std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let at = core.now()
+    s.put(root, at, ground.js.of(Missed { at: at.clone(), why: why.clone() }))?
+}
+
+/// What a person reads. `site`, `places`: when each was last looked at, and a look that worked ends the matter.
+fn missed_in(root: str, site: Option<str>, places: Option<str>) -> Vec<str> needs { std.sys.Clock, std.sys.Fs } {
+    let out: Vec<str> = []
+    for (shelf, worked, what) in [(MISSED_SITE, site.clone(), "Your site was not read"), (MISSED_PLACES, places.clone(), "Your places were not looked up")] {
+        let last: Option<Missed> = shelf.last<Missed>(root) catch { core.Refusal { .. } => .None }
+        let .Some(m) = last else { continue }
+        if worked is .Some(at) && at >= m.at { continue }
+        out.push("$what on ${core.days.said(m.at)}: ${ground.text.without_end(m.why, ".")}")
+    }
+    out
+}

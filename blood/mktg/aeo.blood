@@ -195,6 +195,7 @@ priv fn ask(c: mktg.call.Call, now: core.aeo.Now) -> mktg.output.Done needs { mk
     if c.has("--limit") { fail core.invalid("--limit goes with --own. What is paid has a limit for each month instead, which the person sets in ${core.spending.WHERE_LIMITS}", ["mktg aeo ask --own claude --limit 5 --dry-run --json", ASK_PRICE.clone()]) }
     let yes = core.aeo.Approved { most: if c.text("--most") is .Some(sums) { core.aeo.approved_from(sums)? } else { Map.new() }, check: c.text("--check") }
     let plan = core.aeo.plan_ask(now.program, s, now.runs, now.today, only, c.has("--top"))?
+    if c.has("--due") && now.is_cut_short() && !plan.can_ask() { return saved(c, "The weekly check has asked what can be asked from here. ${core.say.count(now.left, "answer is", "answers are")} still missing${if plan.list.say.is_empty() { "" } else { ". ${plan.list.say}" }}", now) }
     let go_on = "mktg aeo ask${asked_for(c, only)} --confirm ${plan.list.yes()} --json"
     if c.shared.dry { return .{ json: json(plan.list), help: if plan.can_ask() { [go_on] } else { nobody_to_ask(now, only, plan.list.prices)? } } }
     if plan.list.left == 0 { fail core.growth.NotNow { why: "There is nothing left to ask here in the check of ${plan.list.check}" } }

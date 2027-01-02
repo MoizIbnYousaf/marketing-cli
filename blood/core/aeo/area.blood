@@ -50,7 +50,13 @@ fn Now.numbers(n: Now) -> Vec<core.areas.AreaNumber> {
     out
 }
 
+/// With what is missing, or a check that was cut short looks like a whole one.
 priv fn Now.stands(n: Now, next: Next) -> str {
+    let said = n.says(next)
+    if n.left == 0 || said.contains(" has asked ") { return said }
+    if n.last is .Some(last) { "$said ${n.has_asked(last)}" } else { said }
+}
+priv fn Now.says(n: Now, next: Next) -> str {
     let .Some(score) = n.score else { return n.not_asked(next) }
     if score.answered == 0 { return n.not_asked(next) }
     let you = score.you

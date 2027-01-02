@@ -87,7 +87,8 @@ fn weekly() needs { Works } fails { core.Refusal } {
     if !n.is_due() { return }
     let .Some(setup) = n.program.agreed.clone() else { return }
     let plan = core.aeo.plan_ask(n.program, setup, n.runs, n.today, .None)?
-    if !plan.can_ask() { return not_asked(plan.list.say) }
+    // What nobody here can ask stays open in a check that is made, and the page says how many.
+    if !plan.can_ask() { return if n.is_cut_short() { () } else { not_asked(plan.list.say) } }
     if Round.begin(.Ask { plan, setup }) { changed() }
 }
 /// The page says it, or nobody would know that a week is missing. What goes on already is not stopped by it.

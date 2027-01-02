@@ -225,6 +225,7 @@ priv fn overview(root: str) -> mktg.output.Done needs { server.table.Inside, Out
     let steps = core.areas.next_steps(root, mktg.place.home(), .Some("seo"))
     let k = l.kept
     let out: Vec<str> = [k.site.clone() ?? "No site yet", if k.better.why == "" { k.better.say.clone() } else { "${k.better.say}. ${k.better.why}" }]
+    out.append_cloned(k.missed)
     if k.regressions.len() > 0 { out.push("\nRegressions\n${rows(["  [${r.severity}] ${r.kind}: ${r.summary}" for r in k.regressions])}") }
     if k.alerts.len() > 0 { out.push("\nSearch alerts\n${rows(["  [${a.state}] ${a.kind}: ${a.summary}" for a in k.alerts])}") }
     if steps.get_view(0) is .Some(top) { out.push("\nNext: ${top.ask}\n  ${top.why}") }

@@ -132,6 +132,8 @@ pub struct Kept {
     pub searches: Vec<str>
     pub others: Vec<str>
     pub weekly: bool
+    /// What the weekly look did not find out, and why.
+    @std.Json(omit_empty) pub missed: Vec<str> = []
     pub health: Option<Health>
     pub found: Option<Found>
     pub near: Vec<FoundRow>
@@ -594,6 +596,7 @@ priv fn look_with(root: str, s: Settings, price: Price) -> Look needs { Reads } 
     let idea_notes = partial_notes(ideas)
     let k = Kept {
         site: s.site.clone(), country: s.country.clone(), country_from: s.country_from.clone(), searches: s.searches.clone(), others: s.others.clone(), weekly: s.weekly
+        missed: if s.weekly { missed_in(root, if health is .Some(h) { .Some(h.at.clone()) } else { .None }, if all_places.get_view(0) is .Some(p) { .Some(p.at.clone()) } else { .None }) } else { [] }
         health: health.clone(), found: found.clone(), near, places: followed(all_places.clone(), s.searches), ideas, idea_notes, links: last, links_before
         sides: OTHERS.last<Sides>(root)?, planned: core.proposals.planned_from(g, "seo"), better: .{ state: "none", say: "", why: "", days: .None }, next: .None
         pages: pages_from_health(health, scoped, rendered)
