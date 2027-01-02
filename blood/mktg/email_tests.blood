@@ -1,0 +1,18 @@
+/// `mktg email` as an agent calls it.
+namespace mktg.shell
+
+test "a newsletter for Resend passes the check as send-email tells people to write it" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("email-fields")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let a = tmp.path().clone()
+        std.sys.Fs.make_dir_all("$a/shop")?
+        ground.files.write_whole("$a/shop/march.html", "<p>Hi {{{contact.first_name|there}}}, the March menu is here.</p><p><a href=\"{{{RESEND_UNSUBSCRIBE_URL}}}\">Unsubscribe</a></p>")?
+        let fine = said(a, ["email", "qa", "--file", "march.html", "--json"])?
+        assert fine.exit == 0 && core.shape.yes(fine.v, "ok") && core.shape.texts(fine.v, "warnings")[0].contains("{{{RESEND_UNSUBSCRIBE_URL}}}")
+        ground.files.write_whole("$a/shop/receipt.html", "<p>{{{CUSTOMER}}}, you paid {{{TOTAL}}}.</p><footer>12 Quay Street, Bristol</footer>")?
+        let named = ["email", "qa", "receipt.html", "--service-fields", "CUSTOMER, TOTAL", "--json"]
+        assert said(a, ["email", "qa", "receipt.html", "--json"])?.code() == "EMAIL_QA_FAILED" && said(a, named)?.exit == 0
+        assert said(a, ["email", "qa", "receipt.html", "--service-fields", "CUSTOMER", "--json"])?.code() == "EMAIL_QA_FAILED"
+    }
+}

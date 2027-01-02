@@ -133,9 +133,10 @@ struct Checked { source: str, ok: bool, errors: Vec<str>, warnings: Vec<str>, cl
 
 priv fn qa(c: mktg.call.Call) -> mktg.output.Done needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Fs } fails { core.Refusal } {
     let root = c.shared.cwd
-    let e = the_email(c, "Usage: mktg email qa <file|slug> [--reader-state <json|file>] --json")?
+    let e = the_email(c, "Usage: mktg email qa <file|slug> [--reader-state <json|file>] [--service-fields <names>] --json")?
     let forbidden = core.lint.forbidden(root)?
     let checks = e.check()
+    if given(c, "--service-fields") is .Some(names) { checks.filled_in([ground.text.trim(n) for n in names.split(",")]) }
     let words = core.email_html.plain(e.html)
     let errors = checks.errors()
     let reader = Reader { provided: false, missing_fields: [], unverified_past_tense: [] }
