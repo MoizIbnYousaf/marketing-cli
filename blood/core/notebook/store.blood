@@ -19,7 +19,8 @@ pub fn put_off(root: str) -> ground.by_name.ByName<core.areas.Later> needs { gro
         let .Some(a) = p.answers.lookup(one.part) else { continue }
         let .Some(until) = a.until else { continue }
         if a.choice != .Later || !core.days.is_after(until, core.days.today()) { continue }
-        for area in areas_of(one) { out.insert(area.clone(), .{ why: core.say.one_line(a.said.clone() ?? "", 160), until: until.clone() }) }
+        let why = core.say.one_line(a.said.clone() ?? "", 160)
+        for area in areas_of(one) { out.insert(area.clone(), .{ why: why.clone(), until: until.clone() }) }
     }
     out
 }
