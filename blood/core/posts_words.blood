@@ -30,7 +30,7 @@ pub fn called(id: str) -> str {
     }
 }
 
-priv fn first_big(s: str) -> str {
+fn first_big(s: str) -> str {
     let cut = std.text.floor_char_boundary(s, 1)
     if cut == 0 { s.clone() } else { "${s[0..cut].upper()}${s[cut..s.len()]}" }
 }

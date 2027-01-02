@@ -49,6 +49,10 @@ A hit is an error: exit 1 with `error.code` `LINT_FAILED`. Each of `error.sugges
 
 The same file is read by `mktg lint campaign`, `mktg email qa`, `mktg ad check`, and finished `mktg grow` work, because those checks use the same forbidden list.
 
+## Posts and campaigns
+
+A post in Studio and an item of `mktg publish` get the same look at four things: words ruled out with `mktg grow avoid`, the Claims Blacklist, this file, and customer counts or results without a source. A hit refuses nothing, because it may be what the person wants to say. It always asks them, also where a rule or a standing yes would have let it go, and it stands beside the question: `careful` in `versions[]` of a post and in `error.yes.leaves`, and a line in the `warnings` of `mktg publish --dry-run`.
+
 ## Pictures and films
 
 ```bash

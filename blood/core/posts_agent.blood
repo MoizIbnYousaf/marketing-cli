@@ -6,7 +6,7 @@
 namespace core.posts
 
 pub fn create(input: New, dry: bool) -> Post needs { core.World } fails { core.Refusal } {
-    core.change<Post, core.Refusal>(dry) { mut told => write(input, mut told)? }?
+    core.change<Post, core.Refusal>(dry) { mut told => write(input, mut told)? }?.beside(look_at(core.Place.root()))
 }
 
 fn write(input: New, mut told: core.Told) -> Post needs { core.World } fails { core.Refusal } {
@@ -160,7 +160,7 @@ pub fn update(id: i64, input: Update, dry: bool) -> Post needs { core.Asks } fai
         (p.shown(core.now())?, over)
     } }?
     if !dry { let_go_of(over) }
-    post
+    post.beside(look_at(core.Place.root()))
 }
 
 /// What the change would make of it.
@@ -335,9 +335,12 @@ const WITHOUT_A_DATE: str = "it has no date"
 const TOO_LATE: str = "its time has passed"
 const FULL: str = "that day already has as many as you let go out by themselves"
 
-/// Why the person must still look, although every platform is on auto.
-priv fn Saved.why_ask(p: Saved, because: Option<str>) -> Option<str> needs { core.World } fails { core.Refusal } {
-    if because is .Some(why) && !why.is_empty() { return .Some(why.clone()) }
+/// Why the person must still look, although every platform is on auto. `found`: see [[Saved.finds_all]].
+priv fn Saved.why_ask(p: Saved, because: Option<str>, found: Vec<str>) -> Option<str> needs { core.World } fails { core.Refusal } {
+    let named: Vec<str> = if because is .Some(why) && !why.is_empty() { [ground.text.without_end(why, ".")] } else { [] }
+    named.append_cloned(found)
+    named.append_cloned(core.doubts.against(p)?)
+    if named.len() > 0 { return .Some(in_a_line(named)) }
     let public = p.versions.any({ v => v.platform == "youtube" })
     if public && names_a_price(p.title) { return .Some(WITH_A_PRICE) }
     for v in p.versions { if names_a_price(v.text) || names_a_price(words_in(v.options)) { return .Some(WITH_A_PRICE) } }
@@ -355,10 +358,12 @@ pub fn ready(id: i64, agent: str, message: Option<str>, because: Option<str>, dr
     core.agents.may_sign(agent)?
     let seen = load(id)?
     if !seen.versions.any({ v => v.is_leaving() }) && !seen.already_approved()? { fits(seen, "Change it with PATCH /api/posts/$id, then mark it ready again")? }
-    core.change<Post, core.Refusal>(dry) { mut told => mark_ready(id, seen.rev, agent, message, because, mut told)? }?
+    let look = look_at(core.Place.root())
+    let found = seen.finds_all(look)
+    core.change<Post, core.Refusal>(dry) { mut told => mark_ready(id, seen.rev, agent, message, because, found, mut told)? }?.beside(look)
 }
 
-priv fn mark_ready(id: i64, seen: i64, agent: str, message: Option<str>, because: Option<str>, mut told: core.Told) -> Post needs { core.World } fails { core.Refusal } {
+priv fn mark_ready(id: i64, seen: i64, agent: str, message: Option<str>, because: Option<str>, found: Vec<str>, mut told: core.Told) -> Post needs { core.World } fails { core.Refusal } {
     let p = still(id, seen, agent)?
     if p.all_left() || p.versions.any({ v => v.is_leaving() }) { fail p.left_for_agent(core.now()) }
     if p.already_approved()? { return p.shown(core.now())? }
@@ -375,7 +380,7 @@ priv fn mark_ready(id: i64, seen: i64, agent: str, message: Option<str>, because
         if rule.mode == .Auto && rule.per_day is .Some(n) { allowed.push("${called(v.platform)} (up to $n a day)") }
     }
     let auto = allowed.len() == here.len()
-    let why = if auto { p.why_ask(because)? } else { because.clone() }
+    let why = if auto { p.why_ask(because, found)? } else { because.clone() }
     p.agent = agent.clone()
     p.say = message.clone()
     p.undo = .None

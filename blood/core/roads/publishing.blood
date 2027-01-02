@@ -117,6 +117,28 @@ priv fn media_of(item: core.roads.Item) -> Vec<str> {
     out
 }
 
+/// Settings that say where an item goes, when, and with which files. Any other may be words that somebody reads.
+const NO_WORDS: [str; 21] = [
+    "from", "to", "cc", "bcc", "reply_to", "platforms", "providers", "account", "publish_at", "plan_at", "date", "mediaPath", "mediaPaths", "media_paths"
+    "mediaUrl", "mediaUrls", "media_ids", "part_media_ids", "part_media_paths", "social_set_id", "filename"
+]
+/// What the person ruled out and what nobody can prove, in all that people would read of an item.
+priv fn finds(look: core.posts.Look, road: str, item: core.roads.Item) -> Vec<str> needs { ground.text.Icu } {
+    let words: Vec<str> = [if road == "resend" { core.readable.text("mail.html", item.content) } else { item.content.clone() }]
+    for name in core.shape.names(item.metadata) { if !NO_WORDS.any({ n => n == name }) { words.append_move(texts_in(core.shape.child(item.metadata, name))) } }
+    look.finds(std.text.join(words, "\n"))
+}
+priv fn Campaign.careful(c: Campaign) -> Vec<str> needs { ground.text.Icu, std.sys.Fs } {
+    let (out, look): (Vec<str>, core.posts.Look) = ([], core.posts.look_at(c.root))
+    for g in c.groups {
+        for i in 0..g.entries.len() {
+            let found = finds(look, g.road, g.entries[i].item)
+            if found.len() > 0 { out.push("Item $i (${g.road}): ${core.posts.in_a_line(found)}.${if leaves(g.road) { " The person is asked about it, also where they said yes beforehand." } else { "" }}") }
+        }
+    }
+    out
+}
+
 /// Gaps in an email that are worth reading before it goes. They never hold it up.
 priv fn Campaign.gaps(c: Campaign) -> Vec<str> {
     let out: Vec<str> = []
@@ -205,6 +227,7 @@ priv fn Campaign.run(c: Campaign, confirm: bool, asked: [core.roads.Result], tel
     let out = Report { campaign: c.name.clone(), adapters: [], total_items: 0, published: 0, drafts: 0, queued_local: 0, written_files: 0, failed: 0, dry_run: !confirm, warnings: c.paths() }
     for w in c.gaps() { out.warnings.push(w.clone()) }
     for w in c.credits() { out.warnings.push(w.clone()) }
+    for w in c.careful() { out.warnings.push(w.clone()) }
     if !confirm { out.preview = .Some(c.shown()) }
     for g in c.groups {
         let was: Option<core.roads.Result> = .None
@@ -266,6 +289,7 @@ priv fn Campaign.seen(c: Campaign, plans: [core.roads.Result]) -> core.gate.Seen
     let out: Vec<core.yes.Leaving> = []
     let (places, words): (Vec<str>, Vec<str>) = ([], [])
     let files: Vec<str> = if c.file is .Some(f) { [f.clone()] } else { [] }
+    let look = core.posts.look_at(c.root)
     for g in c.groups {
         if !leaves(g.road) { continue }
         for p in plans {
@@ -280,7 +304,10 @@ priv fn Campaign.seen(c: Campaign, plans: [core.roads.Result]) -> core.gate.Seen
                 if t.is_there() { continue }
                 // The person sends it everywhere themselves.
                 if g.road == "direct" && yours.len() == to.len() { continue }
-                out.push(c.leaving(g.road, item, t)?)
+                let one = c.leaving(g.road, item, t)?
+                let found = finds(look, g.road, item)
+                if found.len() > 0 { one.parts.insert(core.gate.CAREFUL.clone(), core.posts.in_a_line(core.posts.as_sentences(found))) }
+                out.push(one)
             }
         }
     }

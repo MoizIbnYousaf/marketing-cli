@@ -130,6 +130,26 @@ test "resend emails never allow standing yes and external metadata paths are ign
     }
 }
 
+test "what the person ruled out is said before a campaign leaves, and no yes from beforehand holds for it" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, std.tasks.Tasks = std.tasks.PoolTasks, Post.Office, Shore } {
+        let tmp = std.r#test.TempDir.with_prefix("publishing-careful")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        ground.files.write_whole("$root/marketing/growth.json", "{\"version\":1,\"business\":{\"neverSay\":[\"blazing fast\"]},\"readings\":[],\"moves\":[]}")?
+        let _ = core.accounts.save("$root/home", "bluesky", .{ id: "bluesky:1", name: "@harbor.example", keys: Map.new() })?
+        provide { core.calls.Kept, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "$root/home"), ("MKTG_STANDING_YES", "Ana: bluesky, 3 a day"), ("STUDIO_PORT", "9")])?) } {
+            for (words, asks) in [("Our tea is blazing fast", true), ("Our tea is hot", false)] {
+                let c = read(root, "{\"name\":\"tea\",\"items\":[{\"adapter\":\"direct\",\"content\":\"$words\",\"metadata\":{\"platforms\":[\"bluesky\"],\"publish_at\":\"now\"}}]}")?
+                assert c.dry({ _, _ => () }).warnings.any({ w => w.contains("blazing fast") }) == asks
+                match try c.send(alone(), { _, _ => () }) {
+                    .Ok(went) => { assert !asks && went.failed == 0 }
+                    .Err(no) => { assert asks && no.code == "NEEDS_YES" && no.yes is .Some(needed) && needed.say.contains("blazing fast") }
+                }
+            }
+        }
+    }
+}
+
 test "without a register a campaign goes on and says what nobody cleared" {
     provide { std.os.Libc, std.sys.Host, core.Mac, std.tasks.Tasks = std.tasks.PoolTasks, Post.Office, Shore } {
         let tmp = std.r#test.TempDir.with_prefix("publishing-rights")?

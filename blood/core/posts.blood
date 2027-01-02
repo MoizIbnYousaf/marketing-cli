@@ -55,6 +55,9 @@ pub struct Version {
     pub notes: Vec<str>
     /// What readers know from AI, as it stands in the text: see [[core.Stock]].
     pub stock: Vec<str>
+    /// What only the person can let stand, in sentences for them: see [[Look]]. In the answers of `create`, `update` and
+    /// `ready`, and in every post that waits for the person.
+    pub careful: Vec<str> = []
     /// "agent" or "you".
     pub edited_by: str
     pub updated_at: str
@@ -214,7 +217,8 @@ pub struct NotOut { pub platform: str, pub at: str }
 
 // --- Reading
 
-pub fn list(f: Filter) -> Vec<Post> needs { core.World } fails { core.Refusal } {
+pub fn list(f: Filter) -> Vec<Post> needs { core.World } fails { core.Refusal } { with_care(listed(f)?) }
+priv fn listed(f: Filter) -> Vec<Post> needs { core.World } fails { core.Refusal } {
     let now = core.now()
     // One reading of the posts, their versions and the rules: none is newer than another, and SQLite opens it once.
     core.sql.script("BEGIN")?
@@ -224,7 +228,9 @@ pub fn list(f: Filter) -> Vec<Post> needs { core.World } fails { core.Refusal } 
     out
 }
 
-pub fn read(id: i64) -> (Post, Vec<Entry>) needs { core.World } fails { core.Refusal } { (load(id)?.shown(core.now())?, history(id)?) }
+pub fn read(id: i64) -> (Post, Vec<Entry>) needs { core.World } fails { core.Refusal } {
+    (load(id)?.shown(core.now())?.with_care(), history(id)?)
+}
 
 // What an agent does with a post is in `posts_agent.blood`, what the person does in `posts_person.blood`, and
 // what the outbox or a service has a part in, in `posts_again.blood`.
