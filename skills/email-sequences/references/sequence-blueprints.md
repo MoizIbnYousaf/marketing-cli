@@ -2,7 +2,7 @@
 
 The days are a start, not a rule. Where the service can see what somebody did, let that start the email. **Skip** says when an email is left out.
 
-## Welcome Sequence (5-7 emails)
+## Welcome Sequence (3 to 6 emails)
 
 For people who signed up to the list. Five fit most businesses. Three are enough when there is little to tell.
 
@@ -14,9 +14,9 @@ For people who signed up to the list. Five fit most businesses. Three are enough
 | 8 | Somebody like them, before and after, with their name and their yes | no real example yet |
 | 12 | What you sell, for whom it is right, for whom it is not, the price | they bought |
 
-Then the newsletter, or silence. A sixth and seventh only when there are two more questions that people really ask before they buy.
+Then the newsletter, or silence. A sixth only when there is one more question that people really ask before they buy.
 
-## Onboarding Sequence (5-7 emails)
+## Onboarding Sequence (3 to 6 emails)
 
 For people who started to use the product or whose order arrived. First ask the owner: **what did the customers who stayed do in the first days, that the others did not?** That is the goal, and each email takes away what stands in front of it.
 

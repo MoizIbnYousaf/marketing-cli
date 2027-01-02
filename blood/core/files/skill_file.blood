@@ -11,14 +11,28 @@ pub struct Head {
     pub triggers: Option<Vec<str>>
 }
 
-/// `.None` when there is no head, or one without a name or a description.
-pub fn head(content: str) -> Option<Head> {
+priv fn front(content: str) -> Option<ground.front.Head> {
     let read = ground.front.read(content)
-    let .Some(h) = if read is .None { ground.front.read(quoted(content)) } else { read } else { return .None }
+    if read is .None { ground.front.read(quoted(content)) } else { read }
+}
+
+/// `.None` when there is no head, or one without a name or a description. [[why_none]] says which.
+pub fn head(content: str) -> Option<Head> {
+    let .Some(h) = front(content) else { return .None }
     let name = h.text("name") ?? ""
     let description = h.text("description") ?? ""
     if name == "" || description == "" { return .None }
     .Some(Head { name, description, category: h.text("category"), tier: h.text("tier"), reads: h.texts("reads"), writes: h.texts("writes"), triggers: h.texts("triggers") })
+}
+
+/// The fields that [[head]] needs and did not find. `.None` when there is nothing to look in.
+priv fn missing(content: str) -> Option<Vec<str>> {
+    let .Some(h) = front(content) else { return .None }
+    .Some([n.clone() for n in ["name", "description"] if (h.text(n) ?? "") == ""])
+}
+/// Why [[head]] found none, in words.
+pub fn why_none(content: str) -> str {
+    if missing(content) is .Some(fields) { "The frontmatter has no ${std.text.join(fields, " and no ")}" } else { "No valid frontmatter found" }
 }
 
 /// What a line of a head belongs to.
@@ -82,8 +96,10 @@ const MOST_LINES: u64 = 500
 pub fn validate(content: str) -> Validation {
     let v = Validation {}
     let .Some(h) = head(content) else {
-        v.checked("frontmatter-present", false, "", "Missing --- delimited frontmatter")
-        v.errors.push("No valid frontmatter found")
+        let fields = missing(content)
+        v.checked("frontmatter-present", fields is .Some(_), "YAML frontmatter found", "Missing --- delimited frontmatter, or it is not valid YAML")
+        for f in fields ?? [] { v.checked(if f == "name" { "name-format" } else { "description-present" }, false, "", "Add a line \"$f: ...\" between the two ---") }
+        v.errors.push(why_none(content))
         return v
     }
     v.checked("frontmatter-present", true, "YAML frontmatter found", "")

@@ -12,6 +12,16 @@ test "a head that people write is read, though YAML refuses it" {
     }
 }
 
+test "a check names the field that is missing, and not the whole head" {
+    provide { ground.text.Icu } {
+        let no_description = core.skill_file.validate("---\nname: roast\n---\n# Roast\n")
+        assert !no_description.valid && no_description.errors == ["The frontmatter has no description"]
+        assert [c.rule.clone() for c in no_description.checks if !c.pass] == ["description-present"]
+        assert core.skill_file.validate("---\ncategory: seo\n---\n").errors == ["The frontmatter has no name and no description"]
+        assert core.skill_file.validate("# Roast\n").errors == ["No valid frontmatter found"]
+    }
+}
+
 priv fn registry(name: str, entry: std.json.Value) -> core.skills.Registry { .{ names: [name.clone()], entries: [entry.clone()], redirects: [], external: [] } }
 
 test "a skill that is there is never replaced, a dry run writes nothing, and only the project's own is taken out" {

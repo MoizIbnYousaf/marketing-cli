@@ -34,7 +34,8 @@ pub fn register(root: str, r: core.skills.Registry, path: str, dry: bool) -> (st
 }
 priv fn registered(root: str, r: core.skills.Registry, path: str, dry: bool) -> (str, Added) needs { std.sys.Fs } fails { core.Refusal } {
     let project = manifest(root)?
-    let .Some(h) = core.skill_file.head(core.skill_file.read(path)?) else { fail core.invalid("No valid frontmatter in SKILL.md", []) }
+    let text = core.skill_file.read(path)?
+    let .Some(h) = core.skill_file.head(text) else { fail core.invalid(core.skill_file.why_none(text), ["mktg skill validate <path> --json says what a SKILL.md needs"]) }
     if r.find(h.name) is .Some(_) { return (h.name, .Before) }
     let reads = core.skill_file.bare(h.reads)
     let e = Entry {

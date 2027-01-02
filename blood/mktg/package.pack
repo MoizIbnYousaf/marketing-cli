@@ -6803,7 +6803,7 @@ One person cannot keep all of this in mind. You do. They run their marketing by 
 **Built-in `blood-browser` (3 superpowers), search intelligence, and inspiration.**
 Use the pinned, SHA-256-verified local `blood-browser` companion across every marketing workflow before reaching for paid scrapers or heavy Chrome:
 1. **Install and keep healthy:** `mktg browser install`, `mktg browser check-update --json`, `mktg browser update` (or `--latest` for the newest upstream release), and `mktg browser doctor --json` install and verify the managed binary (never needed to start, and `mktg doctor` keeps it optional).
-2. **Free 20 ms local JS page reading ahead of Firecrawl:** run `mktg browser read <url> --json` to read any public JS-rendered page (competitor landing pages, pricing, cited AEO sources, lead sites) returning `{ url, title, markdown, links, metadata, status, waf_blocked }`, and `core.sources` automatically routes `.Page` fetches through `blood-browser` first. Firecrawl remains the automatic fallback when a page hits Cloudflare or another anti-bot WAF (`waf_blocked: true`). Never pass OAuth tokens, session cookies, or account secrets to `blood-browser` (public URLs only; private, loopback, and `file:` URLs are strictly blocked).
+2. **Free 20 ms local JS page reading:** run `mktg browser read <url> --json` to read any public JS-rendered page (competitor landing pages, pricing, cited AEO sources, lead sites) returning `{ url, title, markdown, links, metadata, status, waf_blocked }`. Which tool comes first for what, and what comes after it, stands in one place: `rules/ecosystem.md`. Never pass OAuth tokens, session cookies, or account secrets to `blood-browser` (public URLs only; private, loopback, and `file:` URLs are strictly blocked).
 3. **SPA and Core Web Vitals audits:** run `mktg seo health --render` for rendered-DOM, JS hydration gap, LCP, and CLS audits alongside the fast crawler.
 
 **Visible signed-in browser (`terminal-browser`):** When a task needs a real signed-in browser inside the terminal (especially on a VM: Instagram Reels, YouTube Shorts, LinkedIn, account login, live visual checks, or local HTML review pages), keep `terminal-browser` (`https://github.com/zenbu-labs/terminal-browser`) up to date (`terminal-browser upgrade`), install its agent skill (`terminal-browser setup`), open the page beside the user (`terminal-browser open <url> --split right`), ask them to log in when needed, drive it visibly (`ls --json`, `webmcp`, `snapshot`, `click`/`fill`), and finish with `terminal-browser action done`. Follow `rules/terminal-browser.md`.
@@ -7692,7 +7692,7 @@ You check a page, a draft or a keyword plan for search engines and for AI answer
 - *AI answers:* key things defined plainly, schema, lists and tables a model can quote, recognised sources.
 - *Technical, if you can see it:* speed, mobile, canonical, Core Web Vitals.
 
-**B. A draft:** main and related keywords, headings fit for a featured snippet, questions people ask, pages to link to and from, schema (Article, FAQ, HowTo).
+**B. A draft:** main and related keywords, headings fit for a featured snippet, questions people ask, pages to link to and from, schema (Article, Product, Organization: what stands on the page; Google shows nothing for FAQ and HowTo any more).
 
 **C. A keyword plan:** target keywords with no page, pages that could climb with work, low difficulty with strong intent, keywords that can share a page.
 
@@ -7915,14 +7915,16 @@ mktg studio do outbox.receipt --as <you> --json '{"id":"<id>","account":"@handle
 
 **Trigger:** "which tool do I use for this", "where do I get this data", "scrape this site", "read this page for me"
 
-Three tools come first, each for its own job. This table is the one place that says so. The search of mktg answers from it too.
+Four tools come first, each for its own job. This table is the one place that says so, and other files point here. The search of mktg answers from it too.
 
 | Tool | For | Skills | Connected when | Without it |
 |---|---|---|---|---|
-| Firecrawl | Reading the web: read a page, scrape or save a whole site, search the web | `competitive-intel`, `audience-research`, `landscape-scan`, `marketing-teardown`, `reverse-engineer-marketing`, `lead-generation`, `ai-seo`, `seo-content` | `firecrawl status` says who is signed in, or you have tools named `firecrawl_...` | Single pages and web search still work without an account, up to a daily limit. After that, your own web search and page reading |
+| `mktg browser read <url> --json` | One public page, also one that JavaScript draws. Free, on this computer | All that read a page | `mktg browser doctor --json` says `"ok": true`. `mktg browser install` gets it, free | Firecrawl, then your own page reader |
+| Firecrawl | Searching the web, saving a whole site, and a page that `mktg browser read` does not get | `competitive-intel`, `audience-research`, `landscape-scan`, `marketing-teardown`, `reverse-engineer-marketing`, `lead-generation`, `ai-seo`, `seo-content` | `firecrawl status` says who is signed in, or you have tools named `firecrawl_...` | Single pages and web search still work without an account, up to a daily limit. After that, your own web search and page reading |
 | treg | Everything else from outside: search volumes, rankings, links, companies, social profiles, trends, ads | `seo-content`, `seo-audit`, `off-page-seo`, `lead-generation`, `ai-seo`, `ads`, `audience-research` | `treg balance` answers, or you have its `catalog_search` tool | The person's own exports, such as Search Console and ad reports, and what Firecrawl can read. A number nobody measured stays unknown |
 | ElevenLabs | Voice: a voiceover, narration, a script read aloud, in many languages | `text-to-speech` | `mktg voice --json` says `connected`, or your app has its own ElevenLabs connection | The person reads the script aloud. A video also works with words on the screen |
 
+- **The order for one public page:** `mktg browser read`, when it is installed. Then Firecrawl, when the answer says `waf_blocked: true` or has no text. Then your own page reader. The commands of mktg that read pages do the first two by themselves. A page behind a sign-in: `terminal-browser`, with the person (`rules/terminal-browser.md`).
 - **treg is asked by the job, not by the name of a provider:** `treg catalog search "<the job>"`, then the price with `treg catalog get <id>`, then the call.
 - **Firecrawl and treg may both be asked for one question.** Say which one each number is from, and keep two sources apart.
 - **Anything else that does the same job is the second choice,** for when the person already has it: OpenSEO for search data, for example.
@@ -8482,7 +8484,6 @@ mktg accounts ready <place> --json  # can I post or schedule this now?
 mktg outbox --json          # what waits, what went out, needsYou[], timer
 mktg schedule list --json   # one ledger across every platform: planned, scheduled, sent, published, failed, held
 mktg schedule recheck --json # lint and rights on everything not yet published
-mktg publish --adapter mktg-native --list-integrations --json
 mktg publish --adapter postiz --list-integrations --json
 mktg publish --adapter postiz --diagnose --json
 mktg catalog info postiz --json --fields configured,missing_envs,resolved_base
@@ -8492,7 +8493,7 @@ mktg catalog info postiz --json --fields configured,missing_envs,resolved_base
 
 | Adapter | Role | Credentials | Reality |
 |---|---|---|---|
-| `direct` | Posts from this computer, no service in between | None to begin with | The first choice for every platform it covers. `metadata.publish_at` is required (`now` or a time with its zone). Goes into the outbox, and leaves when its time comes. |
+| `direct` | Posts from this computer, no service in between | None to begin with | The first choice for every platform it covers, unless the person posts with Typefully, Postiz or another service already: then that one stays. `metadata.publish_at` is required (`now` or a time with its zone). Goes into the outbox, and leaves when its time comes. |
 | `mktg-native` | Local queue | None | Keeps manual profiles (`x`, `tiktok`, `instagram`, `reddit`, `linkedin`, `youtube`) and drafts in `.mktg/native-publish/`. Registration grants no posting access. Check `mktg accounts ways` for delivery. |
 | `postiz` | External social catalog (30+ providers) | `POSTIZ_API_KEY`, `POSTIZ_API_BASE` | Drafts over raw HTTP (AGPL firewall); `metadata.publish_at` (`now`, `next-free-slot`, ISO 8601) schedules instead, and `--cancel <remoteId>` takes a scheduled post back. Retries `/api` for self-host roots. |
 | `typefully` | X/threads specialist | `TYPEFULLY_API_KEY` (+ `TYPEFULLY_SOCIAL_SET_ID`) | API v2 drafts; `metadata.publish_at` (`now`, `next-free-slot`, ISO 8601) requests schedule/publish; status follows Typefully's response. |
@@ -9099,7 +9100,7 @@ Read `brand/positioning.md`, `audience.md`, `landscape.md` and `learnings.md` wh
 Never start again from nothing. The person may have added names no search finds.
 
 1. `mktg compete scan --json` compares each watched page with the last look. `mktg compete watch <url>` adds one, `mktg compete list --json` shows them.
-2. It sees the title, the description and the headings of a page. **A price that changes in the text or in a table stays unseen.** So open each pricing page yourself on every update, and compare it with the line in the file.
+2. It compares the title, the description, the first 20 headings and every amount of money on the page: `New prices: $24`, `Prices gone: $19`. It does not know which plan an amount belongs to, and it does not see what a script draws after the page has loaded. So open a pricing page yourself when amounts changed, and when `mktg compete diff <url> --json` shows an empty `diff.current.prices`. Then compare it with the line in the file.
 3. Change only the lines that are no longer true, each with the new source and day. Keep the old price in the same line: "$14, was $12 until November".
 4. Say what changed and what it means for us, before you replace anything they wrote themselves.
 
@@ -16541,7 +16542,7 @@ Direct founder-led, UGC-style, and AI-presenter video scripts and production spe
 
 1. **Write for the ear:** Short sentences (8 to 14 words), contractions, natural pauses (`...` or line breaks), and spell out tricky acronyms/product names phonetically for TTS.
 2. **Audio first:** Generate and approve voiceover audio in the brand's voice (`mktg voice say script.txt --out audio/vo.mp3`) before running lip-sync video generation so pacing and pronunciation are locked.
-3. **Framing:** Eye-level camera, natural soft key light, shoulders visible, uncluttered real background (avoid overly glossy neon offices). Leave bottom 20% clear for mobile captions.
+3. **Framing:** Eye-level camera, natural soft key light, shoulders visible, uncluttered real background (avoid overly glossy neon offices). Keep the face, text and logos out of the bottom 35% for Reels, 20% for TikTok and Stories: the captions and buttons of the app stand there.
 4. **Captions:** Keep 1 to 2 lines, 4 to 6 words per phrase, high contrast, mobile-safe margins.
 
 ## Compliance & Disclosure
@@ -17252,7 +17253,7 @@ Harbor Coffee is made up. Sam, the owner, was asked: "What went wrong this week?
 
 The days are a start, not a rule. Where the service can see what somebody did, let that start the email. **Skip** says when an email is left out.
 
-## Welcome Sequence (5-7 emails)
+## Welcome Sequence (3 to 6 emails)
 
 For people who signed up to the list. Five fit most businesses. Three are enough when there is little to tell.
 
@@ -17264,9 +17265,9 @@ For people who signed up to the list. Five fit most businesses. Three are enough
 | 8 | Somebody like them, before and after, with their name and their yes | no real example yet |
 | 12 | What you sell, for whom it is right, for whom it is not, the price | they bought |
 
-Then the newsletter, or silence. A sixth and seventh only when there are two more questions that people really ask before they buy.
+Then the newsletter, or silence. A sixth only when there is one more question that people really ask before they buy.
 
-## Onboarding Sequence (5-7 emails)
+## Onboarding Sequence (3 to 6 emails)
 
 For people who started to use the product or whose order arrived. First ask the owner: **what did the customers who stayed do in the first days, that the others did not?** That is the goal, and each email takes away what stands in front of it.
 
@@ -17350,7 +17351,9 @@ Today:       9 of 100 who take the card order within a month, without any email
 12 days  the beans, the price, who should not     link: order
 ```
 
-## The Welcome Sequence (5-7 emails)
+## The Welcome Sequence (3 to 6 emails)
+
+Under each one stands why they get it, the postal address and the way out. Their service puts the last two in by itself, or asks for them: look at a real one before it goes on.
 
 ### 1. At once
 
@@ -17366,6 +17369,8 @@ Today:       9 of 100 who take the card order within a month, without any email
 > In the next two weeks I send you four more short emails about coffee at home. If that is too much, one press below ends it.
 >
 > Sam, Harbor Coffee
+>
+> *You get this because you asked for the cold brew card on our site. Harbor Coffee, 14 Pier Road, Halifax NS B3J 1A1. **[Unsubscribe]***
 
 ### 2. After two days
 
@@ -17382,6 +17387,8 @@ Today:       9 of 100 who take the card order within a month, without any email
 > Is it something else? Answer this email with what you did. I write back myself.
 >
 > Sam
+>
+> *You get this because you asked for the cold brew card on our site. Harbor Coffee, 14 Pier Road, Halifax NS B3J 1A1. **[Unsubscribe]***
 
 ### 3. After five days
 
@@ -17399,6 +17406,8 @@ Today:       9 of 100 who take the card order within a month, without any email
 > What do you drink on Monday mornings?
 >
 > Sam
+>
+> *You get this because you asked for the cold brew card on our site. Harbor Coffee, 14 Pier Road, Halifax NS B3J 1A1. **[Unsubscribe]***
 
 ### 4. After eight days
 
@@ -17423,6 +17432,8 @@ Today:       9 of 100 who take the card order within a month, without any email
 > After this I write once a week, on Thursday. **[Only that one, please]** or **[Nothing more]** are both fine.
 >
 > Sam
+>
+> *You get this because you asked for the cold brew card on our site. Harbor Coffee, 14 Pier Road, Halifax NS B3J 1A1. **[Unsubscribe]***
 
 ## Why it is built like this
 
@@ -21628,7 +21639,8 @@ A Tier-2 action may run without a per-action human check only if the user has **
 
 Match each rule to the loops it governs:
 
-- **CAN-SPAM / CASL (email/SMS loops: lifecycle, re-engagement, churn, trial, dunning, referral)**: honor unsubscribes immediately and permanently; include a working unsubscribe + physical address; identify the sender; don't email/text without a lawful basis or consent; scrub against suppression every send.
+- **CAN-SPAM / CASL (email loops: lifecycle, re-engagement, churn, trial, dunning, referral)**: honor unsubscribes immediately and permanently; include a working unsubscribe + physical address; identify the sender; don't email without a lawful basis or consent; scrub against suppression every send. CASL covers texts too.
+- **Text messages to people in the US (TCPA; the same loops by SMS)**: the email rules are not enough. Advertising by a text that a system sends needs their consent [in writing first](https://www.fcc.gov/consumers/guides/stop-unwanted-robocalls-and-texts), for that number and that sender; a number given for a delivery is none. No advertising before 8 a.m. or after 9 p.m. where they are, none to a number on the do-not-call list without that consent, and `STOP`, `QUIT`, `END`, `CANCEL` or any other clear no ends it for good. [47 CFR 64.1200](https://www.ecfr.gov/current/title-47/chapter-I/subchapter-B/part-64/subpart-L/section-64.1200), both read on 2027-01-01. Keep the day and the words of the consent with the number. Some states ask for more.
 - **GDPR / CCPA (any loop touching personal data)**: process on a lawful basis; get consent for EU marketing; honor deletion and opt-out requests; minimize data pulled and retained; don't repurpose data beyond its collected purpose.
 - **FTC (review-and-UGC-harvest, referral, social)**: disclose material connections and incentives (#ad, "I was compensated"); only use testimonials with permission; no fabricated or cherry-picked-to-mislead claims.
 - **Platform ToS (social-listening, community-engagement, review-site-management, scraping-based loops)**: respect rate limits and automation rules; follow review-platform response policies; don't scrape or auto-act where prohibited.
@@ -21663,7 +21675,7 @@ Before scheduling any loop that sends, spends, publishes, or touches personal da
 - [ ] Tier-2 actions are staged for approval, or bounded by explicit authorization + caps + allowlist.
 - [ ] Spend loops have a hard cap and a per-run change limit.
 - [ ] Send loops check suppression/unsubscribe and have volume caps.
-- [ ] Applicable compliance rules (CAN-SPAM/GDPR/FTC/ToS) are satisfied, with "don't act" as the fallback.
+- [ ] Applicable compliance rules (CAN-SPAM/TCPA/GDPR/FTC/ToS) are satisfied, with "don't act" as the fallback.
 - [ ] No raw PII in state or logs.
 - [ ] The always-escalate cases route to a human.
 - [ ] There's a documented kill switch.
@@ -22725,13 +22737,13 @@ You find the few places that matter, write what goes on them, and keep the list.
 
 1. Read `brand/positioning.md`, `brand/audience.md`, `brand/competitors.md` and `brand/voice-profile.md` when they exist. No competitors file? Take those that show up beside them in search, or ask for two names.
 2. Settle the kind of business, because it decides the list: a place people visit, someone who comes to the customer, an online shop, software, an app, a service sold by one person.
-3. See what is there. `mktg notebook look --json` shows what anybody can find about them. `mktg seo overview --json` says who links here (`links`), which links are dead (`broken`), and what asking again costs (`prices.links`). Then search their name with the town or category.
+3. See what is there. `mktg notebook look --json` shows what anybody can find about them. `mktg seo overview --json` says who links here (`links.rows`, each with the page it is on, `from`, and the one it leads to, `to`), how many links are dead (`links.broken`, a count and no list), and what asking again costs (`prices.links`). Then search their name with the town or category.
 4. Is there a `.seo/backlink-targets.json`? Go on from it.
 
 ## In this order
 
 1. **Wrong entries first.** An old phone number, a closed address or a second entry for the same shop loses customers today. Name, address, phone and hours must be the same everywhere, as on the site. For software: the category, the one-line description, plans and price are the same on directories, GitHub and package registries as in `brand/positioning.md`.
-2. **Links that lead nowhere.** Somebody already linked, and the page is gone. Send the old address to the nearest page that exists (`broken`, above).
+2. **Links that lead nowhere.** Somebody already linked, and the page is gone. Find the address: open each `to` in `links.rows`, and in Search Console look at Links, [Top linked pages](https://support.google.com/webmasters/answer/9049606), and at Pages, "Not found (404)". Both show a part, so `links.broken` can be higher than what you find. Then send each old address to the nearest page that exists.
 3. **The places of the starter stack** that fit the business and are missing.
 4. **Pages that AI answers rest on** (`mktg aeo fixes --json`, kind `page`), then pages that already rank for what buyers ask, and name others but not them: Recipe F.
 5. **Something worth linking to**, last: own numbers, a free tool (**free-tool-strategy**), a useful answer for a trade site or a local paper.
@@ -22790,7 +22802,7 @@ Then pick five. For each: the page, the person who wrote it, what is wrong or mi
 
 `.seo/off-page-status.md`: place, state (to do, sent, live, refused), date, the address of the entry. Open a live entry once to see that name, phone and link are right. `mktg seo links` counts the links again later.
 
-A place that takes the owner's time is a move: `mktg grow propose --input`, stage `reach`. Begun as a gap in the Notebook? End with `mktg notebook done listed --input '{"what":"<what is there now>"}'`.
+A place that takes the owner's time is a move: `mktg grow propose --input`, with `"source":"seo"` and `"stage":"reach"`. Begun as a gap in the Notebook? End with `mktg notebook done listed --input '{"what":"<what is there now>"}'`.
 
 ## What this skill explicitly does NOT do
 
@@ -24500,7 +24512,7 @@ People decide in the first seconds whether they stay, and a full render of the w
 5. **Render the whole:** `npx remotion render <id> out/.scratch/raw.mp4`. With a license key in the project, add `--is-production` to the render that goes out.
 6. **Finish and check:**
    ```bash
-   mktg media encode out/.scratch/raw.mp4 out/final.mp4 --preset x --fps 30 --loudnorm --json   # --preset vertical for 9:16
+   mktg media encode out/.scratch/raw.mp4 out/final.mp4 --preset x --fps 30 --loudnorm --json   # --preset vertical for 9:16. No sound in it? Leave out --loudnorm
    mktg media sample out/final.mp4 --out out/.scratch/look --cuts --json
    mktg media check out/final.mp4 --json
    ```
@@ -24559,7 +24571,7 @@ Best for paid social retargeting, founder updates, and newsletter embeds.
 - **Beat 3 (5 to 8s):** Single takeaway line explaining why the metric matters to the buyer.
 - **Beat 4 (8 to 10s):** Source footnote in readable size plus brand mark.
 
-Check contrast and safe margins on `1080x1920` mobile feeds (keep text out of the bottom 20% caption zone and right 15% action rail).
+Check contrast and safe margins on `1080x1920` mobile feeds (keep text out of the right 15% action rail and the caption zone at the bottom: 35% on Reels, as [Meta's guide for Reels ads](https://www.facebook.com/gms_hub/share/reels_ads_guide_0823.pdf) says, and 20% on TikTok and Stories. One file for all of them keeps to 35%).
 
 ## Archetype 3: Captioned Founder Clip (20s to 60s)
 
@@ -28105,11 +28117,11 @@ Sending needs `RESEND_API_KEY` and a domain that Resend has verified: `mktg tool
 
 ```bash
 mktg tool resend send --from "Harbor Coffee <hello@harborcoffee.example>" --to ana@example.com \
-  --subject "New hours from Monday" --html "$(cat marketing/email/hours.html)" --text "$(cat marketing/email/hours.txt)" \
+  --subject "New hours from Monday" --html "$(cat marketing/emails/hours.html)" --text "$(cat marketing/emails/hours.txt)" \
   --reply-to hello@harborcoffee.example --idempotency-key "winter-hours/ana" --dry-run
 ```
 
-1. Check the file first: `mktg email qa --file marketing/email/hours.html` and `mktg lint copy` on the words.
+1. Check the file first: `mktg email qa --file marketing/emails/hours.html` and `mktg lint copy` on the words.
 2. Read the dry run: sender, address, subject, words. Then run it without `--dry-run`. It answers `NEEDS_YES`: show the person everything in `error.yes.leaves`, and on their yes run `error.yes.command` with their name and their own words.
 3. **One person per email.** Everybody in the same `--to` or `--cc` sees the other addresses.
 4. **Always give a key**, `<what>/<who>`. The same key and the same email within 24 hours is sent once. After a timeout, run the same command again with the same key.
@@ -28137,7 +28149,7 @@ A broadcast leaves out everybody who unsubscribed. That is right for news, and i
 ```bash
 mktg tool resend segments list
 mktg tool resend broadcasts create --segment-id <id> --name "March menu" --from "Harbor Coffee <news@mail.harborcoffee.example>" \
-  --reply-to hello@harborcoffee.example --subject "The March menu" --html "$(cat marketing/email/march.html)"
+  --reply-to hello@harborcoffee.example --subject "The March menu" --html "$(cat marketing/emails/march.html)"
 mktg tool resend broadcasts send <broadcast-id>
 ```
 
@@ -33606,7 +33618,7 @@ When you build a new video from filmed material, make the first four seconds thr
 **Trigger:** "remove the background noise"
 
 ```bash
-mktg media encode .scratch/joined.mp4 final.mp4 --preset vertical --fps 30 --loudnorm --json   # upright; --preset x or linkedin for wide
+mktg media encode .scratch/joined.mp4 final.mp4 --preset vertical --fps 30 --loudnorm --json   # upright; --preset x or linkedin for wide. No sound in it? Leave out --loudnorm
 mktg media sample final.mp4 --out .scratch/look --cuts --json                                  # sheets of frames to look at
 mktg media check final.mp4 --platform vertical --require-audio --json                          # drop --require-audio for a silent video
 ```
