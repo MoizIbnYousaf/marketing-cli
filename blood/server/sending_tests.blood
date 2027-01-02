@@ -66,3 +66,12 @@ test "a Studio that closes puts a post with a fresh yes into the outbox with the
         }
     }
 }
+
+test "what did not go out is a note on the screen, whoever sent it, and nothing else is" {
+    let ran = "{\"changed\":[{\"platform\":\"mastodon\",\"account\":\"@harbor\",\"state\":\"failed\"},{\"platform\":\"x\",\"account\":\"@harbor\",\"state\":\"sent\"},{\"platform\":\"x\",\"account\":\"@harbor\",\"state\":\"sign-in\"}]}"
+    assert failed(ground.js.ours(ran)) == [
+        "The mastodon post for @harbor did not go out. Ask your agent, or open Marketing Studio."
+        "The x post for @harbor waits for you to sign in again. Ask your agent, or open Marketing Studio."
+    ]
+    assert failed(.Null).is_empty()
+}

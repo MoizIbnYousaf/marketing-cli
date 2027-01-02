@@ -62,6 +62,15 @@ priv fn Post.trouble(p: Post) -> Option<str> {
     }
 }
 
+/// A post that a run could not send, for the corner of the screen. Nothing for one that needs nobody.
+pub fn corner_note(platform: str, account: str, state: State) -> Option<str> {
+    let says = match state { .Failed => "did not go out", .Unclear => "may be out", .Late => "is late", .SignIn => "waits for you to sign in again", _ => return .None }
+    .Some("The $platform post for $account $says. Ask your agent, or open Marketing Studio.")
+}
+const MOST_NOTES: u64 = 3
+/// Puts them there: whoever did the sending, the person hears of a post that did not go out.
+pub fn note_in_the_corner(all: Vec<str>) needs { std.sys.Process } { for i in 0..std.num.min(all.len(), MOST_NOTES) { core.timer.notify("A post needs you", all[i]) } }
+
 /// One line for each thing that waits for a person, the most urgent first.
 pub fn needs(home: str, root: str) -> Vec<str> needs { Both } fails { core.Refusal } {
     let now = posting(home, root)?

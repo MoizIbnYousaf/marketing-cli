@@ -146,19 +146,32 @@ pub layer Runs.One: Runs {
 
 /// The command holds a lock for each post, so the timer of this Mac, a terminal and this never send one twice.
 /// It goes on when Studio is closed.
-pub fn runs() needs { Runs, server.command.Mktg, std.sys.Clock, std.sys.Stdio } {
+pub fn runs() needs { Runs, server.command.Mktg, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
     while !std.tasks.scope_cancelled() {
         if Runs.is_asked() {
             let said = server.command.Mktg.start(["outbox", "run"], .None, 3_600_000)
             match said {
                 .No { message, .. } => std.sys.Stdio.eprintln("The outbox: $message")
                 // The posts beside such a one still go, so the next run is not put off.
-                .Data(v) => { for problem in core.shape.texts(v, "problems") { std.sys.Stdio.eprintln("The outbox: $problem") } }
+                .Data(v) => {
+                    for problem in core.shape.texts(v, "problems") { std.sys.Stdio.eprintln("The outbox: $problem") }
+                    core.sending.note_in_the_corner(failed(v))
+                }
             }
             Runs.ended(said is .Data(_))
         }
         std.time.sleep(std.time.millis(50))
     }
+}
+
+/// The posts of this run that need the person now, as the timer says it.
+priv fn failed(ran: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in core.shape.list(ran, "changed") {
+        let .Some(state) = core.posts.word<core.sending.State>(core.shape.said(p, "state")) else { continue }
+        if core.sending.corner_note(core.shape.said(p, "platform"), core.shape.said(p, "account"), state) is .Some(says) { out.push(says) }
+    }
+    out
 }
 
 /// Reads the outbox when a post in it came, went or changed, and has it run when one is due: the timer of this
