@@ -12,7 +12,7 @@ mktg transcribe talk.mp4 --words --output marketing/video/harbor-talk --json
 
 This runs on the person's computer and gives two files: `talk.txt`, the sentences to read, and `talk.wav.srt`, every word with its time. If whisper is missing, the command says how to install it. `--with elevenlabs` does the same without whisper, costs money and asks for a yes first.
 
-A pause with loud noise in it, such as music or a full hall, can put the words beside it seconds off. Step 5 finds that.
+A pause with loud noise in it, such as music or a full hall, can put the words beside it seconds off. Steps 3 and 5 find that.
 
 ## 2. Choose the passages
 
@@ -48,7 +48,7 @@ The recording stays where it is, so give its full path. A short path counts from
 node scripts/clips.mjs plan marketing/video/harbor-talk/cuts.json
 ```
 
-`scripts/clips.mjs` is in this skill's folder. It takes the time of the first and the last word and adds up to 0.3 seconds of air, never more than half of the pause that is there, so the next word stays out. It prints the words of each clip and the ten seconds after it. A line with `LOOK` says there is no pause at that edge: begin or end at another sentence.
+`scripts/clips.mjs` is in this skill's folder. The transcript tells it about where the first and the last word are, and it finds the pause beside them in the sound. It leaves up to 0.3 seconds of air, never more than half of that pause, so the next word stays out. It prints the words of each clip and the ten seconds after it. A line with `LOOK` says that no pause can be heard at that edge, because the next word follows at once or something loud is under it: begin or end at another sentence. A sentence of one word, such as "Yes.", that runs into the next one can land on the wrong side without a `LOOK`. Step 5 finds it.
 
 ## 4. Make it upright
 
