@@ -4,7 +4,7 @@ marketing-cli is a command-line tool (`mktg`), a set of skills for AI agents, an
 
 marketing-cli has no analytics, tracking or crash reports, and neither has Studio.
 
-Last checked against the code: 23 December 2026.
+Last checked against the code: 1 January 2027.
 
 ## What stays on your computer
 
@@ -31,7 +31,7 @@ The plugin also tells your agent about two outside servers. Your agent may conne
 
 | Server | Used for | What it gets |
 |---|---|---|
-| Firecrawl, `mcp.firecrawl.dev` | Searching the web and reading pages | Search words and page addresses |
+| Firecrawl, `mcp.firecrawl.dev` | Searching the web and reading pages | Search words and page addresses, and one sentence about what you want to find out |
 | OpenSEO, `app.openseo.so` | Search volume, rankings and backlinks | Keywords, domains and your OpenSEO sign-in |
 
 Version 0.10.1 and older used Exa, `mcp.exa.ai`, where newer versions use Firecrawl. You can switch off either server in your agent's settings.
@@ -48,7 +48,8 @@ Version 0.10.1 and older used Exa, `mcp.exa.ai`, where newer versions use Firecr
 | `mktg notebook write` | The pages a sentence names as its proof | A normal page request for each, once a day |
 | `mktg teardown` | The brand's own site, public records about it such as the Internet Archive, the pages where companies list open jobs and its name records, and Firecrawl. `--level pasted` contacts nobody | The brand's name and site, search words, and one question for AI engines |
 | `mktg leads` | Firecrawl, which reads the companies' sites, and treg when you set a monthly limit for it | What you look for, and the names and sites of the companies |
-| `mktg init --from <url>`, `mktg compete` | The site you name | A normal page request |
+| `mktg init --from <url>`, `mktg compete`, `mktg browser read` | The site you name | A normal page request |
+| `mktg brand truth check` | Your own pages that `brand/product-truth.json` names. `--offline` contacts nobody | A normal page request |
 | `mktg catalog sync` | GitHub | The public project name, and `GITHUB_TOKEN` or `GH_TOKEN` if set |
 | `mktg catalog status --probe` | The service in the catalog | An empty request, to see if it answers |
 | `mktg transcribe <url>` | The site you name, through `yt-dlp` | A download request |
@@ -56,12 +57,17 @@ Version 0.10.1 and older used Exa, `mcp.exa.ai`, where newer versions use Firecr
 | `mktg transcribe --with elevenlabs` | ElevenLabs | Your key, and the recording without its file name, or its web address |
 | `mktg transcribe --summarize` | Whatever AI service your `summarize` tool uses | The transcript |
 | `mktg seo health`, and Search in Studio | Your own site | A normal page request, one a second |
-| `mktg seo found`, `ideas`, `places`, `links`, `others` | treg, or DataForSEO with your own key. `mktg seo overview` asks treg only for its prices | The searches, your site and the sites you put beside it |
+| `mktg seo found`, `ideas`, `metrics`, `places`, `links`, `others` | treg, or DataForSEO with your own key. `mktg seo overview` asks treg only for its prices | The searches, your site and the sites you put beside it |
+| `mktg seo opportunities`, `cannibal`, `alerts`, and Search in Studio | Google Search Console, and for `opportunities` also Google Analytics, Plausible, PostHog or Umami, each only when you set its key | Your key for it, and the site and days you want numbers for |
+| `mktg seo local run` | DataForSEO with your own key. The price is asked first | A search word, and the points on the map around your business |
+| `mktg seo indexnow` | `check` asks your own site. `submit` tells Bing, and if it does not take it Yandex or Yep, after your yes. They share it with each other | The addresses of the pages that changed, and the key file on your site |
 | `mktg aeo ask --confirm` | treg, then Firecrawl, which ask ChatGPT, Gemini, Google, Copilot and Perplexity. The price is asked first | The words of your questions and the country. Some of them name you |
 | `mktg aeo look` | Your own site, and the pages the answers cite | A normal page request, one a second for each site. Your site is also asked in the name of each AI crawler |
 | `mktg accounts connect`, `wait`, `answer`, `add`, `check` | The platform you connect | Your sign-in or key for it, to ask who you are, or with `check` if it still works |
 | `mktg publish --adapter direct`, `mktg outbox` | The platform a post is for | The post, its files and your sign-in for that platform |
 | `mktg publish` with another adapter | Typefully, Resend or Postiz | The posts or emails, their media and recipients, and that service's key |
+| `mktg inventory import --from api` | X, after your yes | Your sign-in, to read your own posts and their numbers |
+| `mktg browser install`, `update`, `check-update` | GitHub | A download request for the `blood-browser` program |
 | `mktg tool <name>` | The service you name, listed below | Your request and that service's key |
 
 `mktg notebook look` also runs once by itself, after you agreed to the card of the set-up. `MKTG_LOOK_BEHIND=none` in your shell stops that.
@@ -82,9 +88,11 @@ Studio does what `mktg` does, so the table above covers it too. Its screens, its
 
 On its own, Studio fetches one thing more: the pictures on a teardown's canvas. It asks the site each picture stands on when you open the canvas.
 
+If you run `mktg-cloud`, a server of your own that sends your posts while your computer sleeps, Studio gives it the posts you sync and asks it for news. It goes only to the address you gave it, and only when `MKTG_CLOUD_HMAC_SECRET` is set. Without such a server this does nothing.
+
 ## Services a skill can use
 
-A skill can call these when you have set the key or signed in. Each key goes only to its own service. Without a key, nothing is sent there.
+A skill can call these when you have set the key or signed in. Each key goes only to its own service, or to a server of your own whose address you set in your shell. The files of a project cannot send a key anywhere else. Without a key, nothing is sent there.
 
 | Service | Set by | What it gets |
 |---|---|---|
@@ -101,7 +109,9 @@ A skill can call these when you have set the key or signed in. Each key goes onl
 | GitHub | `GITHUB_TOKEN` or `GH_TOKEN` | Names of projects you study |
 | Google Search Console, Analytics and Ads | `GSC_ACCESS_TOKEN`, `GA4_ACCESS_TOKEN`, `GOOGLE_ADS_TOKEN` | Report requests and the changes you ask for |
 | Meta Ads | `META_ACCESS_TOKEN` | Report requests and the changes you ask for |
+| Moz | `MOZ_API_TOKEN` | Your site and the sites you put beside it |
 | DataForSEO | `DATAFORSEO_API_KEY`, or `DATAFORSEO_LOGIN` and `DATAFORSEO_PASSWORD` | Keywords and domains |
+| PostHog, Umami | `POSTHOG_API_KEY`, `UMAMI_API_KEY` | Report requests for the visits to your site |
 | Plausible, Dub, Beehiiv, Kit, Paddle, Tolt | `PLAUSIBLE_API_KEY`, `DUB_API_KEY`, `BEEHIIV_API_KEY`, `KIT_API_KEY`, `PADDLE_API_KEY`, `TOLT_API_KEY` | Report requests and the changes you ask for, which can include your subscribers or customers |
 
 Some skills read public pages without a key: the site they audit, a competitor's site, and public records such as app stores, ad libraries, company filings and web archives. Those sites see the page request and your IP address.

@@ -163,6 +163,7 @@ The [PR checks workflow](.github/workflows/pr-checks.yml) runs on every push to 
    - `node scripts/build-grok-bot-template.mjs --check`
    - `node scripts/validate-grok-bot-template.mjs`
    - `node --test scripts/grok-bot-template.test.mjs`
+   - `node scripts/check-privacy.mjs` and `node --test scripts/check-privacy.test.mjs`
    - `node --test scripts/check-sign-in-pages.test.mjs`
    - `node --test scripts/session-start.test.mjs`
 2. **Script syntax:**

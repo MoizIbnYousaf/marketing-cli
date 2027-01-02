@@ -33,12 +33,14 @@ jobs:
           node scripts/check-hidden-content.mjs
           node scripts/derive-counts.cjs --check
           node scripts/check-package-pack.mjs
+          node scripts/check-privacy.mjs
           node scripts/verify-bundle.mjs --source-only
           bun scripts/check-brand-io.ts
           node scripts/build-grok-bot-template.mjs --check
           node scripts/validate-grok-bot-template.mjs
           node --test scripts/grok-bot-template.test.mjs
           node --test scripts/check-sign-in-pages.test.mjs
+          node --test scripts/check-privacy.test.mjs
           node --test scripts/session-start.test.mjs
 
       - name: Script syntax checks
