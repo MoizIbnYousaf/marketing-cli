@@ -45,5 +45,15 @@ pub fn Step.input(s: Step) -> str {
     }
 }
 
+/// The same for each move that it can be about, when none was named or there is none of that name. A command that has
+/// just failed helps nobody.
+fn Step.for_one_of(s: Step, ids: Vec<str>) -> Vec<str> {
+    if ids.is_empty() { return ["mktg grow --json"] }
+    [s.command(.Some(ids[i].clone())) for i in 0..std.num.min(ids.len(), 3)]
+}
+
+/// What the owner can give is saved alone. The goal stays as it is.
+pub const GIVES: str = r#"mktg grow goal --input '{"hoursPerWeek":<2>,"monthlyBudget":<0>}' --json"#
+
 /// The command that saves a step, ready to fill in.
 pub fn Step.command(s: Step, id: Option<str>) -> str { "mktg grow ${s.name()}${if id is .Some(i) { " $i" } else { "" }} --input '${s.input()}' --json" }

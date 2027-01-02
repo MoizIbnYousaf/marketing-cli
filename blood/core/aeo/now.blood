@@ -76,8 +76,11 @@ pub fn Now.seen_from(n: Now, root: str) -> Now needs { Reads, std.sys.Env } {
 }
 
 const WEEK: i64 = 7
-/// The weekly check is on, and the last one is a week old.
-pub fn Now.is_due(n: Now) -> bool {
+/// The weekly check is on, and the last one is a week old or was cut short.
+pub fn Now.is_due(n: Now) -> bool { n.is_week_over() || n.is_cut_short() }
+/// This week's check has questions that nobody answered yet.
+pub fn Now.is_cut_short(n: Now) -> bool { n.program.weekly && n.left > 0 }
+fn Now.is_week_over(n: Now) -> bool {
     if !n.program.weekly || n.program.agreed is .None { return false }
     if n.last is .Some(run) { core.days.between(run.day(), n.today) >= WEEK } else { true }
 }
@@ -142,8 +145,7 @@ fn Now.usual(n: Now) -> Next needs { ground.text.Icu } {
     }
     let .Some(s) = n.program.agreed else { return n.write_questions() }
     let .Some(last) = n.last else { return n.ask_step(s, "The questions are agreed: ${s.in_words()}.", "Ask them.") }
-    let all = last.asks.len()
-    if n.left > 0 && !last.has_enough(s.tops()) { return n.ask_step(s, "The check of ${core.days.short(last.day())} has asked ${all - n.left} of $all.", "Ask the rest.") }
+    if n.left > 0 && !last.has_enough(s.tops()) { return n.ask_step(s, n.has_asked(last), "Ask the rest.") }
     if n.unread > n.away {
         let rest = if n.score is .Some(score) && score.all_read { ". They are further ones to questions that count already, and each can still hold a wrong fact." } else { ", so nobody knows whom AI recommends." }
         return for_cmo(.Read, "${core.say.count(n.unread - n.away, "answer is", "answers are")} not read yet$rest"
@@ -154,7 +156,7 @@ fn Now.usual(n: Now) -> Next needs { ground.text.Icu } {
         return for_cmo(.Look, "${if n.unread == 0 { "Everything is read. " } else { "" }}Look at the pages behind the answers${if again { " again. Your name counts in other spellings now" } else { "" }}.", "It is free. It checks ${if s.brand.domain == "" { "" } else { "if the readers of AI can open the site, and " }}who is named on the pages the answers cite", "aeo look", [])
     }
     if last.is_from_before() { return n.ask_step(s, "The check of ${core.days.short(last.day())} is from an older version. It does not say whom else AI recommends.", "Ask the questions again.") }
-    if n.is_due() { return n.ask_again(s, last) }
+    if n.is_week_over() { return n.ask_again(s, last) }
     if n.planned is .Some(p) { return for_cmo(.Wait, "${p.say()}.", core.proposals.ONE_AT_A_TIME, "grow", []) }
     if n.free_fix() is .Some(f) { return fix_next(f) }
     if n.away > 0 {
@@ -165,6 +167,7 @@ fn Now.usual(n: Now) -> Next needs { ground.text.Icu } {
     }
     for_cmo(.Wait, "There is nothing to fix that is not in the plan.", "Ask the same questions again two to four weeks after a fix is out", "aeo", [])
 }
+fn Now.has_asked(n: Now, last: Run) -> str { "The check of ${core.days.short(last.day())} has asked ${last.asks.len() - n.left} of ${last.asks.len()}." }
 /// Every answer of it stands in the files of 0.10.0, which say nothing about anybody but the business.
 fn Run.is_from_before(r: Run) -> bool { let rows = r.answered(); !rows.is_empty() && rows.all({ one => one.answer.unsaid.contains(NO_OTHERS) }) }
 
@@ -252,7 +255,7 @@ fn Now.free_steps(n: Now, there: Around) -> Vec<Next> {
     }
     if n.last is .Some(last) {
         if n.left > 0 && n.next_is_not_asking() {
-            let why = "The check of ${core.days.short(last.day())} has asked ${last.asks.len() - n.left} of ${last.asks.len()}."
+            let why = n.has_asked(last)
             if there.pays { out.push(ask_next("$why The rest can still be asked.")) }
             else if !out.any({ one => one.command.starts_with("mktg aeo paste ") }) && n.by_hand(s) is .Some(p) { out.push(p.step("$why ")) }
         }

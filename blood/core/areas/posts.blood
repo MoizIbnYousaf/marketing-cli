@@ -2,7 +2,9 @@
 /// of the outbox), and what lies with a service or in the old queue.
 namespace core.areas
 
-const PLAN_AHEAD_DAYS: i64 = 7
+/// The next week is asked for when no more than this is left of what is planned, not on the day that a week gets its yes.
+const ASK_BEFORE_DAYS: i64 = 3
+const WEEK: i64 = 7
 const LINE_WEEKS: i64 = 12
 
 priv struct Post { id: i64, title: str, due: str, question: str, doing: str }
@@ -102,7 +104,7 @@ priv fn queue_step(n: u64) -> AreaStep {
 /// Left for later in the set-up: that holds for a week.
 priv fn rests(root: str, today: str) -> bool needs { std.sys.Clock, std.sys.Fs } {
     core.shape.list(core.disk.json_or_null("$root/${core.start.FILE}"), "answers").any({ a =>
-        core.shape.said(a, "id") == "week" && core.shape.said(a, "choice") == "later" && core.days.between(core.days.of(core.shape.said(a, "at")), today) < PLAN_AHEAD_DAYS
+        core.shape.said(a, "id") == "week" && core.shape.said(a, "choice") == "later" && core.days.between(core.days.of(core.shape.said(a, "at")), today) < WEEK
     })
 }
 
@@ -132,7 +134,7 @@ pub fn posts(root: str, home: str) -> Area needs { Reads } fails { core.Refusal 
     let last: Option<str> = if planned.len() > 0 { .Some(planned[planned.len() - 1].clone()) } else { .None }
     let until = last.clone()
     for l in left { if !l.is_over() && (until is .None || core.days.is_after(core.days.of(l.due), until ?? "")) { until = .Some(core.days.of(l.due)) } }
-    let ahead = if until is .Some(day) { core.days.between(today, day) >= PLAN_AHEAD_DAYS } else { false }
+    let ahead = if until is .Some(day) { core.days.between(today, day) > ASK_BEFORE_DAYS } else { false }
 
     let next: Vec<AreaStep> = []
     let stuck = k.stuck.len() + own_stuck.len()
@@ -146,15 +148,22 @@ pub fn posts(root: str, home: str) -> Area needs { Reads } fails { core.Refusal 
         next.push(for_person("mktg rights list --json", "May the files of \"${core.say.one_line(p.draft.text, 50)}\" go out on ${core.places.name(p.platform)}?", "It has your yes for ${at_time(p.send_at)}, and would not leave. $why$more"))
     }
     if left.get_cloned(0) is .Some(l) { next.push(left_step(l, left.len())) }
-    if theirs.get_cloned(0) is .Some(p) {
+    // Opened a second time it could go out twice, so that one is asked about first, also when its day is over.
+    let opened: Vec<core.sending.Post> = [p.clone() for p in sending.theirs if p.opened_at is .Some(_)]
+    if opened.get_cloned(0) is .Some(p) {
+        next.push(for_person("mktg outbox mark-sent ${p.id} --json", "Is the ${core.places.name(p.platform)} post \"${core.say.one_line(p.draft.text, 50)}\" out?", "I opened it for you on ${at_time(p.opened_at ?? "")}"))
+    } else if theirs.get_cloned(0) is .Some(p) {
         let place = core.places.name(p.platform)
         next.push(for_person(p.leads_on(), if p.state == .Yours { "Shall I open $place with the post for today?" } else { "Shall I open $place? One press there, and the post for today goes out." }, "It is the day of \"${core.say.one_line(p.draft.text, 50)}\""))
     }
-    if old.len() > 0 { next.push(old_step(old)) }
+    let never_opened: Vec<core.sending.Post> = [p.clone() for p in old if p.opened_at is .None]
+    if never_opened.len() > 0 { next.push(old_step(never_opened)) }
     if k.waiting.get_cloned(0) is .Some(p) { next.push(waiting_step(p, k.waiting.len())) }
     if written > 0 { next.push(written_step(written)) }
     if queue > 0 { next.push(queue_step(queue)) }
     if k.working.get_view(0) is .Some(p) { next.push(for_cmo("post.ready", "Finish ${p.named()}?", if p.doing == "" { "It is begun and not finished" } else { p.doing.clone() })) }
+    // Each of these is a post that they have seen or asked for. A "later" to posts does not hide it.
+    next = [AreaStep { begun: .Some(true), ..s.clone() } for s in next]
     if all > 0 && k.waiting.len() == 0 && k.working.len() == 0 && written == 0 && !ahead && !rests(root, today) {
         next.push(for_cmo("post.create", "Write the posts for the next week?", if until is .Some(day) { "Nothing is planned after ${on_day(day)}" } else { "Nothing is planned" }))
     }

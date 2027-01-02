@@ -220,6 +220,7 @@ Nothing goes public, is sent to people, changes an account or costs money withou
 mktg catalog list --json
 mktg seo overview --json                    # is it getting better, what comes next, everything measured, what a source costs. Free
 mktg seo set --site example.com --follow "coffee beans" --beside other.com --json
+mktg seo set --no-search-console --json     # they have no Search Console: its numbers are not asked for again for 90 days
 mktg seo health --json                      # each fault of the site with its pages, why and the fix. Free, no key
 mktg seo fixes --json                       # what to do about search, the first one first, each as a move for mktg grow propose. Free
 mktg seo found --file <zip> --json          # the Search Console export, free. Without --file: an estimate, which costs

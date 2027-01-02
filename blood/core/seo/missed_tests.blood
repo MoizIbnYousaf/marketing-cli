@@ -1,0 +1,23 @@
+/// A weekly look that did not happen is told until one works, and only to whoever wants one.
+namespace core.seo
+
+test "a missed look is said with its reason, and the next look that works ends it" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("seo-missed")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+            says(root, .{ site: .Some("harbor.example"), weekly: .Some(true), follow: ["tea"] })?
+            assert standing(root)?.kept.missed.is_empty()
+            MISSED_SITE.missed(root, "It could not be reached.")?
+            MISSED_PLACES.missed(root, "To look now, connect a source")?
+            let day = core.days.said(core.now())
+            assert standing(root)?.kept.missed == ["Your site was not read on $day: It could not be reached", "Your places were not looked up on $day: To look now, connect a source"]
+            assert area(root)?.now.contains("Your places were not looked up on $day: To look now, connect a source.")
+            found_today(root, [])?
+            assert standing(root)?.kept.missed.len() == 1
+            says(root, .{ weekly: .Some(false) })?
+            assert standing(root)?.kept.missed.is_empty()
+        }
+    }
+}

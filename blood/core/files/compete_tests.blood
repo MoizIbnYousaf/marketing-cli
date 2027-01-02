@@ -48,3 +48,35 @@ test "every address has a file of its own, and that file lies in its folder" {
         }
     }
 }
+
+/// One page that somebody else changes between two looks.
+shareable service Theirs { fn write(html: str) }
+layer OnePage: Theirs, core.calls.Line {
+    let page: std.sync.Mutex<str> = std.sync.Mutex.new<str>("")
+    fn write(html: str) { std.sync.Mutex.with(page, { mut p => p = html.clone() }) }
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } { core.calls.made(200, [("content-type", "text/html")], std.sync.Mutex.with(page, { p => p.clone() })) }
+}
+layer Quiet: Hears { fn read(r: Result) {} fn missed(url: str, why: str) {} }
+layer OneName: std.sys.Dns { fn resolve(host: str) -> Vec<str> fails { std.sys.DnsError } { ["93.184.216.34"] } }
+
+test "the change that a scan named can be looked at after it, until the next one comes" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("compete")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (root, url) = (tmp.path(), "https://harbor.example/")
+        provide { OnePage, Quiet, OneName } {
+            let _ = watch(root, url, false)?
+            Theirs.write("<title>Harbor</title><p>$$19 a month</p>")
+            assert scan(root, false)?[0].status == .New && diff(root, url)?.changes().is_empty()
+            Theirs.write("<title>Harbor</title><p>$$29 a month</p>")
+            let named = scan(root, false)?[0].clone()
+            assert named.status == .Changed && named.changes == ["New prices: $$29", "Prices gone: $$19"]
+            assert diff(root, url)?.changes() == named.changes
+            // A scan that finds nothing new leaves it there.
+            assert scan(root, false)?[0].status == .Unchanged && diff(root, url)?.changes() == named.changes
+            // What is new since the last look goes first.
+            Theirs.write("<title>Harbor Tea</title><p>$$29 a month</p>")
+            assert diff(root, url)?.changes() == ["Title: \"Harbor\" \u{2192} \"Harbor Tea\""]
+        }
+    }
+}

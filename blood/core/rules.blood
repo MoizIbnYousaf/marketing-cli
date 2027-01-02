@@ -386,6 +386,16 @@ pub fn learnings(most: i64) -> Vec<Learning> needs { ground.db.Db } fails { core
     [Learning { id: r.int(i, "id"), headline: r.text(i, "headline"), changes: ground.js.decoded<Vec<str>>(r.text(i, "changes")) ?? [], created_at: r.text(i, "created_at") } for i in 0..r.rows.len()]
 }
 
+/// The same as a row of `brand/learnings.md`, whose cells are one line each.
+pub fn lesson(headline: str, changes: Vec<str>) -> std.json.Value needs { ground.text.Icu } {
+    let next = std.text.join([cell(one) for one in changes], "; ")
+    ground.js.of(Lesson { action: "Counted the posts", result: "Compared what they brought", learning: cell(headline), next_step: if next == "" { "Write the next posts by it" } else { next } })
+}
+priv fn cell(text: str) -> str needs { ground.text.Icu } { core.say.one_line(text.replace("|", "/"), 600) }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Lesson { action: str, result: str, learning: str, next_step: str }
+
 pub fn learned(agent: str, headline: str, changes: Vec<str>, dry: bool) -> Learning needs { core.World } fails { core.Refusal } {
     core.change<Learning, core.Refusal>(dry) { mut told =>
         core.agents.may_sign(agent)?

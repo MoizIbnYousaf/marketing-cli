@@ -126,8 +126,9 @@ pub struct Snapshot {
     pub follows: Option<f64> = .None
 }
 
+/// `takes`: it went to a place whose numbers are kept here. Of a post on WhatsApp nobody can give them.
 struct Counted {
-    id: i64, title: str, format: str, platform: str
+    id: i64, title: str, format: str, platform: str, takes: bool
     impressions: Option<f64>, views: Option<f64>, avg_watch_time: Option<f64>, completion: Option<f64>
     likes: Option<f64>, replies: Option<f64>, reposts: Option<f64>, saves: Option<f64>
     profile_visits: Option<f64>, link_clicks: Option<f64>, follows: Option<f64>
@@ -258,7 +259,10 @@ pub fn brief_lines(root: str) -> Vec<str> needs { ground.cmem.CMemory, ground.db
     let got = (try {
         provide { ground.db.Db.Reading(path) } {
             if !has_format()? { return [] }
-            report(.None, .Some("30d"))?
+            let r = report(.None, .Some("30d"))?
+            // Nobody is asked for a count that is there, or that no command here takes.
+            if all_formats(r.formats, { f => f.counted == 0 }) && !counted(r.from, .None)?.any({ p => p.takes && p.is_blank() }) { return [] }
+            r
         }
     }).ok()
     let .Some(r) = got else { return [] }
@@ -274,7 +278,7 @@ priv fn counted(from: str, channel: Option<str>) -> Vec<Counted> needs { ground.
     let has = has_format()?
     let format_sql = if has { "COALESCE(NULLIF(p.format, ''), 'untagged')" } else { "'untagged'" }
     let posts = core.sql.rows(
-        "SELECT p.id, p.title, $format_sql AS format, COALESCE(MIN(v.delivery_at), p.due_at, p.updated_at) AS sent FROM posts p LEFT JOIN post_versions v ON v.post_id = p.id AND v.delivery_state = 'sent' WHERE p.status = 'posted' OR v.delivery_state = 'sent' GROUP BY p.id ORDER BY p.id",
+        "SELECT p.id, p.title, $format_sql AS format, COALESCE(MIN(v.delivery_at), p.due_at, p.updated_at) AS sent, COALESCE((SELECT MAX(LOWER(w.platform) IN ('${std.text.join(CHANNELS.to_vec(), "', '")}')) FROM post_versions w WHERE w.post_id = p.id), 1) AS takes FROM posts p LEFT JOIN post_versions v ON v.post_id = p.id AND v.delivery_state = 'sent' WHERE p.status = 'posted' OR v.delivery_state = 'sent' GROUP BY p.id ORDER BY p.id",
         []
     )?
     let latest = core.sql.rows(
@@ -287,6 +291,7 @@ priv fn counted(from: str, channel: Option<str>) -> Vec<Counted> needs { ground.
         if sent != "" && core.days.is_after(from, sent) { continue }
         let id = posts.int(i, "id")
         let row = empty_count(id, posts.text(i, "title"), posts.text(i, "format"))
+        row.takes = posts.int(i, "takes") == 1
         for j in 0..latest.rows.len() {
             if latest.int(j, "post_id") != id { continue }
             let platform = std.text.ascii_lower_str(latest.text(j, "platform"))
@@ -302,12 +307,14 @@ priv fn counted(from: str, channel: Option<str>) -> Vec<Counted> needs { ground.
 
 priv fn empty_count(id: i64, title: str, format: str) -> Counted {
     .{
-        id, title: core.say.one_line(title, 80), format: if format == "" { UNTAGGED.clone() } else { format.clone() }, platform: ""
+        id, title: core.say.one_line(title, 80), format: if format == "" { UNTAGGED.clone() } else { format.clone() }, platform: "", takes: true
         impressions: .None, views: .None, avg_watch_time: .None, completion: .None
         likes: .None, replies: .None, reposts: .None, saves: .None
         profile_visits: .None, link_clicks: .None, follows: .None
     }
 }
+
+priv fn Counted.is_blank(p: Counted) -> bool { !METRICS.any({ m => metric_of(p, m) is .Some(_) }) }
 
 priv fn put(mut row: Counted, metric: str, value: f64) {
     match metric {
@@ -439,6 +446,9 @@ priv fn all_formats(formats: [FormatRow], pred: |FormatRow| -> bool) -> bool {
 
 priv fn missing_of(posts: [Counted], formats: [FormatRow]) -> Option<str> {
     if posts.len() == 0 { return .Some("No posted results in this window, so no format can be judged") }
+    if all_formats(formats, { f => f.counted == 0 }) && !posts.any({ p => p.takes && p.is_blank() }) {
+        return .Some("Formats are compared by impressions, watch time or saves, and no post has one of these. They are kept for X, Instagram, TikTok, YouTube and LinkedIn")
+    }
     if all_formats(formats, { f => f.counted == 0 }) { return .Some("Posts are there, and nobody counted what they brought. Record impressions, watch time or saves") }
     if all_formats(formats, { f => f.format == UNTAGGED }) { return .Some("Posts have no format tag yet. Tag them, then count again") }
     if all_formats(formats, { f => f.confidence != "enough" }) { return .Some("Each format has fewer than 3 counted posts, so there is no verdict yet") }

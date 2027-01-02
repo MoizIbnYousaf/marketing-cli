@@ -11,7 +11,7 @@ const MOST_FILE: u64 = 20_000_000
 /// What a command needs to read a site or to ask a paid source. AI answers, the teardown and leads need the same.
 pub bundle Outside = { mktg.local.Near, core.sources.Asks, core.site.visit.Web, std.tasks.Tasks }
 
-pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.local.Near, core.calls.Calls, ground.db.Sqlite, core.tables.Steps, std.sys.Dns, std.tasks.Tasks } fails { core.Refusal } {
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { server.table.Inside, mktg.local.Near, core.calls.Calls, ground.db.Sqlite, core.tables.Steps, std.sys.Dns, std.tasks.Tasks } fails { core.Refusal } {
     let step = c.words.get_cloned(0) ?? "overview"
     if !NAMES.any({ n => n == step }) { fail core.invalid("Unknown seo subcommand: '$step'", ["Available: ${std.text.join(NAMES.to_vec(), ", ")}"]) }
     c.no_more_than(if WITH_WORD.any({ n => n == step }) { 2 } else { 1 })?
@@ -29,7 +29,7 @@ priv fn plainly(r: core.Refusal) -> core.Refusal {
     out
 }
 
-priv fn go(c: mktg.call.Call, step: str, word: Option<str>) -> mktg.output.Done needs { Outside, ground.db.Sqlite, core.tables.Steps, std.sys.Dns } fails { core.Refusal } {
+priv fn go(c: mktg.call.Call, step: str, word: Option<str>) -> mktg.output.Done needs { server.table.Inside, Outside, ground.db.Sqlite, core.tables.Steps, std.sys.Dns } fails { core.Refusal } {
     let (root, dry) = (c.shared.cwd.clone(), c.shared.dry)
     match step {
         "health" => health(c, word)?
@@ -233,7 +233,7 @@ priv fn links(c: mktg.call.Call, word: Option<str>) -> mktg.output.Done needs { 
 
 // --- What is there
 
-priv fn overview(root: str) -> mktg.output.Done needs { Outside, ground.db.Sqlite } fails { core.Refusal } {
+priv fn overview(root: str) -> mktg.output.Done needs { server.table.Inside, Outside, ground.db.Sqlite } fails { core.Refusal } {
     let prices = core.seo.prices(root)?
     let l = core.seo.look(root, prices)?
     let db_path = core.studio.file(root)
@@ -243,16 +243,20 @@ priv fn overview(root: str) -> mktg.output.Done needs { Outside, ground.db.Sqlit
     let steps = core.areas.next_steps(root, mktg.place.home(), .Some("seo"))
     let k = l.kept
     let out: Vec<str> = [k.site.clone() ?? "No site yet", if k.better.why == "" { k.better.say.clone() } else { "${k.better.say}. ${k.better.why}" }]
+    out.append_cloned(k.missed)
     if k.regressions.len() > 0 { out.push("\nRegressions\n${rows(["  [${r.severity}] ${r.kind}: ${r.summary}" for r in k.regressions])}") }
     if k.alerts.len() > 0 { out.push("\nSearch alerts\n${rows(["  [${a.state}] ${a.kind}: ${a.summary}" for a in k.alerts])}") }
     if steps.get_view(0) is .Some(top) { out.push("\nNext: ${top.ask}\n  ${top.why}") }
-    if k.meanwhile is .Some(free) { out.push("\nMeanwhile, free: ${free.say}\n  ${free.why}") }
+    // The repair stands above already, and this is what it did not wait for.
+    if k.meanwhile is .Some(free) {
+        out.push(if steps.get_view(0) is .Some(top) && top.area == "seo" && k.next is .Some(wait) { "\nWhen you have time: ${wait.say}\n  ${wait.why}" } else { "\nMeanwhile, free: ${free.say}\n  ${free.why}" })
+    }
     if k.near.len() > 0 { out.push("\nAlmost there\n${rows(["  ${core.say.commas(r.place)}  ${r.words}" for r in k.near])}") }
     if k.places.len() > 0 { out.push("\nYour searches\n${rows(["  ${at(r.place)}  ${r.words}  ${r.change}" for r in k.places])}") }
     if k.ideas.len() > 0 { out.push("\nWorth going after\n${rows(["  ${i.words}  ${number(i.volume)}" for i in k.ideas])}") }
     let payload = l.json(prices)
     if steps.get_cloned(0) is .Some(top) { payload = core.shape.with(payload, "today", ground.js.of(top)) }
-    let help: Vec<str> = [core.areas.to_type(s.how) for s in steps]
+    let help: Vec<str> = [mktg.do.to_type(s.how) for s in steps]
     .{ json: ground.js.compact(payload), display: .Some(std.text.join(out, "\n")), help }
 }
 
@@ -288,7 +292,7 @@ priv fn each(c: mktg.call.Call, name: str) -> Vec<str> {
 priv fn set(c: mktg.call.Call) -> mktg.output.Done needs { Outside } fails { core.Refusal } {
     let (root, dry) = (c.shared.cwd.clone(), c.shared.dry)
     let wanted = core.seo.Wanted {
-        site: c.text("--site"), country: c.text("--country"), follow: each(c, "--follow"), unfollow: each(c, "--unfollow"), beside: each(c, "--beside"), not_beside: each(c, "--not-beside")
+        site: c.text("--site"), country: c.text("--country"), no_search_console: c.has("--no-search-console"), follow: each(c, "--follow"), unfollow: each(c, "--unfollow"), beside: each(c, "--beside"), not_beside: each(c, "--not-beside")
     }
     // Everything is looked at before the first thing is written.
     let would = core.seo.change(root, wanted, true)?

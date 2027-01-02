@@ -9,6 +9,7 @@ reads:
   - brand/audience.md
   - brand/creative-kit.md
   - brand/landscape.md
+  - brand/learnings.md
 writes:
   - marketing/campaigns/{name}/*.md
 ---
@@ -21,7 +22,7 @@ Text that gets one person to do one thing. It works when it says something true 
 
 ## On Activation
 
-`mktg run direct-response-copy --with-context --json` gives the brand files that are filled in and, when this text belongs to a `mktg grow` move, a `brief`. Use the owner's words from `voice-profile.md`, the claim from `positioning.md`, the reader's own words from `audience.md`. What `landscape.md` lists under Claims Blacklist stays out. With no brand files, ask the four things below and write plainly.
+`mktg run direct-response-copy --with-context --json` gives the brand files that are filled in and, when this text belongs to a `mktg grow` move, a `brief`. Use the owner's words from `voice-profile.md`, the claim from `positioning.md`, the reader's own words from `audience.md`. What `landscape.md` lists under Claims Blacklist stays out, and what `learnings.md` says worked or failed here decides between two versions. With no brand files, ask the four things below and write plainly.
 
 Then pick the job:
 

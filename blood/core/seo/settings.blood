@@ -19,6 +19,8 @@ struct Said {
     searches: Vec<str> = []
     others: Vec<str> = []
     weekly: bool = false
+    /// The day they said that they have no Search Console.
+    @std.Json(omit_empty, rename: "noSearchConsole") no_console: Option<str> = .None
 }
 
 /// The same with what nobody said, taken from what is known.
@@ -35,6 +37,8 @@ pub struct Settings {
     pub weekly: bool = false
     /// Who told of the country: "you", or what [[core.about.home]] says. `.None` when nothing did.
     pub country_from: Option<str> = .None
+    /// The day they said that they have no Search Console, so that nobody asks for its numbers soon.
+    @std.Json(omit_empty) pub no_search_console: Option<str> = .None
 }
 
 // --- What may stand in the file
@@ -69,6 +73,7 @@ priv fn faults(v: std.json.Value) -> Vec<str> needs { ground.text.Icu } {
     if wrong(v, "searches", { x => is_list(x, MOST_SEARCHES, { s => is_search(s) }) }) { out.push("searches should be at most $MOST_SEARCHES searches in small letters, each up to $LONGEST letters") }
     if wrong(v, "others", { x => is_list(x, MOST_OTHERS, { s => is_host(s) }) }) { out.push("others should be at most $MOST_OTHERS sites such as example.com") }
     if wrong(v, "weekly", { x => x.as_bool() is .Some(_) }) { out.push("weekly should be true or false") }
+    if wrong(v, "noSearchConsole", { x => x is .Null || (x.as_str() is .Some(s) && core.days.is_day(s)) }) { out.push("noSearchConsole should be a day such as 2026-12-31") }
     out
 }
 
@@ -96,7 +101,7 @@ priv fn filled(root: str, s: Said) -> Settings needs { Knows } fails { core.Refu
     let told = core.about.told(root)
     let site: Option<str> = if s.site is .Some(_) { s.site.clone() } else { seen_site(root, told)? }
     let home = if s.country is .Some(code) { core.about.Home { country: code.clone(), from: .Some("you") } } else { core.about.home(site, told) }
-    .{ version: s.version, site, country: home.country, searches: s.searches.clone(), others: s.others.clone(), weekly: s.weekly, country_from: home.from }
+    .{ version: s.version, site, country: home.country, searches: s.searches.clone(), others: s.others.clone(), weekly: s.weekly, country_from: home.from, no_search_console: s.no_console.clone() }
 }
 priv fn seen_site(root: str, told: core.about.Told) -> Option<str> needs { std.sys.Fs } fails { core.Refusal } {
     if linked(root)? is .Some(project) { return core.site.address.typed(project.domain) }
@@ -123,6 +128,8 @@ pub struct Wanted {
     pub site: Option<str> = .None
     pub country: Option<str> = .None
     pub weekly: Option<bool> = .None
+    /// They have no Search Console.
+    pub no_search_console: bool = false
     pub follow: Vec<str> = []
     pub unfollow: Vec<str> = []
     pub beside: Vec<str> = []
@@ -139,7 +146,7 @@ priv fn hosts(typed: [str]) -> Vec<str> { [if core.site.address.typed(t) is .Som
 
 /// Two that change at once: one waits for the other, and neither is lost. What is asked for comes together, and a
 /// refusal names every fault.
-pub fn change(root: str, w: Wanted, dry: bool) -> Settings needs { ground.files.Turns, Knows } fails { core.Refusal } {
+pub fn change(root: str, w: Wanted, dry: bool) -> Settings needs { ground.files.Turns, Knows, std.sys.Clock } fails { core.Refusal } {
     TURN.run(root, dry, { =>
         let before = in_file(root)?
         let s = before.ours.clone()
@@ -151,6 +158,7 @@ pub fn change(root: str, w: Wanted, dry: bool) -> Settings needs { ground.files.
         } else if s.site is .None { s.site = seen_site(root, told)? }
         if w.country is .Some(country) { s.country = .Some(std.text.ascii_upper_str(country)) }
         if w.weekly is .Some(on) { s.weekly = on }
+        if w.no_search_console { s.no_console = .Some(core.days.today()) }
         let all = [as_search(one) for one in s.searches]
         for one in w.follow { all.push(as_search(one)) }
         let left = [as_search(one) for one in w.unfollow]

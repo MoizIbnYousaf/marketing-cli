@@ -9,6 +9,22 @@ priv fn turn() -> core.project.Turn { .{ lock: ".mktg/notebook-lock", busy: "Som
 /// The areas that a no to this part is a no to. Whoever wants no posts wants no accounts to post from either.
 priv fn areas_of(p: Part) -> Vec<str> { if p.area == "" { [] } else if p.part == "posts" { ["posts", "accounts"] } else { [p.area.clone()] } }
 
+/// The areas they put off with "later", while the day to ask again has not come. Without a page that can be read nobody
+/// has put anything off: asking twice is better than leaving a part out.
+pub fn put_off(root: str) -> ground.by_name.ByName<core.areas.Later> needs { ground.text.Icu, std.sys.Clock, std.sys.Fs } {
+    let out: ground.by_name.ByName<core.areas.Later> = ground.by_name.ByName.new()
+    let page = load(root) catch { core.Refusal { .. } => .None }
+    let .Some(p) = page else { return out }
+    for one in PARTS {
+        let .Some(a) = p.answers.lookup(one.part) else { continue }
+        let .Some(until) = a.until else { continue }
+        if a.choice != .Later || !core.days.is_after(until, core.days.today()) { continue }
+        let why = core.say.one_line(a.said.clone() ?? "", 160)
+        for area in areas_of(one) { out.insert(area.clone(), .{ why: why.clone(), until: until.clone() }) }
+    }
+    out
+}
+
 /// Their nos as the brief reads them, or `.None` when there are none. One to an area that the Notebook has no part for
 /// stays as it is.
 priv fn Page.refusals(p: Page, root: str) -> Option<str> needs { std.sys.Fs } fails { core.Refusal } {

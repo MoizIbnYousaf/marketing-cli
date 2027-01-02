@@ -54,6 +54,12 @@ priv fn has_film(d: core.sending.Draft) -> bool { d.media.any({ m => m.mime.star
 /// One picture goes on the clipboard. Anything else waits in its folder.
 priv fn is_copied(d: core.sending.Draft) -> bool { d.media.len() == 1 && !has_film(d) }
 
+/// A place that shows no words alone, while the post has nothing else. Theirs is better than one that a program draws.
+priv fn bring_one(place: core.places.Place, d: core.sending.Draft) -> str {
+    if !place.needs_picture() || !d.media.is_empty() { return "" }
+    if place.id == "youtube" { "YouTube takes only a video, so choose one of your own first. " } else { "${place.name} takes no post without a picture or a video, so choose a photo of your own first. " }
+}
+
 /// What the person hears before their post opens. `here`: a browser can open on this computer. `link`: the window with the
 /// post in it, for where it cannot.
 pub fn words(place: core.places.Place, d: core.sending.Draft, here: bool, link: Option<str>) -> str needs { std.sys.Env, std.sys.Fs } {
@@ -71,12 +77,13 @@ pub fn words(place: core.places.Place, d: core.sending.Draft, here: bool, link: 
     if place.id == OWN_WORDS {
         return "$name wants your own words, not mine, so I copy nothing. ${if here { "I open" } else { "Open" }} its page for a new post${if here { "" } else { ":\n\n${h.page ?? ""}\n\nThere" }}: ${h.presses}."
     }
-    if !here { return "I cannot post to $name for you yet. Copy this, open $name on your phone or computer, and paste it there:\n\n${d.text}" }
+    if !here { return "I cannot post to $name for you yet. ${bring_one(place, d)}Copy this, open $name on your phone or computer, and paste it there:\n\n${d.text}" }
     let dragged = if d.media.is_empty() { "" } else { " The folder with your $files opens too${if h.presses.contains("drag") { "" } else { ": drag $them in" }}." }
+    let first = bring_one(place, d)
     if !can_copy() {
-        return "I cannot post to $name for you yet, so this takes ${h.count} presses. I could not copy it on this computer. Copy these words, ${if h.page is .Some(_) { "then I open" } else { "open" }} $name: ${h.presses}.$dragged\n\n${d.text}"
+        return "I cannot post to $name for you yet, so this takes ${h.count} presses. ${first}I could not copy it on this computer. Copy these words, ${if h.page is .Some(_) { "then I open" } else { "open" }} $name: ${h.presses}.$dragged\n\n${d.text}"
     }
-    "I cannot post to $name for you yet, so this takes ${h.count} presses. Your post is copied. ${if h.page is .Some(_) { "I open" } else { "Open" }} $name: ${h.presses}.$dragged"
+    "I cannot post to $name for you yet, so this takes ${h.count} presses. ${first}Your post is copied. ${if h.page is .Some(_) { "I open" } else { "Open" }} $name: ${h.presses}.$dragged"
 }
 
 /// The same in a chat, where no button stands beside it.

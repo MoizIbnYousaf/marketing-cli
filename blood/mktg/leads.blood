@@ -9,7 +9,7 @@ const LIST: str = "mktg leads list --json"
 
 bundle Outside = { mktg.seo.Outside, core.gate.Asking, core.leads.Told }
 
-pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.local.Near, std.sys.Dns, std.tasks.Tasks } fails { core.Refusal } {
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { server.table.Inside, mktg.local.Near, std.sys.Dns, std.tasks.Tasks } fails { core.Refusal } {
     c.no_more_than(2)?
     let settings = ["$name=$value" for (name, value) in std.sys.Env.vars()]
     provide {
@@ -17,13 +17,16 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.local.Near, std.s
     } { go(c)? }
 }
 
-priv fn go(c: mktg.call.Call) -> mktg.output.Done needs { Outside } fails { core.Refusal } {
+priv fn go(c: mktg.call.Call) -> mktg.output.Done needs { server.table.Inside, Outside } fails { core.Refusal } {
     let root = c.shared.cwd.clone()
     let .Some(step) = c.words.get_cloned(0) else {
         let o = core.leads.overview(root)?
-        let steps = core.areas.next_steps(root, mktg.place.home(), .Some("leads"))
-        o.next = [core.areas.AreaStep { how: s.how.clone(), ask: s.ask.clone(), why: s.why.clone(), who: s.who.clone(), cost: s.cost.clone() } for s in steps]
-        return .{ json: json(o), display: .Some(shown(o)), help: [core.areas.to_type(s.how) for s in steps] }
+        let now = core.areas.of_one(root, mktg.place.home(), "leads")
+        if now.first is .Some(_) || o.next.is_empty() { o.next = [] } else { o.next = [o.next[0].clone()] }
+        for one in [now.first.clone(), now.beside.clone()] {
+            if one is .Some(s) { o.next.push(core.areas.AreaStep { how: s.how.clone(), ask: s.ask.clone(), why: s.why.clone(), who: s.who.clone(), cost: s.cost.clone() }) }
+        }
+        return .{ json: json(o), display: .Some(shown(o)), help: [mktg.do.to_type(s.how) for s in o.next] }
     }
     let word = c.words.get_cloned(1)
     match step {

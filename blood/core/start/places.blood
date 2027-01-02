@@ -50,12 +50,20 @@ priv fn names(p: core.about.Profile, a: core.accounts.Account) -> bool needs { g
     false
 }
 
+/// The same for the first post, which is words alone. Nobody can send those to a place that shows none without a picture, so
+/// the person adds one there.
+fn place_for_words(id: str, connected: Vec<str>) -> Option<At> {
+    let at = place_at(id, connected) ?? return .None
+    if at.road == .Direct && core.places.of(id) is .Some(p) && p.needs_picture() { at.road = .ByHand }
+    .Some(at)
+}
+
 /// The two places to name to somebody nobody can place. Whoever has an account nowhere tells the people they know.
 fn places_to_ask(connected: Vec<str>, not: Option<str>, by_hand: bool) -> Vec<At> {
     let ids: Vec<str> = if by_hand { ["whatsapp", "facebook", "instagram"] } else { [p.id.clone() for p in core.places.PLACES if connected.contains(p.id)] }
     if !by_hand { for id in ["x", "linkedin", "bluesky"] { if !ids.contains(id) { ids.push(id.clone()) } } }
     let out: Vec<At> = []
-    for id in ids { if out.len() < 2 && not != .Some(id.clone()) && place_at(id, connected) is .Some(at) { out.push(at.clone()) } }
+    for id in ids { if out.len() < 2 && not != .Some(id.clone()) && place_for_words(id, connected) is .Some(at) { out.push(at.clone()) } }
     out
 }
 

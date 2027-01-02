@@ -135,3 +135,26 @@ test "further answers to questions that count already do not hide whom AI recomm
         assert step.step == .Read && step.say == "1 answer is not read yet. They are further ones to questions that count already, and each can still hold a wrong fact."
     }
 }
+
+test "a weekly check that was cut short is due until its questions are answered, and the brief says how many are" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-cut")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+            let _ = says_yes(root)?
+            let _ = set_weekly(root, .On, false)?
+            answers_of(root, "chatgpt", TOPS, "Roast Lane")?
+            let n = now(root)?
+            let .Some(last) = n.last else { assert false; return }
+            assert n.left > 0 && n.is_due() && n.is_cut_short()
+            assert area(root)?.now.contains("has asked ${last.asks.len() - n.left} of ${last.asks.len()}.")
+            // It goes on with this check. The same questions once more come after a week.
+            read_all(root)?
+            shut(root)?
+            assert !now(root)?.next().say.contains("The last check was on")
+            let _ = set_weekly(root, .Off, false)?
+            assert !now(root)?.is_due()
+        }
+    }
+}

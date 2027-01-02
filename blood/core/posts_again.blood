@@ -192,7 +192,7 @@ fn Saved.becomes_an_idea(mut p: Saved, by: str, mut told: core.Told) needs { gro
     p.choices = []
     p.doing = .None
     p.set_undo(undo)
-    let _ = tell(p.id, by, "skipped", "left it out and kept it as an idea", .None, core.now(), mut told)?
+    let _ = tell(p.id, by, "skipped", OUT, .None, core.now(), mut told)?
 }
 
 /// Nobody has to be asked. What a service has and does not give back is said, with its name. Anything

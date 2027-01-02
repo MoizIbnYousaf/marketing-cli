@@ -3,18 +3,12 @@
 namespace server.brand_files
 
 const NAMES: str = "Use a name from GET /api/brand/files, such as voice-profile.md"
-/// Who writes each one, and what it is for.
-const ABOUT: [(str, str, str); 10] = [
-    ("voice-profile.md", "brand-voice", "How the brand sounds"), ("positioning.md", "positioning-angles", "Why the brand is different")
-    ("audience.md", "audience-research", "Who the brand talks to"), ("competitors.md", "competitive-intel", "Who the brand competes with")
-    ("landscape.md", "landscape-scan", "How the market looks"), ("keyword-plan.md", "seo-content", "What people search for")
-    ("creative-kit.md", "creative", "How the brand looks"), ("stack.md", "", "The tools you use"), ("assets.md", "", "What was made")
-    ("learnings.md", "", "What worked, and what did not")
+/// What each one is for. Who writes it says [[core.brand.owner]].
+const ABOUT: [(str, str); 10] = [
+    ("voice-profile.md", "How the brand sounds"), ("positioning.md", "Why the brand is different"), ("audience.md", "Who the brand talks to")
+    ("competitors.md", "Who the brand competes with"), ("landscape.md", "How the market looks"), ("keyword-plan.md", "What people search for")
+    ("creative-kit.md", "How the brand looks"), ("stack.md", "The tools you use"), ("assets.md", "What was made"), ("learnings.md", "What worked, and what did not")
 ]
-priv fn skill_of(name: str) -> Option<str> {
-    for (file, skill, _) in ABOUT { if file == name && skill != "" { return .Some(skill.clone()) } }
-    .None
-}
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
@@ -27,7 +21,7 @@ struct Listed {
 pub fn list(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } { a.answer(200, std.json.encode(all()?), fetched())? }
 priv fn all() -> Vec<Listed> needs { core.World } fails { core.Refusal } {
     let out: Vec<Listed> = []
-    for (name, _, _) in ABOUT { out.push(listed(name)) }
+    for (name, _) in ABOUT { out.push(listed(name)) }
     for name in core.disk.names(folder()) catch { r => fail in_the_way() ?? r } { if name.ends_with(".md") && !ABOUT.any({ x => x.0 == name }) { out.push(listed(name)) } }
     out
 }
@@ -65,9 +59,9 @@ priv fn folder() -> str needs { core.Place } { std.path.join(core.Place.root(), 
 priv fn listed(name: str) -> Listed needs { core.World } {
     let days: Option<u64> = if core.brand.find(name) is .Some(f) { f.days } else { .None }
     let purpose = ""
-    for (file, _, what) in ABOUT { if file == name { purpose = what.clone() } }
+    for (file, what) in ABOUT { if file == name { purpose = what.clone() } }
     let empty = Listed {
-        name: name.clone(), path: "brand/$name", bytes: 0, mtime: "", exists: false, freshness_window: days, freshness: "missing", age_days: .None, skill: skill_of(name), purpose
+        name: name.clone(), path: "brand/$name", bytes: 0, mtime: "", exists: false, freshness_window: days, freshness: "missing", age_days: .None, skill: core.brand.owner(name), purpose
     }
     // Reading it says what is wrong with it. The list of all shows it as one that is not there.
     let .Some(f) = opened(name) ?? .None else { return empty }
@@ -236,7 +230,7 @@ struct Job { job_id: str, skill: str, file: str, note: str }
 /// Studio runs no skill. The job says that it was asked for, and the CMO does the work.
 pub fn again(a: server.asked.Asked) -> http.Response needs { core.World, server.live.Shows, server.jobs.Jobs } fails { core.Refusal } {
     let name = find(a.must("file"))?
-    let .Some(skill) = skill_of(name) else {
+    let .Some(skill) = core.brand.owner(name) else {
         fail core.invalid("brand/$name has no owning skill: append-only or manual file", ["Pick a file from the canonical 10 with a skill owner (voice-profile, audience, competitors, \u{2026})"])
     }
     if a.dry { return server.answer.dry() }

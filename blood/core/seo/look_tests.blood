@@ -50,3 +50,43 @@ test "a repair that was found already does not wait for the numbers from Google"
         }
     }
 }
+
+priv fn checked_ago(root: str, days_ago: i64, faults: Vec<Fault>) needs { std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let at = core.steps.from_now(-days_ago * 86_400_000)
+    HEALTH.put(root, at, ground.js.of(Health { site: "https://harbor.example/", at: at.clone(), read: 9, fine: 8, faults: faults.clone(), stopped: .None, closed: 0, before: .None }))?
+}
+test "the brief offers the repair before it asks for numbers, and looks at the site again after a week" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("seo-brief")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+            says(root, .{ site: .Some("harbor.example") })?
+            checked_ago(root, 8, [Fault { level: "hurts", ..fault("no-title", ["https://harbor.example/gift"]) }])?
+            let old = area(root)?
+            assert old.next.len() == 1 && old.next[0].how == "mktg seo health --json" && old.state == .Old && !old.now.contains("in a week")
+            checked_ago(root, 0, [Fault { level: "hurts", ..fault("no-title", ["https://harbor.example/gift"]) }])?
+            let found = area(root)?
+            assert found.next.len() == 1 && found.next[0].how == "mktg seo fixes --json" && found.next[0].who == "cmo" && found.state == .Work
+        }
+    }
+}
+test "the numbers of Search Console are asked for in the first week, then one week in four, and not after we have none" {
+    let days = core.days.between("2026-03-02", "2026-04-27")
+    let asked: u64 = 0
+    for i in 7..days { if asks_for_export(.None, .Some("2026-03-02"), core.days.add("2026-03-02", i)) { asked += 1 } }
+    assert asks_for_export(.None, .Some("2026-03-02"), "2026-03-08") && asked >= 7 && asked <= 14
+    assert !asks_for_export(.Some("2026-03-02"), .Some("2026-03-02"), "2026-03-02") && !asks_for_export(.Some("2026-03-02"), .Some("2026-03-02"), "2026-05-30")
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("seo-none")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+            says(root, .{ site: .Some("harbor.example") })?
+            found_today(root, [])?
+            assert area(root)?.next.get_cloned(0) is .Some(ask) && ask.how == EXPORT && ask.why.contains("mktg seo set --no-search-console")
+            says(root, .{ no_search_console: true })?
+            assert area(root)?.next.is_empty() && read(root)?.site == .Some("https://harbor.example/")
+        }
+    }
+}

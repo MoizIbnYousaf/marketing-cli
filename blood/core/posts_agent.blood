@@ -357,6 +357,7 @@ priv fn Saved.why_ask(p: Saved, because: Option<str>, found: Vec<str>) -> Option
 pub fn ready(id: i64, agent: str, message: Option<str>, because: Option<str>, dry: bool) -> Post needs { core.Asks } fails { core.Refusal } {
     core.agents.may_sign(agent)?
     let seen = load(id)?
+    if !seen.with_person() && seen.left_out_before()? is .Some(no) { fail no }
     if !seen.versions.any({ v => v.is_leaving() }) && !seen.already_approved()? { fits(seen, "Change it with PATCH /api/posts/$id, then mark it ready again")? }
     let look = look_at(core.Place.root())
     let found = seen.finds_all(look)

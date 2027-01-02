@@ -24,7 +24,7 @@ Everything lives in one table, `marketing/leads/`, which stays out of Git. `mktg
 
 ## On Activation
 
-1. Run `mktg leads --json`. Is `states.answered` above 0? Begin with [Somebody Answered](#somebody-answered): neither `today` nor `next` shows those companies. After that, `today` is who to write to and `next` is the one thing to do now. Do that, then run it again.
+1. Run `mktg leads --json`. Is `states.answered` above 0? Begin with [Somebody Answered](#somebody-answered): neither `today` nor `next` shows those companies. After that, `today` is who to write to and the first of `next` is the one thing to do now. Do that, then run it again. A second one belongs to another part, such as the set-up, and can wait.
 2. Read `brand/audience.md`, `brand/positioning.md` and `brand/competitors.md` if present. All optional.
 3. An older list in `marketing/leads/*.csv`? `mktg leads bring <file> --json`, then `mktg leads keep --json`.
 4. `agree`, `sender`, `sent` and `delete` are the person's. Each answers `NEEDS_YES` first: show them `error.yes.leaves`, and when they said yes, run `error.yes.command` with their name and exact words.

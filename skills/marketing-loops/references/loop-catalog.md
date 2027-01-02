@@ -368,10 +368,10 @@ Loops are grouped by function. Naming follows the "The X loop" convention.
 - **Skills used**: `competitive-intel`, `seo-content`, `positioning-angles`
 - **Loop body**:
   1. `mktg compete scan --json` reads every followed page and says which changed. Not followed yet? `mktg compete watch <url>` for the home page, the price page and the changelog of three to five competitors.
-  2. `mktg compete diff <url> --json` for each one that changed. Without `mktg`, keep the text of each page and compare.
+  2. `mktg compete diff <url> --json` for each one that changed: it shows the page before the change and now. Without `mktg`, keep the text of each page and compare.
   3. Summarize meaningful changes; flag anything needing a response (comparison-page update, counter-messaging).
 - **Self-check**: Substantive vs. cosmetic? Don't raise a copy tweak as a strategic shift.
-- **State / idempotency**: `mktg compete` keeps the last text of each page. Without it, store one snapshot per page, and don't re-flag a known change.
+- **State / idempotency**: `mktg compete` keeps and compares the title, the description, the headings and the prices of each page, not the rest of the text. Read a page yourself when its wording matters. Without it, store one snapshot per page, and don't re-flag a known change.
 - **Stop / bail-out**: No meaningful diffs → log "no change."
 - **Output**: A change digest + recommended responses.
 

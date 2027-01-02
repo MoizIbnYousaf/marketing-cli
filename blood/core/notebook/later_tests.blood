@@ -1,0 +1,42 @@
+/// A "later" is theirs: every part of the program keeps to it until its day.
+namespace core.notebook
+
+priv fn part(root: str, name: str) -> core.areas.Area needs { core.areas.Reads } {
+    for a in core.areas.all(root, root) { if a.area == name { return a.clone() } }
+    core.areas.Area { area: "", state: .Empty, now: "", next: [], more: "", skill: "" }
+}
+priv fn puts_off(root: str, name: str) needs { Changes } fails { core.Refusal, core.growth.NotNow } {
+    let _pressed = answer_gap(root, root, name, said("later", "Not now, ask me next month"), .{ via: .Some("codex") }, false)?
+}
+
+test "later keeps a part out of the brief until its day, and never hides what they were asked already" {
+    provide { std.os.Libc, std.sys.Host, std.sys.ProcSys, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("later")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        lay(root)?
+        ground.files.write_whole("$root/.mktg/publish/fern-week-postiz.json", "{\"version\":1,\"campaign\":\"c\",\"catalog\":\"postiz\",\"sent\":{\"a\":{\"postedAt\":\"2026-02-01T09:00:00.000Z\",\"providers\":[\"x\"]}}}")?
+        ground.files.write_whole("$root/.seo/seo.json", "{\"version\":1,\"site\":\"https://harbor.example/\"}")?
+        assert part(root, "posts").next.get_cloned(0) is .Some(write) && write.how == "post.create"
+        for (name, area) in [("posts", "posts"), ("search", "seo"), ("ai", "aeo")] {
+            puts_off(root, name)?
+            let quiet = part(root, area)
+            assert quiet.next.is_empty() && quiet.not_for_us is .None
+            assert quiet.later is .Some(l) && l.until == core.days.add(core.days.today(), DAYS_LATER) && l.why == "Not now, ask me next month"
+        }
+        // Whoever wants no posts for now needs no account to post from either.
+        assert part(root, "accounts").later is .Some(_)
+        // On the day itself it is asked again.
+        let page = std.sys.Fs.read_text("$root/$FILE")?
+        ground.files.write_whole("$root/$FILE", page.replace(core.days.add(core.days.today(), DAYS_LATER), core.days.today()))?
+        let back = part(root, "posts")
+        assert back.later is .None && back.next.get_cloned(0) is .Some(again) && again.how == "post.create"
+        // A post that waits for their yes is not new work.
+        ground.files.write_whole("$root/$FILE", page)?
+        provide { core.tables.Kept(core.tables.file(root)), core.Live.Nobody } {
+            let _ = core.sql.run("INSERT INTO posts (title, status, agent, created_at, updated_at) VALUES ('Friday loaves', 'needs_you', 'cmo', '2026-01-01T12:00:00Z', '2026-01-01T12:00:00Z')", [])?
+        }
+        let waits = part(root, "posts")
+        assert waits.later is .Some(_) && waits.next.len() == 1 && waits.next[0].how == "post.approve"
+    }
+}

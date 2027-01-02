@@ -61,6 +61,8 @@ struct Known {
     worth_fixing: Option<str>
     /// What the Notebook asks them now: about that gap, or where their last customers came from.
     gap: Option<core.next.Step>
+    /// They said "later" to posts, and the day to ask again has not come.
+    posts_rest: bool
     /// A page opened by this program is seen by somebody.
     here: bool
     /// For somebody who is not at this computer: the window with the first post in it.
@@ -118,7 +120,7 @@ fn known_with(root: str, home: str, state: Option<State>, lost: bool) -> Known n
     let connected: Vec<str> = []
     for a in accounts { if !connected.contains(a.platform) { connected.push(a.platform.clone()) } }
     let place: Option<str> = if first is .Some(f) && (f.place is .Some(_) || f.not is .Some(_)) { f.place.clone() } else { place_for(profiles, connected) }
-    let at = place_at(place ?? "", connected)
+    let at = place_for_words(place ?? "", connected)
     let boxed: Option<core.sending.Post> = .None
     if first is .Some(f) && f.id is .Some(id) { for p in outbox { if p.id == id { boxed = .Some(p.clone()) } } }
     let live: Option<Live> = if said_live is .Some(_) { said_live.clone() } else { out_already(boxed, own, growth) }
@@ -161,7 +163,7 @@ fn known_with(root: str, home: str, state: Option<State>, lost: bool) -> Known n
         described: words.is_described() && (theirs || first is .Some(_) || posts), theirs
         before: first is .None && said_live is .None && (live is .Some(_) || (state is .None && (posts || is_growing))), has_posts: first is .None && posts
         state: state.clone(), card: made, goal, said_goal: if growth is .Some(g) { g.said_goal.clone() } else { .None }, waits_for_us: post is .Some(p) && p.state == .Going && boxed is .None, post, too_long, place, connected, speaker, names_account
-        taken_back: boxed is .Some(p) && p.state == .Cancelled, sign_in_again: again, live, worth_fixing, gap, here: core.by_hand.has_screen(), link
+        taken_back: boxed is .Some(p) && p.state == .Cancelled, sign_in_again: again, live, worth_fixing, gap, posts_rest: core.notebook.put_off(root).contains("posts"), here: core.by_hand.has_screen(), link
     }
 }
 

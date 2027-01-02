@@ -63,7 +63,7 @@ pub fn render_brief(b: core.areas.Brief, s: mktg.call.Shared, show_all_areas: bo
     lines.append_move(["", s.bold(if show_all_areas { "  Everything" } else { "  Where things stand" })])
     if shown_areas.is_empty() { lines.push("  Nothing set up yet.") }
     for a in shown_areas {
-        let no = if a.not_for_us is .Some(no) { s.dim(" You said no${if no.why == "" { "" } else { ": ${no.why}" }}") } else { "" }
+        let no = if a.not_for_us is .Some(no) { s.dim(" You said no${if no.why == "" { "" } else { ": ${no.why}" }}") } else if a.later is .Some(put) { s.dim(" You said later: I ask again on ${core.days.plain(put.until, b.date)}.") } else { "" }
         lines.push("  ${a.area}${" ".repeat(12 - std.num.min(12, a.area.len()))} ${a.now}$no")
     }
     std.text.join(lines, "\n")

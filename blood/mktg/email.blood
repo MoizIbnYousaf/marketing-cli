@@ -48,7 +48,7 @@ priv fn get(c: mktg.call.Call) -> mktg.output.Done needs { ground.hash.CommonCry
 priv fn versions(c: mktg.call.Call) -> mktg.output.Done needs { std.sys.Fs } fails { core.Refusal } {
     let slug = slug_of(c, "Usage: mktg email versions <slug> [--diff a..b] --json")?
     core.resource_id(slug, "email template")?
-    let m = core.email_saved.manifest(c.shared.cwd, slug)? ?? fail core.not_found("email template: $slug", [])
+    let m = core.email_saved.manifest(c.shared.cwd, slug)? ?? fail core.not_found("email template: $slug", core.email_saved.there(c.shared.cwd))
     .{ json: if given(c, "--diff") is .Some(range) { std.json.encode(core.email_saved.diff(c.shared.cwd, slug, m, range)?) } else { ground.js.compact(m) } }
 }
 

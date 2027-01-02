@@ -70,6 +70,8 @@ pub fn Growth.next_step(g: Growth, today: str) -> NextStep needs { ground.text.I
 priv fn Growth.fill_goal(g: Growth, mut out: NextStep) {
     out.how = ["Read the project first: README, home page, pricing, docs, and any analytics you can open. Note what you already know."]
     if g.said_goal is .Some(said) { out.how.push("They already said the goal is \"$said\". Ask only for the number or date that is missing.") }
+    let told: Option<str> = if g.said_customers is .Some(_) { g.said_customers.clone() } else if g.business is .Some(b) { b.knows() } else { .None }
+    if told is .Some(words) { out.how.push("About their customers they already said: \"$words\". Ask only what is missing there.") }
     out.how.push("Ask the owner only what you could not find, all in one message.")
     out.how.push("Save their answers. Never fill a gap with a guess.")
     out.ask = .Some([
@@ -154,18 +156,22 @@ priv fn Growth.fill_move(g: Growth, mut out: NextStep, today: str) needs { groun
     let .Some(focus) = g.focus else { return }
     let hours = b.hours_per_week ?? 0.0
     let time = match g.hours_left(today) {
-        .None => "the time they have (nobody has said how much, so ask)"
+        .None => "the time they have"
         .Some(left) => if left < hours { "the ${said_number(left)} hours left this week" } else { "${said_number(left)} hours a week" }
     }
     let money = match b.monthly_budget {
         .None => "no money until they say what may be spent", .Some(n) if n > 0.0 => "a budget of ${b.currency}${said_number(n)} a month", _ => "no budget"
     }
     let live = g.live()
+    if b.hours_per_week is .None || b.monthly_budget is .None {
+        let open = if b.hours_per_week is .Some(_) { "how much money there is a month" } else if b.monthly_budget is .Some(_) { "how many hours a week they have" } else { "how many hours a week and how much money a month they have" }
+        out.how.push("Nobody has said $open. Ask once, and save it: $GIVES")
+    }
     for m in live { out.how.push(news_line(m.id)) }
     if g.moves.view_of().any({ m => m.result is .Some(_) }) { out.how.push("Read what was already tried in marketing/GROWTH.md, and brand/learnings.md. Do not repeat a move that fell short without changing it.") }
     if live.len() > 0 { out.how.push("Count something only the new move can change, so you can tell the two apart.") }
     out.how.push("Think of three moves that fit $time and $money. Doing it by hand counts: introductions, visits, calls.")
-    out.how.push("Let one of the three use what is known about the people who already bought: ${core.say.sentence(b.customers)}")
+    if b.knows() is .Some(who) { out.how.push("Let one of the three use what is known about the people who already bought: ${core.say.sentence(who)}") }
     out.how.push("When the sums say the goal is far off its pace, tell the owner, and prefer a move big enough to matter.")
     out.how.push("Recommend the one most likely to change the number soonest. Say in one line why the other two lost, and save that with it.")
     out.how.push("Look for the strongest reason it would fail. If the move costs money or takes more than a week of the owner's hours, have a new agent argue against it first.")
@@ -210,11 +216,15 @@ priv fn Business.ruled(b: Business) -> Option<str> {
     if parts.len() == 0 { .None } else { .Some(std.text.join(parts, " ")) }
 }
 
-priv fn Growth.fill_one(g: Growth, mut out: NextStep, m: Move, today: str) {
+priv fn Growth.fill_one(g: Growth, mut out: NextStep, m: Move, today: str) needs { ground.text.Icu } {
     let .Some(b) = g.business else { return }
     out.at = .Some(m.id.clone())
     match out.step {
-        "agree" => m.fill_agree(mut out, b), "approve" => m.fill_approve(mut out, b), "publish" => m.fill_publish(mut out, today)
+        "agree" => {
+            m.fill_agree(mut out, b)
+            if g.dropped_like(m).get_cloned(0) is .Some(old) { out.how.push("They said no to one like it: ${old.why_dropped(today)}. Say so, and what is different now.") }
+        }
+        "approve" => m.fill_approve(mut out, b), "publish" => m.fill_publish(mut out, today)
         "measure" => m.fill_measure(mut out, today), _ => m.fill_make(mut out, b)
     }
     if out.step is "agree" | "approve" | "make" { out.limits = b.ruled() }
@@ -234,6 +244,7 @@ priv fn Move.fill_agree(m: Move, mut out: NextStep, b: Business) {
     ]
     if b.ruled() is .Some(_) { out.how.push("Check the three lines against their limits before you show them.") }
     out.how.push("Save it only after they say yes. If they want other words, save those with mktg grow message ${m.id} and show them again.")
+    out.how.push("They say no? Save their reason, so nobody brings it up again the same way: ${Step.Drop.command(.Some(m.id.clone()))}")
     out.command = .Some(Step.Agree.command(.Some(m.id.clone())))
 }
 

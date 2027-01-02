@@ -132,6 +132,8 @@ pub struct Kept {
     pub searches: Vec<str>
     pub others: Vec<str>
     pub weekly: bool
+    /// What the weekly look did not find out, and why.
+    @std.Json(omit_empty) pub missed: Vec<str> = []
     pub health: Option<Health>
     pub found: Option<Found>
     pub near: Vec<FoundRow>
@@ -216,17 +218,21 @@ priv fn by_health(health: Option<Health>) -> Option<Better> needs { std.sys.Cloc
     let .Some(h) = health else { return .None }
     let .Some(b) = h.before else { return .None }
     let when = since(b.at, h.at)
-    if b.fixed + b.fresh == 0 { return .Some(.{ state: "same", say: "Your site is the same as $when", why: "Look again in a week to see if it gets better", days: .None }) }
+    if b.fixed + b.fresh == 0 { return .Some(.{ state: "same", say: "Your site is the same as $when", why: look_again(health), days: .None }) }
     let state = if b.fixed == b.fresh { "same" } else if b.fixed > b.fresh { "up" } else { "down" }
     let how = match state { "up" => "Healthier than", "down" => "Less healthy than", _ => "About the same as" }
     .Some(.{ state, say: "$how $when", why: "${many(b.fixed.to_f64(), "fault", "faults")} fixed, ${b.fresh} new", days: .None })
+}
+/// An old check is named with its day. Nobody is told to wait a week that is over.
+priv fn look_again(health: Option<Health>) -> str needs { std.sys.Clock } {
+    if health is .Some(h) && is_old(h.at) { "The last check was on ${core.days.said(h.at)}" } else { "Look again in a week to see if it gets better" }
 }
 /// What people find says more than places, and places say more than the state of the site.
 priv fn better_of(k: Kept) -> Better needs { std.sys.Clock } {
     if by_clicks(k.found) is .Some(b) { return b }
     if by_places(k.places) is .Some(b) { return b }
     if by_health(k.health) is .Some(b) { return b }
-    if k.found is .Some(_) || k.places.len() > 0 || k.health is .Some(_) { return .{ state: "first", say: "The first look is done", why: "Look again in a week to see if it gets better", days: .None } }
+    if k.found is .Some(_) || k.places.len() > 0 || k.health is .Some(_) { return .{ state: "first", say: "The first look is done", why: look_again(k.health), days: .None } }
     .{ state: "none", say: "Nothing is measured yet", why: "", days: .None }
 }
 
@@ -240,13 +246,23 @@ priv fn first_fix(k: Kept, fixes: [Fix], is: |Fix| -> bool) -> Option<Step> {
     for f in fixes { if f.in_plan is .None && is(f) { return .Some(.{ say: f.name.clone(), why: f.why.clone(), act: .Some("plan.propose"), skill: .Some(f.skill.clone()), cost: .None }) } }
     .None
 }
+const DAYS_WITHOUT: i64 = 90
+/// Whoever does not answer is asked for the numbers of Search Console in the week of the first check, and then in one
+/// week of four. After "we have none" it rests longer.
+priv fn asks_for_export(none_since: Option<str>, first_check: Option<str>, today: str) -> bool {
+    if none_since is .Some(on) && core.days.between(on, today) < DAYS_WITHOUT { return false }
+    let is_new = if first_check is .Some(day) { core.days.between(day, today) < 7 } else { true }
+    is_new || std.i64.rem_floor(core.days.between("1970-01-05", today), 28) < 7
+}
 /// One thing, not a list. What blocks everything else comes first, then what is free. `price`: of looking where the site
-/// comes up.
-priv fn next_of(k: Kept, fixes: [Fix], price: Price) -> Option<Step> needs { std.sys.Clock } {
+/// comes up. `asks`: whether it is time to ask for the numbers of Search Console.
+priv fn next_of(k: Kept, fixes: [Fix], price: Price, asks: bool) -> Option<Step> needs { std.sys.Clock } {
     if k.site is .None { return .Some(step("Say which site is yours", "Checking it is free. Whoever has none can come up on Google Maps, free too: the skill off-page-seo says how", "seo.set")) }
     let .Some(health) = k.health else { return .Some(step("Check your site", "It is free, and what is broken there holds back everything else", "seo.check-site")) }
     if first_fix(k, fixes, { f => f.when == "first" }) is .Some(s) { return .Some(s) }
-    if k.found is .None { return .Some(step("Add your numbers from Search Console", "They are free, and they are what Google really counted", EXPORT)) }
+    // The week goes on without numbers that only the person can fetch.
+    if k.found is .None && is_old(health.at) { return .Some(again(health)) }
+    if k.found is .None && asks { return .Some(step("Add your numbers from Search Console", "They are free, and they are what Google really counted", EXPORT)) }
     if first_fix(k, fixes, { f => f.id.starts_with("near/") }) is .Some(s) { return .Some(s) }
     let looked: Option<str> = if k.places.len() > 0 { .Some(k.places[0].at.clone()) } else { .None }
     if price.can && (if looked is .Some(at) { is_old(at) } else { k.searches.len() > 0 }) {
@@ -254,10 +270,12 @@ priv fn next_of(k: Kept, fixes: [Fix], price: Price) -> Option<Step> needs { std
         return .Some(.{ say: "See where you come up now", why, act: .Some("seo.check-places"), skill: .None, cost: .Some(price.say.clone()) })
     }
     if first_fix(k, fixes, { f => f.when == "next" }) is .Some(s) { return .Some(s) }
-    if is_old(health.at) { return .Some(step("Check your site again", "The last check was on ${core.days.said(health.at)}", "seo.check-site")) }
+    if is_old(health.at) { return .Some(again(health)) }
     if k.planned is .Some(p) { return .Some(.{ say: p.say(), why: core.proposals.ONE_AT_A_TIME.clone(), act: .None, skill: .None, cost: .None }) }
     .None
 }
+
+priv fn again(health: Health) -> Step needs { std.sys.Clock } { step("Check your site again", "The last check was on ${core.days.said(health.at)}", "seo.check-site") }
 
 /// Fetching numbers from Google can take a person days. A repair that was found already need not wait for them. It goes
 /// into the plan like any other, and nothing is changed before their yes.
@@ -578,6 +596,7 @@ priv fn look_with(root: str, s: Settings, price: Price) -> Look needs { Reads } 
     let idea_notes = partial_notes(ideas)
     let k = Kept {
         site: s.site.clone(), country: s.country.clone(), country_from: s.country_from.clone(), searches: s.searches.clone(), others: s.others.clone(), weekly: s.weekly
+        missed: if s.weekly { missed_in(root, if health is .Some(h) { .Some(h.at.clone()) } else { .None }, if all_places.get_view(0) is .Some(p) { .Some(p.at.clone()) } else { .None }) } else { [] }
         health: health.clone(), found: found.clone(), near, places: followed(all_places.clone(), s.searches), ideas, idea_notes, links: last, links_before
         sides: OTHERS.last<Sides>(root)?, planned: core.proposals.planned_from(g, "seo"), better: .{ state: "none", say: "", why: "", days: .None }, next: .None
         pages: pages_from_health(health, scoped, rendered)
@@ -591,7 +610,7 @@ priv fn look_with(root: str, s: Settings, price: Price) -> Look needs { Reads } 
     }
     let fixes = fixes_of(k, g)
     k.better = better_of(k)
-    k.next = next_of(k, fixes, price)
+    k.next = next_of(k, fixes, price, asks_for_export(s.no_search_console, HEALTH.first_day(root), core.days.today()))
     k.meanwhile = meanwhile_of(k, fixes)
     .{ kept: k, fixes }
 }

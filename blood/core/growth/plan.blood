@@ -37,7 +37,7 @@ priv fn words_of(text: str) -> Vec<str> needs { ground.text.Icu } {
     let plain = ground.text.normal(ground.text.lower(text), .Nfkc)
     [f.text(plain, 0) for f in ground.rx.of(r"[\p{L}\p{M}\p{N}']+", "gu").all(plain)]
 }
-priv fn same_words(a: str, b: str) -> bool needs { ground.text.Icu } {
+fn same_words(a: str, b: str) -> bool needs { ground.text.Icu } {
     let (one, two) = (words_of(a), words_of(b))
     a == b || (one.len() > 0 && one == two)
 }
@@ -278,7 +278,7 @@ pub fn Growth.answer(mut g: Growth, id: Option<str>, input: std.json.Value, toda
     let waiting = g.planned(.Shown)
     let found: Option<Planned> = if id is .Some(name) { g.in_plan(name) } else if waiting.len() == 1 { waiting.get_cloned(0) } else { .None }
     let .Some(p) = found else {
-        fail core.invalid(if id is .Some(name) { "No move '$name' in the plan. Moves: ${ids_of(plan.moves, "none")}" } else { "Name the move. Waiting: ${ids_of(waiting, "none")}" }, [])
+        fail core.invalid(if id is .Some(name) { "No move '$name' in the plan. Moves: ${ids_of(plan.moves, "none")}" } else { "Name the move. Waiting: ${ids_of(waiting, "none")}" }, Step.Answer.for_one_of([p.id.clone() for p in waiting]))
     }
     let state = g.state_of(p)
     if state is .Running | .Done | .Dropped { fail core.invalid("\"${p.title}\" is ${state.name()}. ${if state == .Running { "Stop it with mktg grow drop" } else { "Its result is in marketing/GROWTH.md" }}", []) }

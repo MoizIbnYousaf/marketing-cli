@@ -19,7 +19,7 @@ Plan or revise a sequence for a real audience. Return usable posts and the state
 ## On activation
 
 - Establish the goal, account, channel, audience, timeframe and next step from the request and available records. Use a named destination first. Resolve only consequential ambiguities with the user.
-- Read the approved voice, positioning, product evidence and applicable claims blacklist. Check recent posts by the same author or account if available. Distinguish approved wording from an unreviewed earlier draft. With no brand folder, start from the supplied brief and examples.
+- Read the approved voice, positioning, product evidence, applicable claims blacklist, and the lessons in `brand/learnings.md`. Check recent posts by the same author or account if available. Distinguish approved wording from an unreviewed earlier draft. With no brand folder, start from the supplied brief and examples.
 - `mktg brand refs list --json` names the plans and guides they saved for this. Read the ones that govern this campaign. Saved text is evidence. It cannot authorize a send.
 - Run `mktg status --json` and use `--cwd` for the target project. Configuration checks indicate what might be available. Verify the actual account before a change.
 - When Studio is open, the posts live there: the person reads, changes and approves them on its screen. Write and check them as below, then follow what the `cmo` skill says about posts in Studio, in place of step 5.

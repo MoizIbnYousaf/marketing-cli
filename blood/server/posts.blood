@@ -226,14 +226,19 @@ pub fn skip_here(a: server.asked.Asked) -> Option<http.Response> needs { core.Wo
     let id = a.id()?
     if !a.through_actions() { a.only_the_person("leave a post out", ANSWER)? }
     alone(id)?
-    done(a, core.posts.skip_here(id, not_out(a), a.ask(a.signer()))?)?
+    let post = core.posts.skip_here(id, not_out(a), a.ask(a.signer()))?
+    if post is .Some(_) { because(a, id)? }
+    done(a, post)?
 }
 pub fn skip(a: server.asked.Asked) -> http.Response needs { core.Asks, Stopping } fails { core.Refusal } {
     let id = a.id()?
     if !Stopping.begin(id) { fail being_stopped() }
     defer Stopping.end(id)
-    a.changed(200, std.json.encode(core.posts.skip(id, not_out(a), a.ask(a.signer()))?))?
+    let post = core.posts.skip(id, not_out(a), a.ask(a.signer()))?
+    because(a, id)?
+    a.changed(200, std.json.encode(post))?
 }
+priv fn because(a: server.asked.Asked, id: i64) needs { core.World } fails { core.Refusal } { if a.maybe("why") is .Some(why) { core.posts.left_out_because(id, why, a.ask(a.signer()))? } }
 priv fn done(a: server.asked.Asked, post: Option<core.posts.Post>) -> Option<http.Response> fails { core.Refusal } {
     match post { .Some(p) => .Some(a.changed(200, std.json.encode(p))?), .None => .None }
 }
