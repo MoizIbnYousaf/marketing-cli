@@ -39,6 +39,11 @@ pub fn Shelf.last<T: std.Json + std.Clone>(s: Shelf, root: str) -> Option<T> nee
     let found = s.read<T>(root, files[0..1])?
     if found.len() == 0 { .None } else { .Some(found[0].clone()) }
 }
+/// The day of the oldest one that is kept.
+fn Shelf.first_day(s: Shelf, root: str) -> Option<str> needs { std.sys.Fs } {
+    let files = s.files(root)
+    if files.len() > 0 && files.get_view(files.len() - 1) is .Some(f) { .Some(f[s.name.len() + 1..s.name.len() + 11].clone()) } else { .None }
+}
 /// `at` names the file, to the millisecond.
 pub fn Shelf.put(s: Shelf, root: str, at: str, value: std.json.Value) needs { std.sys.Fs } fails { core.Refusal } {
     let mark = std.json.object()

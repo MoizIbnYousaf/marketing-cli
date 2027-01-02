@@ -228,7 +228,10 @@ priv fn overview(root: str) -> mktg.output.Done needs { Outside, ground.db.Sqlit
     if k.regressions.len() > 0 { out.push("\nRegressions\n${rows(["  [${r.severity}] ${r.kind}: ${r.summary}" for r in k.regressions])}") }
     if k.alerts.len() > 0 { out.push("\nSearch alerts\n${rows(["  [${a.state}] ${a.kind}: ${a.summary}" for a in k.alerts])}") }
     if steps.get_view(0) is .Some(top) { out.push("\nNext: ${top.ask}\n  ${top.why}") }
-    if k.meanwhile is .Some(free) { out.push("\nMeanwhile, free: ${free.say}\n  ${free.why}") }
+    // The repair stands above already, and this is what it did not wait for.
+    if k.meanwhile is .Some(free) {
+        out.push(if steps.get_view(0) is .Some(top) && top.area == "seo" && k.next is .Some(wait) { "\nWhen you have time: ${wait.say}\n  ${wait.why}" } else { "\nMeanwhile, free: ${free.say}\n  ${free.why}" })
+    }
     if k.near.len() > 0 { out.push("\nAlmost there\n${rows(["  ${core.say.commas(r.place)}  ${r.words}" for r in k.near])}") }
     if k.places.len() > 0 { out.push("\nYour searches\n${rows(["  ${at(r.place)}  ${r.words}  ${r.change}" for r in k.places])}") }
     if k.ideas.len() > 0 { out.push("\nWorth going after\n${rows(["  ${i.words}  ${number(i.volume)}" for i in k.ideas])}") }
@@ -270,7 +273,7 @@ priv fn each(c: mktg.call.Call, name: str) -> Vec<str> {
 priv fn set(c: mktg.call.Call) -> mktg.output.Done needs { Outside } fails { core.Refusal } {
     let (root, dry) = (c.shared.cwd.clone(), c.shared.dry)
     let wanted = core.seo.Wanted {
-        site: c.text("--site"), country: c.text("--country"), follow: each(c, "--follow"), unfollow: each(c, "--unfollow"), beside: each(c, "--beside"), not_beside: each(c, "--not-beside")
+        site: c.text("--site"), country: c.text("--country"), no_search_console: c.has("--no-search-console"), follow: each(c, "--follow"), unfollow: each(c, "--unfollow"), beside: each(c, "--beside"), not_beside: each(c, "--not-beside")
     }
     // Everything is looked at before the first thing is written.
     let would = core.seo.change(root, wanted, true)?

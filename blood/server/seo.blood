@@ -155,7 +155,7 @@ priv fn kept<T: std.Json>(a: server.asked.Asked, now: T) -> http.Response needs 
 
 pub fn set(a: server.asked.Asked) -> http.Response needs { Keeps } fails { core.Refusal } {
     let wanted = core.seo.Wanted {
-        site: a.maybe("site"), country: a.maybe("country"), follow: a.texts("follow") ?? [], unfollow: a.texts("unfollow") ?? []
+        site: a.maybe("site"), country: a.maybe("country"), no_search_console: core.shape.yes(a.body, "noSearchConsole"), follow: a.texts("follow") ?? [], unfollow: a.texts("unfollow") ?? []
         beside: a.texts("beside") ?? [], not_beside: a.texts("notBeside") ?? []
     }
     kept(a, core.seo.change(core.Place.root(), wanted, a.dry) catch { r => fail no(r) })?
