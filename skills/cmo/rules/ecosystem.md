@@ -4,14 +4,16 @@
 
 **Trigger:** "which tool do I use for this", "where do I get this data", "scrape this site", "read this page for me"
 
-Three tools come first, each for its own job. This table is the one place that says so. The search of mktg answers from it too.
+Four tools come first, each for its own job. This table is the one place that says so, and other files point here. The search of mktg answers from it too.
 
 | Tool | For | Skills | Connected when | Without it |
 |---|---|---|---|---|
-| Firecrawl | Reading the web: read a page, scrape or save a whole site, search the web | `competitive-intel`, `audience-research`, `landscape-scan`, `marketing-teardown`, `reverse-engineer-marketing`, `lead-generation`, `ai-seo`, `seo-content` | `firecrawl status` says who is signed in, or you have tools named `firecrawl_...` | Single pages and web search still work without an account, up to a daily limit. After that, your own web search and page reading |
+| `mktg browser read <url> --json` | One public page, also one that JavaScript draws. Free, on this computer | All that read a page | `mktg browser doctor --json` says `"ok": true`. `mktg browser install` gets it, free | Firecrawl, then your own page reader |
+| Firecrawl | Searching the web, saving a whole site, and a page that `mktg browser read` does not get | `competitive-intel`, `audience-research`, `landscape-scan`, `marketing-teardown`, `reverse-engineer-marketing`, `lead-generation`, `ai-seo`, `seo-content` | `firecrawl status` says who is signed in, or you have tools named `firecrawl_...` | Single pages and web search still work without an account, up to a daily limit. After that, your own web search and page reading |
 | treg | Everything else from outside: search volumes, rankings, links, companies, social profiles, trends, ads | `seo-content`, `seo-audit`, `off-page-seo`, `lead-generation`, `ai-seo`, `ads`, `audience-research` | `treg balance` answers, or you have its `catalog_search` tool | The person's own exports, such as Search Console and ad reports, and what Firecrawl can read. A number nobody measured stays unknown |
 | ElevenLabs | Voice: a voiceover, narration, a script read aloud, in many languages | `text-to-speech` | `mktg voice --json` says `connected`, or your app has its own ElevenLabs connection | The person reads the script aloud. A video also works with words on the screen |
 
+- **The order for one public page:** `mktg browser read`, when it is installed. Then Firecrawl, when the answer says `waf_blocked: true` or has no text. Then your own page reader. The commands of mktg that read pages do the first two by themselves. A page behind a sign-in: `terminal-browser`, with the person (`rules/terminal-browser.md`).
 - **treg is asked by the job, not by the name of a provider:** `treg catalog search "<the job>"`, then the price with `treg catalog get <id>`, then the call.
 - **Firecrawl and treg may both be asked for one question.** Say which one each number is from, and keep two sources apart.
 - **Anything else that does the same job is the second choice,** for when the person already has it: OpenSEO for search data, for example.

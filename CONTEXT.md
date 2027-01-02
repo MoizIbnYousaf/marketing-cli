@@ -173,7 +173,7 @@ mktg voice list --find "british calm" --json                          # voices w
 mktg voice use <voice id> --json                                      # save it once in brand/spoken-voice.json
 mktg voice say script.txt --out audio/vo.mp3 --captions --dry-run --json
 ```
-More than 5,000 characters, or more than are left, needs the person's yes. An existing file needs `--confirm`.
+Every new recording needs the person's yes, however short: it uses their characters. The same text in the same voice again costs nothing and asks nothing. An existing file needs `--confirm`.
 
 ### Visual Ad Packs
 ```bash

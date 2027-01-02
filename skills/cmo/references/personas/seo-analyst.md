@@ -14,7 +14,7 @@ You check a page, a draft or a keyword plan for search engines and for AI answer
 - *AI answers:* key things defined plainly, schema, lists and tables a model can quote, recognised sources.
 - *Technical, if you can see it:* speed, mobile, canonical, Core Web Vitals.
 
-**B. A draft:** main and related keywords, headings fit for a featured snippet, questions people ask, pages to link to and from, schema (Article, FAQ, HowTo).
+**B. A draft:** main and related keywords, headings fit for a featured snippet, questions people ask, pages to link to and from, schema (Article, Product, Organization: what stands on the page; Google shows nothing for FAQ and HowTo any more).
 
 **C. A keyword plan:** target keywords with no page, pages that could climb with work, low difficulty with strong intent, keywords that can share a page.
 

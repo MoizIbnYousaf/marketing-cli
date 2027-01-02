@@ -21,7 +21,9 @@ Today:       9 of 100 who take the card order within a month, without any email
 12 days  the beans, the price, who should not     link: order
 ```
 
-## The Welcome Sequence (5-7 emails)
+## The Welcome Sequence (3 to 6 emails)
+
+Under each one stands why they get it, the postal address and the way out. Their service puts the last two in by itself, or asks for them: look at a real one before it goes on.
 
 ### 1. At once
 
@@ -37,6 +39,8 @@ Today:       9 of 100 who take the card order within a month, without any email
 > In the next two weeks I send you four more short emails about coffee at home. If that is too much, one press below ends it.
 >
 > Sam, Harbor Coffee
+>
+> *You get this because you asked for the cold brew card on our site. Harbor Coffee, 14 Pier Road, Halifax NS B3J 1A1. **[Unsubscribe]***
 
 ### 2. After two days
 
@@ -53,6 +57,8 @@ Today:       9 of 100 who take the card order within a month, without any email
 > Is it something else? Answer this email with what you did. I write back myself.
 >
 > Sam
+>
+> *You get this because you asked for the cold brew card on our site. Harbor Coffee, 14 Pier Road, Halifax NS B3J 1A1. **[Unsubscribe]***
 
 ### 3. After five days
 
@@ -70,6 +76,8 @@ Today:       9 of 100 who take the card order within a month, without any email
 > What do you drink on Monday mornings?
 >
 > Sam
+>
+> *You get this because you asked for the cold brew card on our site. Harbor Coffee, 14 Pier Road, Halifax NS B3J 1A1. **[Unsubscribe]***
 
 ### 4. After eight days
 
@@ -94,6 +102,8 @@ Today:       9 of 100 who take the card order within a month, without any email
 > After this I write once a week, on Thursday. **[Only that one, please]** or **[Nothing more]** are both fine.
 >
 > Sam
+>
+> *You get this because you asked for the cold brew card on our site. Harbor Coffee, 14 Pier Road, Halifax NS B3J 1A1. **[Unsubscribe]***
 
 ## Why it is built like this
 

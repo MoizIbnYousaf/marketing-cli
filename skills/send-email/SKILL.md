@@ -37,11 +37,11 @@ Sending needs `RESEND_API_KEY` and a domain that Resend has verified: `mktg tool
 
 ```bash
 mktg tool resend send --from "Harbor Coffee <hello@harborcoffee.example>" --to ana@example.com \
-  --subject "New hours from Monday" --html "$(cat marketing/email/hours.html)" --text "$(cat marketing/email/hours.txt)" \
+  --subject "New hours from Monday" --html "$(cat marketing/emails/hours.html)" --text "$(cat marketing/emails/hours.txt)" \
   --reply-to hello@harborcoffee.example --idempotency-key "winter-hours/ana" --dry-run
 ```
 
-1. Check the file first: `mktg email qa --file marketing/email/hours.html` and `mktg lint copy` on the words.
+1. Check the file first: `mktg email qa --file marketing/emails/hours.html` and `mktg lint copy` on the words.
 2. Read the dry run: sender, address, subject, words. Then run it without `--dry-run`. It answers `NEEDS_YES`: show the person everything in `error.yes.leaves`, and on their yes run `error.yes.command` with their name and their own words.
 3. **One person per email.** Everybody in the same `--to` or `--cc` sees the other addresses.
 4. **Always give a key**, `<what>/<who>`. The same key and the same email within 24 hours is sent once. After a timeout, run the same command again with the same key.
@@ -69,7 +69,7 @@ A broadcast leaves out everybody who unsubscribed. That is right for news, and i
 ```bash
 mktg tool resend segments list
 mktg tool resend broadcasts create --segment-id <id> --name "March menu" --from "Harbor Coffee <news@mail.harborcoffee.example>" \
-  --reply-to hello@harborcoffee.example --subject "The March menu" --html "$(cat marketing/email/march.html)"
+  --reply-to hello@harborcoffee.example --subject "The March menu" --html "$(cat marketing/emails/march.html)"
 mktg tool resend broadcasts send <broadcast-id>
 ```
 

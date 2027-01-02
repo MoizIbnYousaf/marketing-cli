@@ -84,7 +84,7 @@ When you build a new video from filmed material, make the first four seconds thr
 **Trigger:** "remove the background noise"
 
 ```bash
-mktg media encode .scratch/joined.mp4 final.mp4 --preset vertical --fps 30 --loudnorm --json   # upright; --preset x or linkedin for wide
+mktg media encode .scratch/joined.mp4 final.mp4 --preset vertical --fps 30 --loudnorm --json   # upright; --preset x or linkedin for wide. No sound in it? Leave out --loudnorm
 mktg media sample final.mp4 --out .scratch/look --cuts --json                                  # sheets of frames to look at
 mktg media check final.mp4 --platform vertical --require-audio --json                          # drop --require-audio for a silent video
 ```

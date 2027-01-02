@@ -14,7 +14,7 @@ Make only what the chosen places ask for. The first three cover nearly all of th
 
 | Place | Different |
 |---|---|
-| Product Hunt | Small picture 240x240. Gallery 1270x952 or 2400x1260, under 500 KB each |
+| Product Hunt | Logo 240x240, up to 2 MB. Pictures 1270x760, at least one and better three. [Their form](https://help.producthunt.com/en/articles/17834537-4-build-your-product-page), read on 1 January 2027 |
 | Hacker News | No pictures. The link opens the product itself, and it can be tried without signing up |
 | BetaList | The top of your own page is the picture. 1200x750 |
 | Peerlist | The founder's photo. Cover 1200x630 |

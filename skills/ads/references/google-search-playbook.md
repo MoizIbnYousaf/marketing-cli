@@ -69,7 +69,7 @@ Source keywords from how **buyers describe the problem** (sales-call language, y
 
 **Trigger:** "people click our ad for the wrong thing"
 
-Starter lists to apply at build time:
+Starter lists for a new campaign, which has no search terms report yet. Go through them word by word and leave out what the business sells or its buyers say: a school keeps "course", a shop with low prices keeps "cheap".
 
 - **Universal junk:** free, cheap, jobs, salary, hiring, career, intern, student, course, tutorial, training, certification, pdf, template, reddit, wiki, login (except in brand campaigns)
 - **Research intent:** "what is," "how to," "examples," "meaning," "definition"

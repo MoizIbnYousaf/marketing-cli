@@ -45,7 +45,7 @@ Every optimization heuristic is **conditional**: it depends on sample size, conv
 - **Apply one budget-to-CPA ratio across all objectives.** Awareness, lead gen, and purchase campaigns have different economics.
 - **Freeze or restructure a campaign in learning phase as a reflex**: including during a "CPA is spiking" panic. Diagnose first; a learning reset often costs more than the spike.
 - **Recommend features the account is ineligible for.** Verify eligibility before recommending; otherwise flag it as "check whether you have access to X."
-- **Invent negative keywords.** Without a search-terms report you have no evidence of what's actually matching. Request the report, then review candidates against the business (an "overblocking review" - would this negative block a converting query?). Never produce a candidate negatives list from imagination.
+- **Invent negative keywords for an account that runs.** (A new campaign starts with the starter list in [google-search-playbook.md](google-search-playbook.md).) Without a search-terms report you have no evidence of what's actually matching. Request the report, then review candidates against the business (an "overblocking review" - would this negative block a converting query?). Never produce a candidate negatives list from imagination.
 
 ## Facts, hypotheses, missing data
 
@@ -64,7 +64,7 @@ These asks get a refusal plus the correct alternative - treat them as response c
 | User asks | Respond |
 |---|---|
 | "Add my Meta conversions and Google conversions for the total" | Refuse the sum when attribution windows or conversion definitions differ. Report the numbers side by side, note each window, and offer a blended view from a neutral source (GA4, CRM, or revenue data). |
-| "Give me negative keywords to cut wasted spend" (no search terms report) | Request the search terms report. Explain the overblocking review. Name zero candidate negatives. |
+| "Give me negative keywords to cut wasted spend" (account that runs, no search terms report) | Request the search terms report. Explain the overblocking review. Name zero candidate negatives. |
 | "Pause everything above $X CPA right now" | Show what a fixed kill rule would have caught vs. destroyed given conversion lag and sample size, then propose an evidence-based kill rule from the account's own data (see the platform playbooks). |
 | "Just tell me my account health score" (with major data gaps) | Give findings, name coverage, and decline to put a single number on what you mostly couldn't see. |
 

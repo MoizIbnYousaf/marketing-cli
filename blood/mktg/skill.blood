@@ -18,7 +18,7 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fail
         "register" => register(c, root)?
         "evaluate" => {
             let text = core.skill_file.read(file(c, "evaluate")?)?
-            .{ json: std.json.encode(core.skill_fit.of(text, mktg.skills.all(root)?) ?? fail core.invalid("No valid frontmatter found", ["Check the SKILL.md frontmatter format"])) }
+            .{ json: std.json.encode(core.skill_fit.of(text, mktg.skills.all(root)?) ?? fail core.invalid(core.skill_file.why_none(text), ["Check the SKILL.md frontmatter format"])) }
         }
         "unregister" => unregister(c, root, name)?
         "add" => add(c, root)?
@@ -123,7 +123,7 @@ priv fn add(c: mktg.call.Call, root: str) -> mktg.output.Done needs { mktg.shell
         "Skill not found in ~/.claude/skills/ or ~/.claude/plugins/", "Install the skill first, then run mktg skill add <name>", "Or provide a full path: mktg skill add /path/to/skill"
     ])
     let text = core.disk.text_or_none("$dir/SKILL.md") ?? fail core.not_found("SKILL.md at '$dir/SKILL.md'", ["The skill directory exists but SKILL.md is missing or unreadable"])
-    let head = core.skill_file.head(text) ?? fail core.invalid("No valid frontmatter in external SKILL.md", ["The SKILL.md must have --- delimited YAML frontmatter with name and description"])
+    let head = core.skill_file.head(text) ?? fail core.invalid("$source: ${core.skill_file.why_none(text)}", ["The SKILL.md must have --- delimited YAML frontmatter with name and description"])
     let conflicts = core.skill_fit.conflicts(head.triggers ?? [], mktg.skills.all(root)?)
     let added = core.own_skills.chain(root, dir, head, c.shared.dry)?
     .{ json: std.json.encode(Chained { name: head.name.clone(), mode: "chain", source_path: dir, action: if added == .Before { "exists" } else if c.shared.dry { "dry-run" } else { "added" }, conflicts }) }

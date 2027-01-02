@@ -161,8 +161,7 @@ The [PR checks workflow](.github/workflows/pr-checks.yml) runs on every push to 
    - `bun scripts/check-brand-io.ts`
    - `node scripts/build-grok-bot-template.mjs --check`
    - `node scripts/validate-grok-bot-template.mjs`
-   - `node --test scripts/grok-bot-template.test.mjs`
-   - `node --test scripts/skill-scripts.test.mjs`
+   - `node --test scripts/*.test.mjs` (the clip tests need `ffmpeg`)
 2. **Script syntax:**
    - `sh -n install.sh`
    - `sh -n scripts/install-linux.sh`

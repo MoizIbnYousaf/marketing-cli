@@ -11,7 +11,6 @@ mktg accounts ready <place> --json  # can I post or schedule this now?
 mktg outbox --json          # what waits, what went out, needsYou[], timer
 mktg schedule list --json   # one ledger across every platform: planned, scheduled, sent, published, failed, held
 mktg schedule recheck --json # lint and rights on everything not yet published
-mktg publish --adapter mktg-native --list-integrations --json
 mktg publish --adapter postiz --list-integrations --json
 mktg publish --adapter postiz --diagnose --json
 mktg catalog info postiz --json --fields configured,missing_envs,resolved_base
@@ -21,7 +20,7 @@ mktg catalog info postiz --json --fields configured,missing_envs,resolved_base
 
 | Adapter | Role | Credentials | Reality |
 |---|---|---|---|
-| `direct` | Posts from this computer, no service in between | None to begin with | The first choice for every platform it covers. `metadata.publish_at` is required (`now` or a time with its zone). Goes into the outbox, and leaves when its time comes. |
+| `direct` | Posts from this computer, no service in between | None to begin with | The first choice for every platform it covers, unless the person posts with Typefully, Postiz or another service already: then that one stays. `metadata.publish_at` is required (`now` or a time with its zone). Goes into the outbox, and leaves when its time comes. |
 | `mktg-native` | Local queue | None | Keeps manual profiles (`x`, `tiktok`, `instagram`, `reddit`, `linkedin`, `youtube`) and drafts in `.mktg/native-publish/`. Registration grants no posting access. Check `mktg accounts ways` for delivery. |
 | `postiz` | External social catalog (30+ providers) | `POSTIZ_API_KEY`, `POSTIZ_API_BASE` | Drafts over raw HTTP (AGPL firewall); `metadata.publish_at` (`now`, `next-free-slot`, ISO 8601) schedules instead, and `--cancel <remoteId>` takes a scheduled post back. Retries `/api` for self-host roots. |
 | `typefully` | X/threads specialist | `TYPEFULLY_API_KEY` (+ `TYPEFULLY_SOCIAL_SET_ID`) | API v2 drafts; `metadata.publish_at` (`now`, `next-free-slot`, ISO 8601) requests schedule/publish; status follows Typefully's response. |

@@ -20,10 +20,10 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Install C test dependencies
+      - name: Install what the tests need
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang zlib1g-dev
+          sudo apt-get install -y --no-install-recommends clang zlib1g-dev ffmpeg
 
       - name: Skill, manifest & bundle hygiene checks
         run: |
@@ -37,8 +37,7 @@ jobs:
           bun scripts/check-brand-io.ts
           node scripts/build-grok-bot-template.mjs --check
           node scripts/validate-grok-bot-template.mjs
-          node --test scripts/grok-bot-template.test.mjs
-          node --test scripts/skill-scripts.test.mjs
+          node --test scripts/*.test.mjs
 
       - name: Script syntax checks
         run: |

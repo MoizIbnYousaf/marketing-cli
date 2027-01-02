@@ -32,7 +32,8 @@ A Tier-2 action may run without a per-action human check only if the user has **
 
 Match each rule to the loops it governs:
 
-- **CAN-SPAM / CASL (email/SMS loops: lifecycle, re-engagement, churn, trial, dunning, referral)**: honor unsubscribes immediately and permanently; include a working unsubscribe + physical address; identify the sender; don't email/text without a lawful basis or consent; scrub against suppression every send.
+- **CAN-SPAM / CASL (email loops: lifecycle, re-engagement, churn, trial, dunning, referral)**: honor unsubscribes immediately and permanently; include a working unsubscribe + physical address; identify the sender; don't email without a lawful basis or consent; scrub against suppression every send. CASL covers texts too.
+- **Text messages to people in the US (TCPA; the same loops by SMS)**: the email rules are not enough. Advertising by a text that a system sends needs their consent [in writing first](https://www.fcc.gov/consumers/guides/stop-unwanted-robocalls-and-texts), for that number and that sender; a number given for a delivery is none. No advertising before 8 a.m. or after 9 p.m. where they are, none to a number on the do-not-call list without that consent, and `STOP`, `QUIT`, `END`, `CANCEL` or any other clear no ends it for good. [47 CFR 64.1200](https://www.ecfr.gov/current/title-47/chapter-I/subchapter-B/part-64/subpart-L/section-64.1200), both read on 2027-01-01. Keep the day and the words of the consent with the number. Some states ask for more.
 - **GDPR / CCPA (any loop touching personal data)**: process on a lawful basis; get consent for EU marketing; honor deletion and opt-out requests; minimize data pulled and retained; don't repurpose data beyond its collected purpose.
 - **FTC (review-and-UGC-harvest, referral, social)**: disclose material connections and incentives (#ad, "I was compensated"); only use testimonials with permission; no fabricated or cherry-picked-to-mislead claims.
 - **Platform ToS (social-listening, community-engagement, review-site-management, scraping-based loops)**: respect rate limits and automation rules; follow review-platform response policies; don't scrape or auto-act where prohibited.
@@ -67,7 +68,7 @@ Before scheduling any loop that sends, spends, publishes, or touches personal da
 - [ ] Tier-2 actions are staged for approval, or bounded by explicit authorization + caps + allowlist.
 - [ ] Spend loops have a hard cap and a per-run change limit.
 - [ ] Send loops check suppression/unsubscribe and have volume caps.
-- [ ] Applicable compliance rules (CAN-SPAM/GDPR/FTC/ToS) are satisfied, with "don't act" as the fallback.
+- [ ] Applicable compliance rules (CAN-SPAM/TCPA/GDPR/FTC/ToS) are satisfied, with "don't act" as the fallback.
 - [ ] No raw PII in state or logs.
 - [ ] The always-escalate cases route to a human.
 - [ ] There's a documented kill switch.
