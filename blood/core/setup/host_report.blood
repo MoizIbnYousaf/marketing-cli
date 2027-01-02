@@ -198,13 +198,18 @@ pub fn Look.add(l: Look, r: Report) -> Added needs { core.cleanup.Looking, std.s
     // Every step, also after one that failed: a marketplace that is there already is no reason to stop.
     for step in r.steps() {
         let .Some(trouble) = l.did(step, r.name) else { continue }
-        problem = .Some(trouble)
+        problem = .Some(reason(problem, trouble))
         // The next one would delete what this one had to save, or needs what this one had to fetch.
         if step == SET_ASIDE || step.starts_with("git ") { break }
     }
     let after = look_in(l.ours, l.home, l.project).of([core.hosts.find(r.host)])
     let added = !after[0].needs_plugin()
     .{ host: r.host.clone(), name: r.name.clone(), added, problem: if added { .None } else { .Some(problem ?? "the app does not show the plugin yet") } }
+}
+
+/// Of two steps that failed. What fails after the first one mostly fails because of it. "It is there already" is no reason.
+fn reason(first: Option<str>, next: str) -> str {
+    if first is .Some(one) && !ground.rx.of("\\balready\\b", "i").test(one) { one.clone() } else { next.clone() }
 }
 
 const MINUTES: u64 = 5
@@ -218,6 +223,10 @@ priv fn trouble(step: str, app: str, ran: ground.programs.Ran) -> str {
     let said = ground.text.trim("${ran.err}\n${ran.out}")
     // Somebody who gets the command explained typed one that this version does not have. No line of that is a reason.
     if ground.rx.of("^\\s*(usage|options|positionals|commands|subcommands)(:|$)", "im").test(said) { return "this $app does not know `$step`. Update $app, then run this again" }
+    // This stands in the middle of a long line, between what it means for the installer.
+    if ground.rx.of("(?:could not resolve (?:host|proxy)|failed to connect to|network is unreachable)[^\n]*", "i").first(said, 0) is .Some(found) {
+        return "$app could not reach the internet: ${ground.text.trim(found.text(said, 0))}"
+    }
     let lines: Vec<str> = said.split("\n")
     let last = ground.text.trim(lines[lines.len() - 1])
     // Many say "Aborting" or "Done" below the reason.

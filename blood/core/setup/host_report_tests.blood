@@ -12,5 +12,14 @@ test "what an installer said is the reason, and the explanation of a command nev
     assert said("", "error: Your local changes to the following files would be overwritten by checkout:\n\tREADME.md\nPlease commit your changes or stash them before you switch branches.\nAborting") == "error: Your local changes to the following files would be overwritten by checkout:"
     assert said("┌  Install plugin x\n│\n■  No plugin targets found\n│\n└  Done\n", "") == "No plugin targets found"
     assert said("No usage of this: options", "") == "No usage of this: options"
+    // Claude Code 2.1, with no way to GitHub.
+    assert said("", "Adding marketplace…✘ Failed to add marketplace: failed on both attempts. SSH: SSH authentication failed.\nfatal: Could not read from remote repository.\n\nHTTPS: fatal: unable to access 'https://github.com/x.git/': Failed to connect to github.com port 443 after 2 ms: Could not connect to server\n")
+        == "OpenCode could not reach the internet: Failed to connect to github.com port 443 after 2 ms: Could not connect to server"
     assert said("", "") == "`opencode plugin x` stopped with code 1"
+}
+
+test "the reason is the first step that failed, unless that one only found something there already" {
+    let (offline, gone, there) = ("Could not resolve host: github.com", "Plugin \"marketing-cli\" not found", "Marketplace 'marketing-cli' is already added")
+    assert reason(.None, offline) == offline && reason(.Some(offline.clone()), gone) == offline
+    assert reason(.Some(there), gone) == gone
 }
