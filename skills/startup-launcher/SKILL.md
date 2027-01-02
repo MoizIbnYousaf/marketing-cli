@@ -83,7 +83,7 @@ Can nobody use it yet? Then BetaList and a page with an email field. The other p
 
 Show the owner the choice in a small table: place, who is there, what it costs, how long it takes them. Add the two or three you left out that they will ask about, with the reason. Go on with their yes. More places later, when one of these brought people who stayed.
 
-For a Reddit or Hacker News launch, run `mktg community list --for <category> --json` and then `mktg community check <draft> --to <community> --at <utc time> --json`. The seeded rules, each with its source URL and the day it was read, are in [references/community-rules.md](references/community-rules.md). A live page still wins when it disagrees.
+For a Reddit or Hacker News launch, run `mktg community list --for <category> --json` and then `mktg community check <draft> --to <community> --at <utc time> --json`. It knows seven places: r/MacOS, r/unixporn, r/mac, r/macsetups, r/commandline, r/MacApps and Hacker News. Their rules, with source and date, are in [references/community-rules.md](references/community-rules.md), and a live page wins when it disagrees. For every other community, such as r/SaaS, read its own rules before you write: the same file says what to look for.
 
 Links alone are no reason. A row of the same text on small directories does little for search, and each entry has to be kept right. Links worth having are the work of off-page-seo.
 

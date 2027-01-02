@@ -29944,7 +29944,7 @@ When the source is a past post or clip, rank what already went out before you pi
 4. **Match format and write native drafts:** Follow [references/platform-specs.md](references/platform-specs.md).
    - **LinkedIn:** Put the point in the first 2 lines before "more", use short paragraphs, and match personal vs company page voice (a company page has no "I").
    - **X / Twitter:** One clear thought per post; use a thread only when each part depends on the prior part and post 1 stands alone (no "a thread", no `1/9`, no hashtags; link in the last part or reply).
-   - **Reddit:** Disclose affiliation, answer completely in-post, share links only if asked, and never use engagement bait ("Agree?", "Tag a friend", "Save this"). Before a launch post, run `mktg community check <file> --to r/<community> --at <utc time> --json`.
+   - **Reddit:** Disclose affiliation, answer completely in-post, share links only if asked, and never use engagement bait ("Agree?", "Tag a friend", "Save this"). Before a launch post, run `mktg community check <file> --to r/<community> --at <utc time> --json`. It knows r/MacOS, r/unixporn, r/mac, r/macsetups, r/commandline, r/MacApps and Hacker News. `NOT_FOUND` for any other, such as r/SaaS: open its rules page and pinned posts yourself, and write down whether own work is allowed, on which day or in which thread, account age and karma, flair, links, and AI-written text.
    - **Hooks:** Write the first line last from a concrete true detail; vary openings across the batch and avoid generic openers ("Most people get this wrong", "Unpopular opinion").
 5. **Save and lint:** Save platform files under `marketing/social/<source-slug>/<platform>-posts.md` with YAML frontmatter (`platform`, `type`, `source`, `from`, `picture`, `letters`, `status: draft`). Run `mktg lint copy <file> --json` (keep source location citations during review, strip HTML comment notes before publishing). When `brand/claims.md` is there, that lint also refuses banned phrases, retired claims, and missing required wording. For a cover or a film, run `mktg lint media <file> --json` so on-screen text is checked too. Present strongest-first with pacing (1 to 2 posts/week per source) and wait for approval before scheduling.
 
@@ -32283,7 +32283,7 @@ Can nobody use it yet? Then BetaList and a page with an email field. The other p
 
 Show the owner the choice in a small table: place, who is there, what it costs, how long it takes them. Add the two or three you left out that they will ask about, with the reason. Go on with their yes. More places later, when one of these brought people who stayed.
 
-For a Reddit or Hacker News launch, run `mktg community list --for <category> --json` and then `mktg community check <draft> --to <community> --at <utc time> --json`. The seeded rules, each with its source URL and the day it was read, are in [references/community-rules.md](references/community-rules.md). A live page still wins when it disagrees.
+For a Reddit or Hacker News launch, run `mktg community list --for <category> --json` and then `mktg community check <draft> --to <community> --at <utc time> --json`. It knows seven places: r/MacOS, r/unixporn, r/mac, r/macsetups, r/commandline, r/MacApps and Hacker News. Their rules, with source and date, are in [references/community-rules.md](references/community-rules.md), and a live page wins when it disagrees. For every other community, such as r/SaaS, read its own rules before you write: the same file says what to look for.
 
 Links alone are no reason. A row of the same text on small directories does little for search, and each entry has to be kept right. Links worth having are the work of off-page-seo.
 
@@ -33037,6 +33037,18 @@ Pass `--karma`, `--account-days`, `--project-days`, `--windows` and `--apps` whe
 | r/MacApps | Main feed needs 200+ karma, a 60+ day account, PCP + Trust labels, and a pricing flair. Window managers go to The App Pile unless the app is on the Mac App Store or the account has developer flair | https://www.reddit.com/r/macapps/comments/1xo5ky1/rmacapps_moderation_update_phase_4_clearer_rules/ | 2026-12-31 |
 | r/MacApps | Wiki rules repeat the main-feed baseline | https://www.reddit.com/r/macapps/wiki/rules | 2026-12-31 |
 | Hacker News | Show HN title begins with "Show HN". The thing must be tryable. No generated text. No uppercase or exclamation in titles. Do not ask for votes | https://news.ycombinator.com/showhn.html and https://news.ycombinator.com/newsguidelines.html | 2026-12-31 |
+
+## A community that is not in the list
+
+`mktg community check` then answers `NOT_FOUND`. Read the place itself: the rules beside its posts, its wiki, and the posts pinned at the top. Reddit refuses many page readers, so use the browser, or ask the owner to copy the rules. Write down, with the link and the day:
+
+- [ ] May you show something you made at all? Only on one day, only in a weekly thread, or after a moderator said yes?
+- [ ] How old must the account be, and how much karma does it need?
+- [ ] Is a label (flair) or a form of title asked for?
+- [ ] May the post have a link? Must it say that you made it?
+- [ ] Is AI-written text banned? Then the owner writes it alone.
+
+Nothing found about showing your own work? Ask the moderators in a message, and wait for the answer. Show the owner what you found together with the draft.
 
 ## What the check cannot do
 
