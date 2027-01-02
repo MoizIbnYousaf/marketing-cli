@@ -1,6 +1,12 @@
 # Set up marketing-cli in this agent
 
-Copy and paste the prompt below into any coding agent (Claude Code, Codex, Grok Build (formerly Cursor), Grok Bot, OpenClaw, Hermes, or [another one](agent-apps.md)) to install and verify `marketing-cli` with the native Blood `mktg` CLI, Marketing Studio, and OpenSEO engine.
+In a hurry? One sentence does it. The [README](../README.md#if-you-are-the-agent) tells the agent the rest, up to the first post:
+
+```text
+Take this repo, install the skill, get it set up, and become my CMO: https://github.com/MoizIbnYousaf/marketing-cli
+```
+
+The longer way checks every part first. Copy and paste the prompt below into any coding agent (Claude Code, Codex, Grok Build (formerly Cursor), Grok Bot, OpenClaw, Hermes, or [another one](agent-apps.md)) to install and verify `marketing-cli` with the native Blood `mktg` CLI, Marketing Studio, and OpenSEO engine.
 
 You can also print this prompt from the terminal at any time:
 

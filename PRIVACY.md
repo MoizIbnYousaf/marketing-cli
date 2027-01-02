@@ -2,7 +2,7 @@
 
 marketing-cli is a command-line tool (`mktg`), a set of skills for AI agents, and a local app called Studio. All three run on your computer. There is no marketing-cli account and no marketing-cli server, so nothing you do is sent to the project or its author.
 
-marketing-cli has no analytics, tracking or crash reports, and neither has Studio.
+marketing-cli has no analytics, tracking or crash reports, and neither has Studio. The website, marketing-cli.com, counts its visits and the presses on a few buttons, without cookies and without knowing who you are. The page that Bluesky sends you back to is not counted.
 
 Last checked against the code: 1 January 2027.
 
