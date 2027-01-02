@@ -86,8 +86,10 @@ test "every example in the help can be typed as it is printed: its flags, its --
                 for i in 0..args.len() {
                     if i + 1 == args.len() { break }
                     let value = args[i + 1]
-                    if args[i] == "--input" && (value.starts_with("{") || value.starts_with("[")) && (try { let _ = ground.js.parse(value)?; true } catch { std.json.Bad { .. } => false }) == false { wrong.push("$line: that is no JSON") }
-                    if args[i] == "--fields" { for f in value.split(",") { if !mktg.fields.is_named(sub ?? command, f) { wrong.push("$line: no field $f") } } }
+                    let blank = value.contains("...") || value.contains("<") || value.contains("…")
+                    if args[i] == "--input" && !blank && (value.starts_with("{") || value.starts_with("[")) && (try { let _ = ground.js.parse(value)?; true } catch { std.json.Bad { .. } => false }) == false { wrong.push("$line: that is no JSON") }
+                    // "*": it answers what somebody else made, such as a page of Studio.
+                    if args[i] == "--fields" && core.shape.child(sub ?? command, "output").get_view("*") is .None { for f in value.split(",") { if !mktg.fields.is_named(sub ?? command, f) { wrong.push("$line: no field $f") } } }
                 }
             }
         }

@@ -23,18 +23,17 @@ struct Share { fine: u64, wrong: u64, wrong_and_high: u64, misses: Vec<str> }
 struct Told { name: str, confidence: core.rank.Confidence }
 const NONE: Told = .{ name: "none", confidence: .None }
 
-priv fn asked(group: str, answer: str -> Told) -> Share needs { mktg.shell.Here, std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
-    let all = requests(group)?
+/// `told`: the answer to each request, in their order.
+priv fn shared(all: [Request], told: [Told]) -> Share {
     let (fine, wrong, high): (u64, u64, u64) = (0, 0, 0)
     let misses: Vec<str> = []
-    for r in all {
-        let told = answer(r.says)
-        let got = told.name
+    for i in 0..all.len() {
+        let (r, got) = (all[i].clone(), told[i].name.clone())
         if r.fine.view_of().any({ f => got == f || got.starts_with("$f ") }) { fine += 1; continue }
         misses.push("${r.says} -> $got")
         if got == "none" { continue }
         wrong += 1
-        if told.confidence == .High { high += 1 }
+        if told[i].confidence == .High { high += 1 }
     }
     .{ fine: fine * 100 / all.len(), wrong: wrong * 100 / all.len(), wrong_and_high: high, misses }
 }
@@ -45,10 +44,13 @@ test "what people ask in their own words goes to the right skill, or to none" {
             let skills = core.library.skills(core.skills.of_package("..")?, core.skills.finder("/nowhere", ".."), "/nowhere")
             // The floor is what was reached, less a little: another word in a skill may move one request. 0.19.1 had 72, 34 and 43.
             for (group, least) in [("everyday", 97u64), ("kept apart", 89u64), ("kept apart, by somebody else", 76u64)] {
-                let share = asked(group, { says =>
-                    let places = core.rank.skills(says, skills)
-                    if places.get_cloned(0) is .Some(top) && top.confidence != .None { Told { name: skills[top.skill].name.clone(), confidence: top.confidence } } else { NONE.clone() }
-                })?
+                let all = requests(group)?
+                let told: Vec<Told> = []
+                for r in all {
+                    let places = core.rank.skills(r.says, skills)
+                    told.push(if places.get_cloned(0) is .Some(top) && top.confidence != .None { Told { name: skills[top.skill].name.clone(), confidence: top.confidence } } else { NONE.clone() })
+                }
+                let share = shared(all, told)
                 if share.fine < least { assert "$group: $least of 100 right" == "${share.fine}: ${std.text.join(share.misses, "; ")}" }
                 // Whoever reads "high" does not look further.
                 assert share.wrong_and_high <= 1
@@ -62,7 +64,9 @@ test "what people want to do gets the command that does it, or none" {
         provide { mktg.place.At(.Some(".."), "", "", "") } {
             let all = commands(mktg.inside.files())
             for (group, least) in [("commands", 95u64), ("commands, kept apart", 50u64)] {
-                let share = asked(group, { says => if core.rank.command(says, all) is .Some(c) { Told { name: all[c.skill].name.clone(), confidence: c.confidence } } else { NONE.clone() } })?
+                let asked = requests(group)?
+                let told: Vec<Told> = [if core.rank.command(r.says, all) is .Some(c) { Told { name: all[c.skill].name.clone(), confidence: c.confidence } } else { NONE.clone() } for r in asked]
+                let share = shared(asked, told)
                 if share.fine < least || share.wrong > 5 { assert "$group: $least of 100 right, 5 wrong" == "${share.fine}, ${share.wrong}: ${std.text.join(share.misses, "; ")}" }
             }
             // Writing a page and looking at one are no search reports.
