@@ -179,3 +179,23 @@ test "a verdict counts only the posts that have the number it ranks by" {
     assert rank_metric(few) == .Some("completion")
     assert row_of("tip", few, rank_metric(few), .Some(90.0)).verdict == "too-early"
 }
+
+test "the brief asks for no count that nobody can give, and for none that is there" {
+    provide { std.sys.Host, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } {
+        let today = core.days.today()
+        for (place, likes, asks) in [("whatsapp", false, false), ("mastodon", false, false), ("x", true, false), ("x", false, true)] {
+            let tmp = std.r#test.TempDir.with_prefix("core-scorecard-asks")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            provide { ground.db.Db.Open(core.tables.file(tmp.path())), core.Live.Nobody, core.Place.At(tmp.path(), tmp.path()) } {
+                open_shop(tmp.path())?
+                let _post = core.sql.run("INSERT INTO posts (id, title, status, agent, created_at, updated_at) VALUES (1, 'Hours', 'posted', 'cmo', ?, ?)", [.Text("${today}T09:00:00Z"), .Text("${today}T09:00:00Z")])?
+                let _version = core.sql.run("INSERT INTO post_versions (post_id, platform, position, text, edited_by, delivery_state, delivery_at, updated_at) VALUES (1, ?, 0, 'Words', 'agent', 'sent', ?, ?)", [.Text(place.clone()), .Text("${today}T10:00:00Z"), .Text("${today}T10:00:00Z")])?
+                if likes { let _row = core.sql.run("INSERT INTO post_results (post_id, platform, metric, value, measured_at, auto) VALUES (1, ?, 'likes', 57, ?, 1)", [.Text(place.clone()), .Text("${today}T11:00:00Z")])? }
+                let lines = brief_lines(tmp.path())
+                assert lines.any({ l => l.contains("nobody counted") }) == asks && lines.len() == (if asks { 1 } else { 0 })
+                // The report itself says what it would need, and never that nobody counted.
+                assert report(.None, .None)?.lines.any({ l => l.contains("nobody counted") }) == asks
+            }
+        }
+    }
+}
