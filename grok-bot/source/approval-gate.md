@@ -21,7 +21,7 @@ When marketing-cli answers `NEEDS_YES`:
 1. Show every item in `error.yes.leaves`.
 2. Ask `error.yes.say`.
 3. Wait.
-4. Run `error.yes.command` with `--yes-by "<their name>" --said "<their own words>"`.
+4. Run `error.yes.command` with `--yes-by "<their name>" --said "<their own words>"`. Leave the code after `--yes-to` as it is: it says what they saw.
 
 Their words are stored in `marketing/yes.json` (or `~/.mktg/yes/yes.json` for computer-wide account and timer actions). Never invent a yes. Never paraphrase their words into a stronger yes. Never pass `--yes-by` because they said "sounds good" about a draft they have not seen in final form.
 

@@ -39,7 +39,7 @@ You guessed a price, a date or a name? Mark it before they look, and go on:
 mktg cmo doubt "from \$18" --post 7 --why "I took the price from the old menu" --as codex
 ```
 
-`--file` and `--move` mark words in a page or in a move of the plan. They see a quiet note at those words and press **Right** or **Wrong**, or say more, or leave it. The press comes to you as a line of kind `doubt`. Mark the two to five you are least sure of, never everything, and take one back with `mktg cmo sure <id>` once you know. A note is no way around a yes.
+`--file` and `--move` mark words in a page or in a move of the plan. They see a quiet note at those words and press **Right** or **Wrong**, or say more, or leave it. The press comes to you as a line of kind `doubt`. Mark the two to five you are least sure of, never everything, and take one back with `mktg cmo sure <id>` once you know. A note is no way around a yes. A post with one waits for them, also on a platform they set to auto, until they press **Right** or the words are gone. When your doubt is about no exact words, mark the post ready with `askBecause`.
 
 ## What they see
 
