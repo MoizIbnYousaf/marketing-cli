@@ -1,5 +1,105 @@
 # Changelog
 
+## [0.19.2]
+
+A second full pass through mktg, as a shop owner and as their agent, found 94 things that were wrong or unclear. These are the repairs.
+
+### Your yes and your rules
+
+- **A stricter rule holds at once.** When a place went back to "Ask me each time", posts that were on their way still went out. Now every post that only the rule had let go waits for you again, and the Rules page says how many. What you approved yourself goes out as planned.
+- **Words you ruled out always ask you.** A post or a campaign that says a word you ruled out, a claim that your notes or your brand call wrong, or a number without a proof waits for your yes, also where posts go out by themselves. The words stand beside the question. You can still say yes.
+- **A doubt of your CMO holds a post back,** as the Rules page promised.
+- **A yes counts for what you saw.** An agent could run a refused command once more and get through, or pass on a yes to something that was never shown. Now each question has a code, and a yes needs the one you answered.
+- **`marketing/yes.json` tells the truth about who said yes:** you in Studio, somebody through an agent, or your rule.
+- **Deleting leaves a trace.** A deleted post stays in Activity with its words and its link, and an agent cannot take out a line with your yes.
+- **`mktg seo indexnow submit` asks you first,** as Studio does. `--confirm` alone sends nothing any more.
+- **Typefully asks for your yes.** The script of the `social-campaign` skill shows what would go out and waits, as `mktg` does. Before, it published as soon as the agent ran it.
+
+### Posting
+
+- **A yes outlives Studio.** When you said yes and closed Studio within ten seconds, the post never went out and nothing told you. Now it goes out at its time with the timer on. Without the timer, Studio says as it closes which post waits and what to do.
+- **What waits has a name.** A post that only Studio can send is named in the brief, in `mktg status` and when Studio opens again. So is a written week that nobody has read yet.
+- **Bluesky signs in with one press.** When that cannot start, mktg names the other way, an app password.
+- **A post that fails tells you,** with a note on your screen, also while Studio is open.
+- **Old posts are asked about once.** After a break, a post from weeks ago is no longer called the post for today. A post that was opened for you already is not opened a second time: you are asked if it is out.
+- **A cancelled post is left out.** After `mktg outbox cancel`, Studio called the post failed, and your CMO asked to send it again.
+- **Posts saved as files keep their words.** The next campaign used to write over the last one. Each file is now named after its campaign and place.
+- A picture without a cleared right names every approved post that it holds back. A project folder that was renamed or moved keeps its posts with pictures back and asks you.
+- `mktg schedule` lists what waits in the outbox, and its recheck reads those posts too. The cloud sync's dry run sends nothing. The year is said when a post is planned for another one.
+
+### Your CMO
+
+- **"Later" is kept.** Say "ask me next month" to a part of the marketing, and the brief leaves it alone until that day. Before, it asked again the next morning.
+- **Repairs of your site come before numbers you would have to fetch.** Whoever has no Search Console says so once: `mktg seo set --no-search-console`.
+- **What you said once is used.** Hours, money and where your customers came from can be saved alone, and your goal and focus stay as they are.
+- **A no stays a no.** A move you dropped or a post you left out does not come back in the same words. Your CMO hears when you said no, and why.
+- **Nothing that is done is asked again:** not the next week on the day you approved this one, and not a lesson you wrote down.
+- **The first post for Instagram** asks you for a photo. Instagram takes no post without one.
+- The pace of your goal counts from your first real number, and not from a guess. A lesson from your posts reaches `brand/learnings.md`, where the next writer looks.
+
+### Marketing Studio
+
+- The page of a post and Accounts say when Studio has to be open, with the way to the switch.
+- The Brand page speaks plain words. It showed names such as `one_liner`.
+- A brand playground with a logo opens in Studio. The card for a phone approval app that does not exist is gone.
+- `mktg studio --port` opens at once when `STUDIO_PORT` names another port. A copy of `marketing.db` without its two side files can be read.
+
+### Weekly checks, search and AI answers
+
+- **A weekly AI check that was cut short** goes on with the questions that are left, and the brief says how many were asked.
+- **When the weekly look at your places in Search fails,** the Search page and the brief say why.
+- **`mktg compete diff`** shows the change that `mktg compete scan` has just named. Before, it was always empty.
+- **An everyday word no longer counts as your name.** "Sing it with gusto" does not name Gusto. A name that is one word needs its capital in an answer, until you add the small spelling as an alias. Your last checks are counted again with this rule, so their numbers can go down.
+
+### Email, leads and ads
+
+- **The email check lets through what your mail service fills in,** such as the unsubscribe link of Resend or Kit, and says so. A placeholder that you forgot is still refused. Your own fields: `--service-fields "PRODUCT"`.
+- **A page you name for a lead is read without Firecrawl too.** An invented quote is refused. When a page cannot be read, the answer stays a guess and says why.
+- **Nobody asks you to pay when nothing can be bought.** Without a connected source, `mktg leads find` and `mktg leads fill` say at once what each source needs.
+- **The ad check names every size that has no picture yet,** and `--strict` fails. Put the other sizes into `outputPaths` in `ad-pack.json`. The review sheet shows each picture whole.
+- An address in the column `contact` of a lead list is saved as the address. `mktg seo local run` uses your saved grid.
+
+### Your keys and your data
+
+- **A project cannot send your keys anywhere.** A project's `.env.local` could name another address for a service, and your key went there. Addresses in that file no longer count, except your own site. Do you run your own Postiz or OpenSEO? Then set its address in your shell.
+- **What a website says stays a quotation.** During the set-up your agent said the name and description of a site as if they were its own words. Now they stand in quotation marks and count as no instruction.
+- The [privacy page](PRIVACY.md) names every service, and a check keeps it so.
+
+### Installing and updating
+
+- **Grok Build in the terminal** is an app of its own now, and `mktg update --plugins` adds the plugin there. Before, mktg took it for a Grok Bot.
+- **Antigravity** gets the two servers and the line about your project when a session starts. Run `mktg update --plugins`.
+- **A plugin for one project only** in Claude Code is seen in that project.
+- `mktg doctor` names an app that has no plugin, and ends with a step that helps. When an app cannot reach the internet, `mktg update --plugins` says so.
+- A design folder named `brand` no longer makes mktg say that the set-up is half done.
+
+### Asking in your own words
+
+- **`mktg route` finds the skill for most everyday requests,** such as "get more customers for my hair salon", "what is wrong with my landing page" and "quiero vender más". Of 192 requests that were kept apart while the words were chosen, 0.19.1 answered 4 in 10 right, and this version 8 in 10. It names the command too, and says none when it is not sure.
+- **A wrong name in `--fields`** no longer calls finished work an error, which made agents do it twice. It is refused before anything happens, or the whole answer comes with a warning.
+- **A slip gets a hint.** `mktg satus` and `mktg run copywritng` name what you probably meant. One wrong word after `mktg cmo` no longer starts an agent at your cost.
+- `mktg run` and `mktg skill info` name the `folder` of a skill, where its scripts and references are.
+- Every example in the help works as it is printed, and `mktg schema` says more about what commands answer.
+- `mktg accounts note` refuses fields that it does not know. They were thrown away without a word.
+
+### Skills
+
+- **Clips end where the speaker stops.** The clip script listens for the pauses in the sound. Before, it cut by the times of the transcript and could end in the next word.
+- **Cancel pages:** the churn skill knows the way to withdraw that the EU asks for since June 2026, and the UK's rules for subscriptions from January 2027.
+- **Launches:** on Hacker News your CMO gives you facts and questions, and you write every word, because Hacker News refuses text that an AI wrote. Product Hunt's limits are those of its form today.
+- **Ads:** one rule for negative keywords, a free way to get the price of a click, and no more audiences that Google and LinkedIn have removed.
+- **`mktg tool meta-ads` speaks Meta's Marketing API v27.0.** It still asked for v18.0.
+- Reels and Stories keep the bottom 35% free everywhere, and TikTok 20%. The skills say which communities `mktg community check` knows, and what to read for any other.
+- A picture that you paid for is always saved. Each brand file has one skill that renews it, and every hint names that one.
+- `mktg brand evidence` counts the sources that the set-up writes, and `mktg skill validate` names the line that is missing.
+
+### For scripts
+
+- After a `NEEDS_YES`, run `error.yes.command` as it stands. It has a new part, `--yes-to <code>`.
+- `mktg outbox retry`, `mark-sent` and `take-down` ask for `by`, the name, when `said` comes in with `--input`.
+- `mktg studio do` names everything that is missing at once, with the whole command.
+- Extra words after a command that takes none are refused.
+
 ## [0.19.1]
 
 We used every part of 0.19.0 the way a new person would, and repaired what we found.
