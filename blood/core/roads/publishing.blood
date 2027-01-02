@@ -222,7 +222,7 @@ pub struct Report {
 }
 
 /// `asked`: the run that the person was asked about.
-priv fn Campaign.run(c: Campaign, confirm: bool, asked: [core.roads.Result], tell: |str, core.roads.Told| from { tell }) -> Report needs { Sends } {
+priv fn Campaign.run(c: Campaign, confirm: bool, asked: [core.roads.Result], by_rule: bool, tell: |str, core.roads.Told| from { tell }) -> Report needs { Sends } {
     core.calls.know_everybody(c.home)
     let out = Report { campaign: c.name.clone(), adapters: [], total_items: 0, published: 0, drafts: 0, queued_local: 0, written_files: 0, failed: 0, dry_run: !confirm, warnings: c.paths() }
     for w in c.gaps() { out.warnings.push(w.clone()) }
@@ -232,7 +232,7 @@ priv fn Campaign.run(c: Campaign, confirm: bool, asked: [core.roads.Result], tel
     for g in c.groups {
         let was: Option<core.roads.Result> = .None
         for a in asked { if a.adapter == g.road { was = .Some(a.clone()) } }
-        let r = core.roads.Run { root: c.root.clone(), campaign: c.name.clone(), items: [e.item.clone() for e in g.entries], confirm }
+        let r = core.roads.Run { root: c.root.clone(), campaign: c.name.clone(), items: [e.item.clone() for e in g.entries], confirm, by_rule }
         let id = g.road.clone()
         let done = match id {
             "direct" => core.direct.publish(c.home, r, was, { t => tell(id, t) })
@@ -253,7 +253,7 @@ priv fn Campaign.run(c: Campaign, confirm: bool, asked: [core.roads.Result], tel
     out
 }
 /// What it would do. Writes nothing.
-pub fn Campaign.dry(c: Campaign, tell: |str, core.roads.Told| from { tell }) -> Report needs { Sends } { c.run(false, [], tell) }
+pub fn Campaign.dry(c: Campaign, tell: |str, core.roads.Told| from { tell }) -> Report needs { Sends } { c.run(false, [], false, tell) }
 
 /// Sends it, once the person has said yes to all that leaves this computer. An item that cannot go stops all of them, so
 /// that a yes is given once and for the whole; the answer is then the dry run that says why.
@@ -262,9 +262,9 @@ pub fn Campaign.send(c: Campaign, typed: core.gate.Typed, tell: |str, core.roads
     if !paths.is_empty() { fail core.invalid("Nothing was sent. ${std.text.join(paths, " ")}", ["mktg publish --dry-run --json shows what each item would send"]) }
     // Told before anything else of the campaign is out.
     if c.groups.any({ g => g.road == core.native.ID }) { core.native.sound(c.root)? }
-    if !c.groups.any({ g => leaves(g.road) }) { return c.run(true, [], tell) }
+    if !c.groups.any({ g => leaves(g.road) }) { return c.run(true, [], false, tell) }
     let May { yes, asked } = c.may_go(typed) catch { Stopped { report } => return report.clone(), _ => ? }
-    let done = c.run(true, asked, tell)
+    let done = c.run(true, asked, yes.is_by_rule(), tell)
     yes.came("${done.published} sent, ${done.drafts} drafts, ${done.failed} failed")
     done
 }
@@ -274,7 +274,7 @@ struct Stopped { report: Report }
 priv fn Campaign.may_go(c: Campaign, typed: core.gate.Typed) -> May needs { Sends, core.gate.Asking } fails { core.Refusal, Stopped } {
     let (asked, stopped): (Vec<core.roads.Result>, Option<Report>) = ([], .None)
     let yes = core.gate.Ask { place: .Project { root: c.root.clone() }, subject: "publish ${c.name}", kind: .Sends, say: "Shall I send this, exactly as it is here?", about: c.about() }.granted(typed, { =>
-        let would = c.run(false, [], { _, _ => () })
+        let would = c.run(false, [], false, { _, _ => () })
         asked = would.adapters.clone()
         if would.failed == 0 { return try c.seen(would.adapters) }
         stopped = .Some(would)

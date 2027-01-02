@@ -387,7 +387,7 @@ priv fn mark_ready(id: i64, seen: i64, agent: str, message: Option<str>, because
     core.requests.handed_in(id)?
     if auto && why is .None && p.due_at is .Some(due) {
         p.give_approval(core.now())?
-        let _ = tell(id, agent, "action", "scheduled it for ${date_text(due)} without asking, as you allow on ${std.text.join(allowed, ", ")}", .None, core.now(), mut told)?
+        let _ = tell(id, agent, "action", by_itself(date_text(due), allowed), .None, core.now(), mut told)?
         for v in here { core.rules.went_by_itself(v.platform, id, due)? }
     } else {
         p.back_to_person()

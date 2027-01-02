@@ -58,12 +58,13 @@ struct Shown {
     id: str, campaign: str, project: str, platform: str, account: str, state: core.sending.State, send_at: str, next_try_at: Option<str>, detail: Option<str>
     url: Option<str>, changed_at: str, text: str, files: u64, opened_at: Option<str>
     @std.Json(omit_empty) browser_at: Option<str> = .None
+    @std.Json(omit_empty) kept_back: Option<bool> = .None
 }
 priv fn shown(p: core.sending.Post) -> Shown {
     .{
         id: p.id.clone(), campaign: p.campaign.clone(), project: p.project.clone(), platform: p.platform.clone(), account: p.account.name.clone(), state: p.state
         send_at: p.send_at.clone(), next_try_at: p.next_try_at.clone(), detail: p.detail.clone(), url: p.url.clone(), changed_at: p.changed_at.clone()
-        text: p.draft.text.clone(), files: p.draft.media.len(), opened_at: p.opened_at.clone(), browser_at: p.browser_at.clone()
+        text: p.draft.text.clone(), files: p.draft.media.len(), opened_at: p.opened_at.clone(), browser_at: p.browser_at.clone(), kept_back: p.kept_back
     }
 }
 

@@ -236,7 +236,7 @@ priv struct Because { code: str = "", message: str = "" }
 @derive(std.Json)
 priv struct Done { data: std.json.Value }
 @derive(std.Json)
-priv struct Says { problem: Option<str> = .None, say: Option<str> = .None, said: Option<str> = .None, woke: Option<str> = .None }
+priv struct Says { problem: Option<str> = .None, say: Option<str> = .None, said: Option<str> = .None, woke: Option<str> = .None, @std.Json(rename: "cameBack") came_back: Option<Vec<i64>> = .None }
 /// What `core.by_hand.Opened` says: what to press on the page, the page, and whether it was opened.
 @derive(std.Json)
 priv struct PageThere { words: str = "", link: Option<str> = .None, opened: bool = false }
@@ -266,6 +266,8 @@ pub fn Decision.word(what: Decision, status: u16, body: str) -> Word {
     let says = (try std.json.decode<Says>(data)).ok() ?? Says {}
     match what {
         .Edit { .. } => .Kept { problem: says.problem.clone() }
+        // Only the rule had let them go, and it does not any more.
+        .Rule { .. } => { let n = (says.came_back ?? []).len(); if n == 0 { .Kept { problem: .None } } else { .Said { what: if n == 1 { "One post that was on its way needs your yes now." } else { "$n posts that were on their way need your yes now." } } } }
         .Open { .. } | .Browser { .. } | .SetupOpen { .. } => {
             let there = (try std.json.decode<PageThere>(data)).ok() ?? PageThere {}
             .Opened { words: there.words, link: there.link.clone(), is_open: there.opened }

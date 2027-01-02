@@ -46,8 +46,14 @@ priv fn go_on(database: str) needs { Work } {
     }
 }
 
-/// Everything that is due now. Answers when the next one is.
+/// Everything that is due now. Answers when the next one is. What a rule does not let go any more comes back first.
 pub fn hand_over_all(database: str) -> Option<std.time.Timestamp> needs { Work } fails { core.Refusal } {
+    for (id, about) in core.posts.to_bring_back()? {
+        let done = server.turns.changing(true) { => try core.posts.bring_back_ruled(id, about) }
+        // The outbox asks the rule itself before it sends, so this one holds nothing up.
+        if done is .Err(r) { say("The post $id could not come back to the person yet", r) }
+        server.turns.Turns.outbox_changed()
+    }
     loop {
         let next = core.outbox.next()?
         if !(next is .Some(at) && at.ns <= std.sys.Clock.wall().ns) {

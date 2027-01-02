@@ -12,14 +12,22 @@ fn Saved.job(p: Saved, v: SavedVersion, adapter: str, due_at: str, account: core
     core.Job {
         campaign: p.campaign(), platform: v.platform.clone(), adapter: adapter.clone(), title: if v.platform == "youtube" { .Some(p.title.clone()) } else { .None }
         text: v.text.clone(), due_at: due_at.clone(), media: std.json.encode(p.media), options: ground.js.compact(v.options)
-        account: account.clone(), replaces: v.delivery.reference.clone(), yes: yes_to(p.id)?
+        account: account.clone(), replaces: v.delivery.reference.clone(), yes: yes_to(p.id)?, by: if is_by_rule(p.id)? { .Rule } else { whose_yes(p.id)? }
     }
 }
 
 /// The newest yes to a post, as its history tells it: "post 3: you approved it for ...".
 priv fn yes_to(id: i64) -> str needs { ground.db.Db } fails { core.Refusal } {
-    let r = core.sql.rows("SELECT who, text FROM post_events WHERE post_id = ? AND (kind = 'approved' OR (kind = 'action' AND text LIKE 'scheduled it for % without asking,%')) ORDER BY id DESC LIMIT 1", [.Int(id)])?
+    let r = newest_yes(id)?
     if r.rows.len() == 0 { "post $id" } else { "post $id: ${r.text(0, "who")} ${r.text(0, "text")}" }
+}
+priv fn newest_yes(id: i64) -> ground.db.Rows needs { ground.db.Db } fails { core.Refusal } {
+    core.sql.rows("SELECT who, text FROM post_events WHERE post_id = ? AND (kind = 'approved' OR $BY_A_RULE) ORDER BY id DESC LIMIT 1", [.Int(id)])?
+}
+/// The person's own, or the one that an agent passed on for them.
+priv fn whose_yes(id: i64) -> core.By needs { ground.db.Db } fails { core.Refusal } {
+    let r = newest_yes(id)?
+    if r.rows.len() > 0 && core.named_in(r.text(0, "text")) is .Some(who) { .PassedOn { who } } else { .Person }
 }
 
 /// Where a version is after an answer.

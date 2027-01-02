@@ -1,0 +1,102 @@
+namespace core.posts
+
+/// A post that the rule for `platforms` lets go, due at `at`.
+priv fn by_rule_at(at: str, platforms: Vec<str>) -> Post needs { core.Asks } fails { core.Refusal } {
+    let p = create(New { due_at: .Some(at.clone()), ..core.draft(platforms) }, false)?
+    ready(p.id, "cmo", .None, .None, false)?
+}
+priv fn lets(platform: str, per_day: i64) -> Vec<i64> needs { core.World } fails { core.Refusal } { core.rules.set(platform, .Some(per_day), .Same, core.YOU)?.came_back ?? [] }
+/// What Studio does beside its own work, before it hands anything over.
+priv fn bring_all_back() needs { core.Asks } fails { core.Refusal } { for (id, about) in to_bring_back()? { bring_back_ruled(id, about)? } }
+const ASKED_NOW: str = "Posts on Bluesky ask you first now, and nobody has asked you about this one. Shall it go out?"
+const MONDAY: str = "1970-01-05T12:00:00.000Z"
+
+test "a stricter rule brings back what only it had let go, and leaves what the person said yes to" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        assert lets("bluesky", 5)?.is_empty() && lets("mastodon", 5)?.is_empty()
+        let alone = by_rule_at(MONDAY, ["bluesky"])?
+        let both = by_rule_at(MONDAY, ["mastodon", "bluesky"])?
+        let other = by_rule_at(MONDAY, ["mastodon"])?
+        // A rule let this one go too, and then the person said yes to it.
+        let theirs = core.approved(["bluesky"])?
+        assert alone.status == .Scheduled && both.status == .Scheduled && other.status == .Scheduled
+        // Less strict, or as strict as before: nothing comes back.
+        assert lets("bluesky", 6)?.is_empty() && lets("bluesky", 5)?.is_empty()
+        assert lets("bluesky", 0)? == [alone.id, both.id]
+        for id in [alone.id, both.id] {
+            assert core.stored("SELECT status, say, approved_at, leaves_at FROM posts WHERE id = $id")? == "needs_you $ASKED_NOW - -"
+            assert core.stored("SELECT DISTINCT delivery_state FROM post_versions WHERE post_id = $id")? != "waiting"
+        }
+        assert core.stored("SELECT DISTINCT status FROM posts WHERE id IN (${other.id}, ${theirs.id})")? == "scheduled" && core.history_of(theirs.id)?.ends_with("cmo action; you approved")
+        // Their own yes to one that came back holds from then on, whatever the rule says.
+        let _ = approve(alone.id, Yes { rev: load(alone.id)?.rev }, core.YOU)?
+        assert lets("bluesky", 3)?.is_empty() && lets("bluesky", 0)?.is_empty() && core.stored("SELECT status FROM posts WHERE id = ${alone.id}")? == "scheduled"
+        // Only what may go went: the two with a yes of theirs, and the one whose rule still stands.
+        assert core.hand_over()? == 3
+        let went = [j.platform.clone() for j in core.Street.see().sent]
+        went.sort()
+        assert went == ["bluesky", "bluesky", "mastodon"]
+    } }
+}
+
+test "a smaller number a day keeps the first ones of each day" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let _ = lets("bluesky", 5)?
+        let noon = by_rule_at(MONDAY, ["bluesky"])?
+        let later = by_rule_at("1970-01-05T14:00:00.000Z", ["bluesky"])?
+        let sooner = by_rule_at("1970-01-05T10:00:00.000Z", ["bluesky"])?
+        let tuesday = by_rule_at("1970-01-06T12:00:00.000Z", ["bluesky"])?
+        assert lets("bluesky", 2)? == [later.id]
+        assert load(later.id)?.say == .Some("Now up to 2 a day go out on Bluesky without asking, and that day has as many before this one. Shall it go out?")
+        assert lets("bluesky", 1)? == [noon.id]
+        assert load(sooner.id)?.status == .Scheduled && load(tuesday.id)?.status == .Scheduled
+    } }
+}
+
+test "what the outbox has comes back too, once nothing of it can go out any more" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let _ = lets("bluesky", 5)?
+        let taken = by_rule_at(MONDAY, ["bluesky"])?
+        let kept = by_rule_at(MONDAY, ["bluesky"])?
+        assert core.hand_over()? == 2 && core.Street.see().sent.all({ j => j.by is .Rule })
+        assert lets("bluesky", 0)? == [taken.id, kept.id]
+        // It is in the outbox, so it does not say yet that it waits for them.
+        assert load(taken.id)?.status == .Scheduled
+        bring_back_ruled(taken.id, .None)?
+        assert core.Street.see().posts[0].state == .Cancelled && core.stored("SELECT status, say, approved_at FROM posts WHERE id = ${taken.id}")? == "needs_you $ASKED_NOW -"
+        // The timer was faster, and the outbox kept the other one back by itself.
+        core.outside_says(core.outbox_id(2), .Late, .Some(ASKED_NOW))
+        core.look_at_outbox()?
+        assert core.stored("SELECT status, say, approved_at FROM posts WHERE id = ${kept.id}")? == "needs_you $ASKED_NOW -" && to_bring_back()?.is_empty()
+        // A yes of theirs sends it once, and the one that stayed in the outbox is let go of.
+        let _ = approve(kept.id, Yes { rev: load(kept.id)?.rev }, core.YOU)?
+        assert core.hand_over()? == 1 && core.Street.see().posts[1].state == .Cancelled && core.Street.see().posts[2].state == .Scheduled
+        assert core.Street.see().sent[2].by is .Person
+    } }
+}
+
+test "the rule is asked once more at the last moment before the hand-over" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        for stricter in ["DELETE FROM post_rules", "UPDATE post_rules SET per_day = 0", "UPDATE post_rules SET seal = NULL"] {
+            let _ = lets("bluesky", 5)?
+            let p = by_rule_at(core.LATER, ["bluesky"])?
+            // Changed past this program, or by an older one that brings nothing back.
+            let _ = core.sql.run(stricter, [])?
+            assert core.hand_over()? == 0 && core.Street.see().sent.is_empty()
+            assert core.stored("SELECT status, say FROM posts WHERE id = ${p.id}")? == "needs_you $ASKED_NOW"
+        }
+    } }
+}
+
+test "a post whose yes an agent passed on is theirs, and says whose" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let p = core.ready(["bluesky"])?
+        let _ = approve(p.id, Yes { rev: p.rev }, core.passed_by("cmo", "yes: \"that one\""))?
+        assert core.hand_over()? == 1 && core.Street.see().sent[0].by is .PassedOn { who } && who == "Sam"
+    } }
+}

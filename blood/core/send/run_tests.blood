@@ -341,3 +341,100 @@ fn walked(home: str, mut dice: Dice, mut story: Vec<str>) -> bool needs { Loop, 
     }
     true
 }
+
+/// Studio's own file of the shop, with one post that only a rule let go: its number there.
+priv fn in_studio(home: str, per_day: i64) -> i64 needs { Looks, core.tables.Steps } fails { core.Refusal, ground.db.Error, std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$home/shop/marketing")?
+    let file = core.tables.file("$home/shop")
+    provide { ground.db.Db.Open(file) } {
+        core.tables.bring_up()?
+        let now = core.now()
+        let _ = core.sql.run("INSERT OR REPLACE INTO post_rules (platform, mode, per_day, updated_at) VALUES ('x', 'ask', ?, ?)", [.Int(per_day), .Text(now.clone())])?
+        let id = core.sql.rows("INSERT INTO posts (title, agent, status, rev, due_at, approved_at, created_at, updated_at) VALUES ('Tea', 'cmo', 'scheduled', 1, ?, ?, ?, ?) RETURNING id", [.Text(now.clone()), .Text(now.clone()), .Text(now.clone()), .Text(now.clone())])?.int(0, "id")
+        let _ = core.sql.run("INSERT INTO post_versions (post_id, platform, text, edited_by, delivery_state, updated_at) VALUES (?, 'x', 'Tea', 'agent', 'handed_over', ?)", [.Int(id), .Text(now.clone())])?
+        let _ = core.sql.run("INSERT INTO post_events (post_id, who, kind, text, created_at) VALUES (?, 'cmo', 'action', 'scheduled it for today without asking, as you allow on X', ?)", [.Int(id), .Text(now.clone())])?
+        id
+    }
+}
+priv fn in_the_shop(home: str, sql: str) needs { Looks } fails { core.Refusal, ground.db.Error } {
+    provide { ground.db.Db.Open(core.tables.file("$home/shop")) } { let _ = core.sql.run(sql, [])?; }
+}
+
+test "a post that only a rule let go asks the rule again right before it leaves, and their own yes stays one" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, std.tasks.Tasks = std.tasks.PoolTasks, Harbor } {
+        let tmp = std.r#test.TempDir.with_prefix("core-run-rule")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        signed_in(home, "x")?
+        let file = core.tables.file("$home/shop")
+        let n: u64 = 0
+        let asks = "UPDATE post_rules SET per_day = 0"
+        let theirs = "INSERT INTO post_events (post_id, who, kind, text, created_at) SELECT MAX(id), 'you', 'approved', 'approved it', '2030' FROM posts"
+        // What became of the rule, whether the outbox wrote down who said yes, and whether the post leaves.
+        let cases: [(str, Option<bool>, bool)] = [
+            ("SELECT 1", .Some(true), true), (asks.clone(), .Some(false), true), (asks.clone(), .Some(true), false), (asks, .None, false), ("DELETE FROM post_rules", .Some(true), false)
+            ("DELETE FROM posts", .Some(true), false), (theirs, .None, true)
+        ]
+        for (change, by_rule, goes) in cases {
+            n += 1
+            let id = in_studio(home, 3)?
+            in_the_shop(home, change)?
+            let new = New { campaign: "studio-post-$id-abc-$n", rule_in: if by_rule == .Some(true) { .Some(file.clone()) } else { .None }, ..to(home, "x", "Tea $n", in_hours(0)) }
+            let p = put(home, new)?
+            assert p.by_rule == .Some(by_rule == .Some(true))
+            if by_rule is .None {
+                let file = "${folder_of(home, p.id)}/post.json"
+                let (was, now) = (std.sys.Fs.read_text(file)?, ground.rx.of(",\\s*\"byRule\": ?false", "").replace_all(std.sys.Fs.read_text(file)?, { _ => "" }))
+                assert was != now
+                ground.files.write_whole(file, now)?
+            }
+            let before = Town.sends()
+            let _ = run(home, .None, false)?
+            let after = one(home, p.id) ?? p
+            std.test.assert_eq("$n ${after.detail ?? ""}", "${after.state} ${Town.sends() - before}", if goes { "${State.Sent} 1" } else { "${State.Late} 0" })
+            if !goes {
+                assert (after.detail ?? "").ends_with("Shall it go out?")
+                // Once the person says that it shall, it does.
+                assert retry(home, p.id, .None, .None)?.state == .Sent
+            }
+        }
+    }
+}
+
+test "a post that only a rule let go stays when it says what they ruled out since" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, std.tasks.Tasks = std.tasks.PoolTasks, Harbor } {
+        let tmp = std.r#test.TempDir.with_prefix("core-run-words")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        signed_in(home, "x")?
+        let id = in_studio(home, 3)?
+        let of_a_rule = New { campaign: "studio-post-$id-abc-1", rule_in: .Some(core.tables.file("$home/shop")), ..to(home, "x", "The best in town", in_hours(0)) }
+        let (by_rule, theirs) = (put(home, of_a_rule)?, put(home, to(home, "x", "Still the best in town", in_hours(0)))?)
+        ground.files.write_whole("$home/shop/brand/landscape.md", "## Claims Blacklist\n| Wrong claim | Why | Say |\n|---|---|---|\n| best in town | nobody measured it | close to you |\n")?
+        let _ = run(home, .None, false)?
+        assert one(home, theirs.id) is .Some(went) && went.state == .Sent && Town.sends() == 1
+        let .Some(kept) = one(home, by_rule.id) else { assert false; return }
+        assert kept.state == .Late && kept.kept_back == .Some(true) && (kept.detail ?? "").contains("best in town")
+        assert retry(home, kept.id, .None, .None)?.state == .Sent
+    }
+}
+
+test "a project folder that is not there any more keeps back what cannot be looked up, and no text they said yes to" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, std.tasks.Tasks = std.tasks.PoolTasks, Harbor } {
+        let tmp = std.r#test.TempDir.with_prefix("core-run-moved")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        signed_in(home, "x")?
+        std.sys.Fs.make_dir_all("$home/shop")?
+        ground.files.write_whole("$home/shop/tea.png", "a picture")?
+        let with_picture = to(home, "x", "Tea", in_hours(0))
+        with_picture.draft.media = [Media { path: "$home/shop/tea.png", mime: "image/png", bytes: 9, sha256: ground.hash.sha256(std.bytes.of_str("a picture")) }]
+        let (p, text) = (put(home, with_picture)?, put(home, to(home, "x", "Cake", in_hours(0)))?)
+        // Somebody renames the folder, and then writes down there that the picture must not go out.
+        std.sys.Fs.rename("$home/shop", "$home/harbor")?
+        let _ = run(home, .None, false)?
+        assert (one(home, text.id) ?? text).state == .Sent && Town.sends() == 1
+        assert one(home, p.id) is .Some(kept) && kept.state == .Late && kept.detail is .Some(why) && why.starts_with("The folder of its project is not at $home/shop any more")
+        assert retry(home, p.id, .None, .None)?.state == .Sent
+    }
+}

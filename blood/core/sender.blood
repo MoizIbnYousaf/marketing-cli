@@ -22,7 +22,13 @@ pub struct Job {
     pub replaces: Option<str>
     /// Who said yes, and how.
     pub yes: str
+    pub by: By = .Person
 }
+
+/// Whose yes it is. `Rule`: nobody looked at it. The person lets some go out there by themselves, and that holds for
+/// as long as their rule says so.
+@derive(std.Eq, std.Show)
+pub enum By { Person, PassedOn { who: str }, Rule }
 
 @derive(std.Eq, std.Show)
 pub enum Account { Id(str), ThePersonSends, Asked(Option<str>) }
@@ -56,6 +62,8 @@ pub enum Stage { Scheduled, Yours, SignIn, Sending, Sent, Failed, Late, Unclear,
 pub struct Waiting {
     pub id: str, pub campaign: str, pub platform: str, pub account: Option<str>, pub state: Stage
     pub detail: Option<str>, pub url: Option<str>, pub changed_at: str
+    /// Nobody lets it go any more: `detail` has the question to the person.
+    pub kept_back: bool = false
 }
 
 /// Where a post in the outbox stands. It decides what may be sent again, so this is the only table of it. `.None` for

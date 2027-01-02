@@ -17,8 +17,9 @@ pub enum State { Scheduled, Sending, Sent, Failed, Unclear, Late, Cancelled, You
 pub struct Name { pub id: str, pub name: str = "" }
 pub fn nobody(place: str) -> Name { Name { id: place.clone(), name: "" } }
 
+/// `path`: in the outbox, the copy there. `from`: the file of the project that it was made from, as a person knows it.
 @derive(std.Json)
-pub struct Media { pub path: str, pub mime: str, pub bytes: u64, pub sha256: str, pub alt: str = "" }
+pub struct Media { pub path: str, pub mime: str, pub bytes: u64, pub sha256: str, pub alt: str = "", @std.Json(omit_empty) pub from: Option<str> = .None }
 
 /// What is posted. `options`: the agent's choices for this platform, by their names there.
 @derive(std.Json)
@@ -60,6 +61,18 @@ pub struct Post {
     /// It waited for a sign-in: when they pressed. It is late from then on, not from its own time.
     @std.Json(omit_empty)
     pub pressed_at: Option<str> = .None
+    /// `Some(true)`: nobody looked at it, a rule in Studio let it go. `.None` in one from before this was written down.
+    @std.Json(omit_empty)
+    pub by_rule: Option<bool> = .None
+    /// Where that rule stands: the `marketing.db` of its project.
+    @std.Json(omit_empty)
+    pub rule_in: Option<str> = .None
+    /// `Some(true)`: it is late because nobody lets it go any more, and not because of its time.
+    @std.Json(omit_empty)
+    pub kept_back: Option<bool> = .None
+    /// When the person said yes to sending it all the same, after it had stayed here.
+    @std.Json(omit_empty)
+    pub again_at: Option<str> = .None
 }
 
 const SECOND: i64 = 1_000_000_000
@@ -302,8 +315,8 @@ pub fn Adding.release(move a: Adding) needs { std.sys.Fs } {
 }
 pub fn Adding.there(a: Adding) -> Vec<Post> needs { std.sys.Fs } fails { core.Refusal } { read(a.home)?.posts }
 
-/// `state`: `Scheduled`, `Yours` or `SignIn`.
-pub struct New { pub project: str, pub campaign: str, pub platform: str, pub account: Name, pub draft: Draft, pub send_at: str, pub state: State }
+/// `state`: `Scheduled`, `Yours` or `SignIn`. `rule_in`: the `marketing.db` whose rule let it go, when nobody looked at it.
+pub struct New { pub project: str, pub campaign: str, pub platform: str, pub account: Name, pub draft: Draft, pub send_at: str, pub state: State, pub rule_in: Option<str> = .None }
 
 /// Copies the files first, so what goes out is what was approved even when the project changes. Either all of it is
 /// there, or none.
@@ -327,11 +340,13 @@ priv fn put_in(dir: str, id: str, new: New, now: str) -> Post needs { ground.fil
         let from = draft.media[i].path.clone()
         let to = "$dir/${i + 1}${extension(from)}"
         if copied(from, to)? != draft.media[i].sha256 { fail core.conflict("$from changed while it was being copied.", "Look at it as it is now, and ask again") }
+        draft.media[i].from = .Some(ground.text.after(from, "${new.project}/") ?? from)
         draft.media[i].path = to
     }
     let post = Post {
         version: 1, id: id.clone(), project: new.project.clone(), campaign: new.campaign.clone(), platform: new.platform.clone(), account: new.account.clone()
         draft, send_at: new.send_at.clone(), created_at: now.clone(), state: new.state, next_try_at: .None, changed_at: now.clone()
+        by_rule: .Some(new.rule_in is .Some(_)), rule_in: new.rule_in.clone()
     }
     core.turns.put("$dir/post.json", "${ground.js.pretty(ground.js.of(post.clone()))}\n")?
     core.schedule.note_post(post)

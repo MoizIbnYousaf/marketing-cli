@@ -1,0 +1,87 @@
+namespace core.posts
+
+const NOTES: str = "# Landscape\n\n## Claims Blacklist\n| Wrong claim | Why | Say |\n|---|---|---|\n| best in town | nobody measured it | close to you |\n"
+const BRAND: str = "## Banned\n| Phrase | Why | Say instead |\n|---|---|---|\n| cheap | it sounds poor | fair |\n\n## Retired\n| Claim | Why | Say instead |\n|---|---|---|\n| free beta | it costs now | a month for free |\n"
+
+/// What the owner ruled out with `mktg grow avoid`.
+priv fn avoid(words: str) needs { core.Place, std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write("${core.Place.root()}/marketing/growth.json", std.bytes.of_str("{\"version\":1,\"business\":{\"neverSay\":[$words]},\"readings\":[],\"moves\":[]}"))?
+}
+/// A post for Monday in these words that an agent marks ready.
+priv fn handed_in(text: str) -> Post needs { core.Asks } fails { core.Refusal } {
+    let p = create(New { due_at: .Some("1970-01-05T12:00:00.000Z"), ..core.draft(["bluesky"]) }, false)?
+    let _ = update(p.id, Update { agent: "cmo", versions: .Some([Draft { platform: "bluesky", text: text.clone() }]) }, false)?
+    ready(p.id, "cmo", .Some("Here it is"), .None, false)?
+}
+
+test "what the person ruled out asks them where posts go out by themselves, names the words, and may go with their yes" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        for folder in ["brand", "marketing"] { std.sys.Fs.make_dir_all("/harbor/$folder")? }
+        std.sys.Fs.write("/harbor/brand/landscape.md", std.bytes.of_str(NOTES))?
+        std.sys.Fs.write("/harbor/brand/claims.md", std.bytes.of_str(BRAND))?
+        avoid("\"blazing fast\"")?
+        let _ = core.rules.set("bluesky", .Some(9), .Same, core.YOU)?
+        for (text, why) in [
+            ("Our tea is blazing fast.", "it says \"blazing fast\", which you ruled out"), ("Best in town, and open late.", "it says \"best in town\", which your notes on the market call wrong")
+            ("A cheap cup.", "it says \"cheap\", which your brand rules out. It should say: fair"), ("Join the free beta", "it says \"free beta\", which your brand does not say any more. It should say: a month for free")
+            ("4,000 teams use it.", "it says this without a proof: \"4,000 teams use it.\"")
+        ] {
+            let p = handed_in(text)?
+            assert p.status == .NeedsYou && p.versions[0].careful == [first_big(why)]
+            assert history(p.id)?[history(p.id)?.len() - 1].text == "needs your yes: $why"
+            // It stands beside the question, in the window and where an agent passes their yes on.
+            assert read(p.id)?.0.versions[0].careful == [first_big(why)] && list(Filter { statuses: [.NeedsYou] })?.any({ one => one.id == p.id && one.versions[0].careful.len() == 1 })
+            assert shown_for(p.id, .Approve)?[0].parts.lookup(core.gate.CAREFUL) == .Some(first_big(why))
+            // They saw it and want it all the same.
+            assert approve(p.id, Yes { rev: p.rev }, core.YOU)?.status == .Scheduled && to_bring_back()?.is_empty()
+        }
+        let fine = handed_in("Two new teas. 4,000 teams use it (https://harbor.example/teams)")?
+        assert fine.status == .Scheduled && fine.versions[0].careful.is_empty() && !shown_for(fine.id, .Approve)?[0].parts.entries().any({ e => e.0 == core.gate.CAREFUL })
+        // A word that they rule out later holds for what nobody has looked at yet.
+        avoid("\"two new teas\"")?
+        let back = to_bring_back()?
+        assert back.len() == 1 && back[0].0 == fine.id
+        bring_back_ruled(back[0].0, back[0].1.clone())?
+        assert core.stored("SELECT status, say, approved_at FROM posts WHERE id = ${fine.id}")? == "needs_you It says \"two new teas\", which you ruled out. Shall it go out? -" && to_bring_back()?.is_empty()
+    } }
+}
+
+test "where nobody can look up what is ruled out, a post asks and does not go by itself" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        std.sys.Fs.make_dir_all("/harbor/marketing")?
+        std.sys.Fs.write("/harbor/marketing/growth.json", std.bytes.of_str("{"))?
+        let _ = core.rules.set("bluesky", .Some(9), .Same, core.YOU)?
+        let p = handed_in("Two new teas")?
+        assert p.status == .NeedsYou && p.versions[0].careful[0].starts_with("Nobody could look up which words you ruled out: ")
+        assert approve(p.id, Yes { rev: p.rev }, core.YOU)?.status == .Scheduled
+    } }
+}
+
+test "a doubt of the CMO asks the person, and brings back a post that a rule had let go" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let _ = core.rules.set("bluesky", .Some(9), .Same, core.YOU)?
+
+        let p = handed_in("Two new teas are in")?
+        let theirs = handed_in("Two new teas for you")?
+        assert p.status == .Scheduled
+        let _ = approve(theirs.id, Yes { rev: theirs.rev }, core.YOU)?
+        let d = core.doubts.mark("cmo", core.doubts.New { post: .Some(p.id), words: "Two new teas", why: "I found no proof." }, false)?
+        let _ = core.doubts.mark("cmo", core.doubts.New { post: .Some(theirs.id), words: "Two new teas", why: "Did I say that?" }, false)?
+        assert core.stored("SELECT status, say FROM posts ORDER BY id")? == "needs_you Your CMO is not sure about \"Two new teas\": I found no proof. Shall it go out?; scheduled Here it is"
+        // Marked ready again, it asks as long as nobody called the words right.
+        assert ready(p.id, "cmo", .None, .Some("They should see it."), false)?.status == .NeedsYou
+        assert history(p.id)?[history(p.id)?.len() - 1].text == "needs your yes: They should see it. Your CMO is not sure about \"Two new teas\": I found no proof"
+        let _ = core.doubts.answer(d.id, .Right, .None, core.YOU)?
+        assert ready(p.id, "cmo", .None, .None, false)?.status == .Scheduled
+        // What they called wrong does not go out by itself either, until other words stand there.
+        let other = handed_in("Nine new teas")?
+        let wrong = core.doubts.mark("cmo", core.doubts.New { post: .Some(other.id), words: "Nine", why: "I counted eight" }, false)?
+        let _ = core.doubts.answer(wrong.id, .Wrong, .None, core.YOU)?
+        assert ready(other.id, "cmo", .None, .None, false)?.status == .NeedsYou
+        let _ = update(other.id, Update { agent: "cmo", versions: .Some([Draft { platform: "bluesky", text: "Eight new teas" }]) }, false)?
+        assert ready(other.id, "cmo", .None, .None, false)?.status == .Scheduled
+    } }
+}

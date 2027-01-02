@@ -63,6 +63,10 @@ test "the browser respects evidence of delivery, retries, the post lock, local p
             } })?
             assert (try reserve_browser(home, p.id, shop, false)) is .Err(_)
         }
+        // Nobody looked at it, and the rule that let it go cannot be asked any more.
+        let ruled = in_state(home, "x", "By a rule", .Failed)?
+        let _ = changed(home, ruled.id, { mut w => w.by_rule = .Some(true) })?
+        assert no(try reserve_browser(home, ruled.id, shop, false)).ends_with("Shall it go out?")
         let other = in_state(home, "threads", "Other", .Failed)?
         assert no(try reserve_browser(home, other.id, shop, false)).contains("no verified browser destination")
         let f = in_state(home, "x", "Same", .Failed)?

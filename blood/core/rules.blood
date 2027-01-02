@@ -9,7 +9,11 @@ pub enum Mode { Ask, Auto }
 @std.Json(rename_all: "camelCase")
 /// `per_day`: so many go out there in a day without asking. 0: the person wants to be asked each time. `.None`: they were
 /// not asked yet. `connects`: an account can be connected there.
-pub struct Rule { pub platform: str, pub mode: Mode, pub per_day: Option<i64>, pub adapter: Option<str>, pub connects: bool, pub clean_approvals: i64 }
+/// `came_back`: after a change, the posts that only this rule had let go and that wait for the person again.
+pub struct Rule {
+    pub platform: str, pub mode: Mode, pub per_day: Option<i64>, pub adapter: Option<str>, pub connects: bool, pub clean_approvals: i64
+    @std.Json(omit_empty) pub came_back: Option<Vec<i64>> = .None
+}
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
@@ -176,7 +180,10 @@ pub fn set(platform: str, per_day: Option<i64>, adapter: core.posts.Field<str>, 
             .Same => if own is .Some(c) { c.adapter.clone() } else { .None }
         }
         save(platform, if per_day is .Some(_) { per_day } else { now }, sender, mut told)?
-        shown(platform, clean_approvals()?)?
+        let back = core.posts.after_a_rule(mut told)?
+        let rule = shown(platform, clean_approvals()?)?
+        if back.len() > 0 { rule.came_back = .Some(back) }
+        rule
     }?
 }
 
@@ -220,6 +227,7 @@ pub fn follow_accounts(platforms: Vec<str>) needs { core.World } fails { core.Re
             if own is .Some(c) && c.adapter is .Some(_) { continue }
             save(p, if own is .Some(c) { c.per_day } else { .None }, .Some("direct"), mut told)?
         }
+        let _ = core.posts.after_a_rule(mut told)?
     }?
 }
 

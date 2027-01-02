@@ -46,6 +46,8 @@ pub fn mark(agent: str, new: New, dry: bool) -> Doubt needs { core.World } fails
             [.Text(agent.clone()), core.sql.maybe_int(d.post), core.sql.maybe(d.file), core.sql.maybe(d.plan), .Text(d.words.clone()), .Text(d.why.clone()), .Text(d.created_at.clone())])?
         core.agents.works(agent, "Marked what it is not sure of", d.post, mut told)?
         told.tell(.DoubtsChanged)
+        // Nobody has looked at a post that a rule let go, so now somebody has to.
+        if d.post is .Some(_) { let _ = core.posts.after_a_rule(mut told)? }
         Doubt { id: r.int(0, "id"), ..d }
     } }?
 }
