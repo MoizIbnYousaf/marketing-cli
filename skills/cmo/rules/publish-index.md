@@ -9,8 +9,8 @@ mktg accounts --json        # what this computer can post to by itself
 mktg accounts limits --json # sourced caps, verification, scheduling by surface
 mktg accounts ready <place> --json  # can I post or schedule this now?
 mktg outbox --json          # what waits, what went out, needsYou[], timer
-mktg schedule list --json   # one ledger across every platform: planned, scheduled, sent, published, failed, held
-mktg schedule recheck --json # lint and rights on everything not yet published
+mktg schedule list --json   # the ledger across every platform, and in notInLedger[] what waits in the outbox alone
+mktg schedule recheck --json # lint and rights on everything not yet out, in the ledger or only in the outbox
 mktg publish --adapter mktg-native --list-integrations --json
 mktg publish --adapter postiz --list-integrations --json
 mktg publish --adapter postiz --diagnose --json

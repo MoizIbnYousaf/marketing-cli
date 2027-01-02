@@ -51,9 +51,9 @@ priv fn verify(c: mktg.call.Call) -> mktg.output.Done needs { ground.hash.Common
     .{ json: std.json.encode(r), exit: 0 }
 }
 
-priv fn recheck(c: mktg.call.Call) -> mktg.output.Done needs { core.Stock, ground.hash.CommonCrypto, ground.text.Icu, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+priv fn recheck(c: mktg.call.Call) -> mktg.output.Done needs { core.Stock, ground.hash.CommonCrypto, ground.text.Icu, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { core.Refusal } {
     c.no_more_than(1)?
-    let r = core.schedule.recheck(c.shared.cwd, c.shared.dry)?
+    let r = core.schedule.recheck(c.shared.cwd, c.shared.dry, mktg.place.home())?
     if c.has("--strict") && !r.ok {
         fail core.Refusal { code: "SCHEDULE_RECHECK", exit: 4, message: "${r.needs_fixing.len()} unpublished item(s) need fixing.", fixes: [i.message.clone() for i in r.issues] }
     }
@@ -98,6 +98,8 @@ priv fn shown(listed: core.schedule.Listed, s: mktg.call.Shared) -> str {
         lines.push("  $mark ${s.bold(e.platform)} ${e.account}  ${s.dim(e.planned_at)}  ${e.state.word()}${if e.reason is .Some(r) { ": $r" } else { "" }}")
         lines.push("    ${s.dim(e.id)}${if e.external_id is .Some(id) { "  $id" } else { "" }}${if e.permalink is .Some(u) { "  $u" } else { "" }}")
     }
+    let n = listed.not_in_ledger.len()
+    if n > 0 { lines.push("  ${core.say.count(n, "more post waits", "more posts wait")} in the outbox, not in this file. See ${if n == 1 { "it" } else { "them" }} with mktg outbox.") }
     lines.push("")
     std.text.join(lines, "\n")
 }

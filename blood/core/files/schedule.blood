@@ -59,6 +59,8 @@ pub struct Issue { pub id: Option<str>, pub rule: str, pub message: str }
 pub struct Listed {
     pub file: str, pub timezone: str, pub entries: Vec<Entry>, pub counts: Map<str, u64>
     pub day: Option<str> = .None, pub platform: Option<str> = .None, pub state: Option<str> = .None
+    /// Posts of this project that wait in the outbox and have no entry here, as those of Studio. Their id is the outbox's.
+    pub not_in_ledger: Vec<Entry> = []
 }
 
 @derive(std.Json)
@@ -99,21 +101,22 @@ pub fn load(root: str) -> Book needs { std.sys.Fs } fails { core.Refusal } {
     book
 }
 
+priv struct Wish { day: Option<str>, platform: Option<str>, state: Option<str>, zone: str }
+priv fn Wish.takes(w: Wish, e: Entry) -> bool needs { std.sys.Clock, std.sys.Fs } {
+    (w.platform ?? e.platform) == e.platform && (w.state ?? e.state.word()) == e.state.word() && (w.day is .None || w.day == .Some(day_of(e, w.zone)))
+}
+
 pub fn list(root: str, home: str, day: Option<str>, platform: Option<str>, state: Option<str>) -> Listed
     needs { std.sys.Clock, std.sys.Fs } fails { core.Refusal }
 {
     let book = load(root)?
     let over = overlay(root, home, book)?
-    let entries: Vec<Entry> = []
+    let wish = Wish { day: day.clone(), platform: platform.clone(), state: state.clone(), zone: book.timezone.clone() }
+    let entries: Vec<Entry> = [e.clone() for e in over.entries if wish.takes(e)]
     let counts: Map<str, u64> = Map.new()
-    for e in over.entries {
-        if platform is .Some(p) && e.platform != p { continue }
-        if state is .Some(s) && e.state.word() != s { continue }
-        if day is .Some(d) && day_of(e, book.timezone) != d { continue }
-        counts.insert(e.state.word(), (counts.lookup(e.state.word()) ?? 0) + 1)
-        entries.push(e.clone())
-    }
-    Listed { file: FILE, timezone: book.timezone.clone(), entries, counts, day: day.clone(), platform: platform.clone(), state: state.clone() }
+    for e in entries { counts.insert(e.state.word(), (counts.lookup(e.state.word()) ?? 0) + 1) }
+    let not_in_ledger: Vec<Entry> = [e.clone() for e in [as_entry(p) for p in waits_outside(root, home, book)?] if wish.takes(e)]
+    Listed { file: FILE, timezone: book.timezone.clone(), entries, counts, day: day.clone(), platform: platform.clone(), state: state.clone(), not_in_ledger }
 }
 
 pub fn add(root: str, wanted: Wanted, dry: bool) -> Entry needs { ground.files.Turns, ground.hash.CommonCrypto, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
@@ -138,7 +141,8 @@ pub fn verify(root: str, home: str) -> Report needs { ground.hash.CommonCrypto, 
     Report { ok: issues.is_empty(), file: FILE, checked: over.entries.len(), issues, entries: over.entries }
 }
 
-pub fn recheck(root: str, dry: bool) -> Recheck
+/// Everything that is not out yet: the entries, and what waits in the outbox without one.
+pub fn recheck(root: str, dry: bool, home: str = "") -> Recheck
     needs { core.Stock, ground.hash.CommonCrypto, ground.text.Icu, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { core.Refusal }
 {
     let book = load(root)?
@@ -154,6 +158,16 @@ pub fn recheck(root: str, dry: bool) -> Recheck
         if found.len() > 0 {
             needs.push(e.clone())
             for i in found { issues.push(i.clone()) }
+        }
+    }
+    for p in waits_outside(root, home, book)? {
+        checked += 1
+        let named = "Outbox post ${p.id}"
+        let found: Vec<Issue> = [issue(p.id, f.rule.name(), "$named:${f.line} ${f.message}") for f in rules.check(named, p.draft.text, forbidden, .{}) if f.severity == .Error || f.rule.stops()]
+        if core.rights.problem_of(root, p.platform, p.draft) is .Some(why) { found.push(issue(p.id, "rights", "$named: $why")) }
+        if found.len() > 0 {
+            needs.push(as_entry(p))
+            issues.append_cloned(found)
         }
     }
     Recheck { ok: issues.is_empty(), file: FILE, checked, needs_fixing: needs, issues, dry_run: dry }
@@ -362,6 +376,14 @@ priv fn of_project(home: str, root: str) -> Vec<core.sending.Post> needs { std.s
     if home == "" { return [] }
     let real = std.sys.Fs.resolve(root) catch { std.sys.IoError { .. } => root.clone() }
     [p.clone() for p in core.sending.read(home)?.posts if p.project == root || p.project == real]
+}
+
+/// What may still go out and no entry stands for.
+priv fn waits_outside(root: str, home: str, book: Book) -> Vec<core.sending.Post> needs { std.sys.Fs } fails { core.Refusal } {
+    [p.clone() for p in of_project(home, root)? if p.state is .Scheduled | .Sending | .Yours | .SignIn | .Late && !book.entries.any({ e => e.outbox_id == .Some(p.id.clone()) })]
+}
+priv fn as_entry(p: core.sending.Post) -> Entry {
+    from_post(Entry { id: p.id.clone(), platform: p.platform.clone(), account: p.account.name.clone(), caption: "", planned_at: p.send_at.clone(), timezone: "UTC", state: .Planned }, p)
 }
 
 priv fn from_post(was: Entry, p: core.sending.Post) -> Entry {

@@ -240,3 +240,24 @@ test "what Typefully and Postiz answer reaches the right row, and an unclear ans
         }
     }
 }
+
+test "a post that waits in the outbox alone is listed and rechecked too" {
+    provide { std.os.Libc, std.sys.Host, core.Stock.None, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("schedule-alone")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (root, home) = ("${tmp.path()}/shop", "${tmp.path()}/home")
+        ready(root)?
+        let _ = add(root, Wanted { outbox_id: .Some("20270101-aaaaaaaaaa"), ..want("known", "x", "2027-01-04T15:00:00-05:00") }, false)?
+        for (id, state) in [("20270101-aaaaaaaaaa", core.sending.State.Scheduled), ("20270101-bbbbbbbbbb", .Scheduled), ("20270101-cccccccccc", .Sent)] {
+            ground.files.write_whole("$home/.mktg/send/outbox/$id/post.json", std.json.encode(a_post(root, id, "x", "@riceapple", state)))?
+        }
+        let all = list(root, home, .None, .None, .None)?
+        assert all.entries.len() == 1 && all.not_in_ledger.len() == 1
+        assert all.not_in_ledger[0].id == "20270101-bbbbbbbbbb" && all.not_in_ledger[0].state == .Scheduled
+        assert list(root, home, .None, .Some("slack"), .None)?.not_in_ledger.is_empty() && list(root, home, .Some("2027-01-04"), .None, .None)?.not_in_ledger.len() == 1
+        assert recheck(root, true, home)?.checked == 2 && recheck(root, true, home)?.ok
+        ground.files.write_whole("$root/marketing/growth.json", "{\"version\":1,\"business\":{\"neverSay\":[\"ships on monday\"]},\"readings\":[],\"moves\":[]}")?
+        let r = recheck(root, true, home)?
+        assert !r.ok && r.needs_fixing.any({ e => e.id == "20270101-bbbbbbbbbb" }) && r.issues.any({ i => i.id == .Some("20270101-bbbbbbbbbb") && i.message.starts_with("Outbox post 20270101-bbbbbbbbbb:1 ") })
+    }
+}

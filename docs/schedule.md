@@ -26,7 +26,7 @@ mktg schedule verify --json
 mktg schedule recheck --json
 ```
 
-`--dry-run` writes nothing. `list` can filter by day, platform or state. `verify` checks honest states, files and SHA-256 hashes, and names outbox posts of this project that are missing from the ledger. `recheck` re-runs `mktg lint copy` and the rights checks on every entry that is not out yet, and lists what needs fixing. Once the project has `marketing/assets/rights.json`, that is the check of [rights.md](rights.md) for the place and caption of the entry. Neither command calls a platform.
+`--dry-run` writes nothing. `list` can filter by day, platform or state. Posts that wait in the outbox and have no entry, as those of Marketing Studio, stand in `notInLedger`. `verify` checks honest states, files and SHA-256 hashes, and names outbox posts of this project that are missing from the ledger. `recheck` re-runs `mktg lint copy` and the rights checks on every entry that is not out yet and on the posts that wait in the outbox alone, and lists what needs fixing. Once the project has `marketing/assets/rights.json`, that is the check of [rights.md](rights.md) for the place and caption of the entry. Neither command calls a platform.
 
 A time is written with `Z`, or with the offset that the timezone has on that day: `2027-07-04T15:00:00-05:00` is refused for America/Toronto, which is at `-04:00` in July. `update` takes a new hash only of a file that you give it, so another change does not hide that a file is no longer the recorded one.
 
