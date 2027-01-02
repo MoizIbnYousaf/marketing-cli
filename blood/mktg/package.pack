@@ -36148,7 +36148,11 @@ const rawArgs = process.argv.slice(2)
 const asksHelp = rawArgs.length === 0 || rawArgs.includes('--help') || rawArgs.includes('-h')
 const TOKEN = process.env.META_ACCESS_TOKEN
 const DEFAULT_ACCOUNT_ID = process.env.META_AD_ACCOUNT_ID
-const BASE_URL = 'https://graph.facebook.com/v18.0'
+// Current since 4 November 2026. What changes, and until when a version answers:
+// https://developers.facebook.com/documentation/ads-commerce/marketing-api/marketing-api-changelog
+const BASE_URL = 'https://graph.facebook.com/v27.0'
+// The older ones, such as CONVERSIONS, make no new campaign since v21.0.
+const OBJECTIVES = ['OUTCOME_APP_PROMOTION', 'OUTCOME_AWARENESS', 'OUTCOME_ENGAGEMENT', 'OUTCOME_LEADS', 'OUTCOME_SALES', 'OUTCOME_TRAFFIC']
 
 if ((!TOKEN) && !asksHelp) {
   console.error(JSON.stringify({ error: 'META_ACCESS_TOKEN is not set' }))
@@ -36250,11 +36254,14 @@ async function main() {
           const accountId = getAccountId()
           if (!accountId) { result = { error: '--account-id required (or set META_AD_ACCOUNT_ID)' }; break }
           if (!args.name || !args.objective) { result = { error: '--name and --objective required' }; break }
+          if (!OBJECTIVES.includes(args.objective)) { result = { error: `--objective must be one of ${OBJECTIVES.join(', ')}` }; break }
           const body = {
             name: args.name,
             objective: args.objective,
             status: args.status || 'PAUSED',
             special_ad_categories: [],
+            // Needed since v24.0 when the ad sets have the budgets. false: each spends its own, and shares none of it.
+            is_adset_budget_sharing_enabled: false,
           }
           result = await api('POST', `/act_${accountId}/campaigns`, body)
           break
@@ -36299,18 +36306,19 @@ async function main() {
         case 'list': {
           const accountId = getAccountId()
           if (!accountId) { result = { error: '--account-id required (or set META_AD_ACCOUNT_ID)' }; break }
-          result = await api('GET', `/act_${accountId}/customaudiences?fields=id,name,approximate_count`)
+          result = await api('GET', `/act_${accountId}/customaudiences?fields=id,name,approximate_count_lower_bound,approximate_count_upper_bound`)
           break
         }
         case 'create-lookalike': {
           const accountId = getAccountId()
           if (!accountId) { result = { error: '--account-id required (or set META_AD_ACCOUNT_ID)' }; break }
-          if (!args['source-id'] || !args.country) { result = { error: '--source-id and --country required' }; break }
+          if (!args['source-id']) { result = { error: '--source-id required' }; break }
+          if (args.country) { result = { error: 'Meta takes no country for a lookalike audience any more. Leave --country out, and choose the countries in the ad set' }; break }
           result = await api('POST', `/act_${accountId}/customaudiences`, {
             name: args.name || 'Lookalike Audience',
             subtype: 'LOOKALIKE',
             origin_audience_id: args['source-id'],
-            lookalike_spec: JSON.stringify({ type: 'similarity', country: args.country }),
+            lookalike_spec: { type: 'similarity' },
           })
           break
         }
@@ -36324,10 +36332,10 @@ async function main() {
         error: 'Unknown command',
         usage: {
           accounts: 'accounts [list]',
-          campaigns: 'campaigns [list|insights|create|update] [--account-id <id>] [--id <id>] [--date-preset last_30d] [--name <name>] [--objective <obj>] [--status <status>]',
+          campaigns: 'campaigns [list|insights|create|update] [--account-id <id>] [--id <id>] [--date-preset last_30d] [--name <name>] [--objective <OUTCOME_...>] [--status <status>]',
           adsets: 'adsets [list] [--account-id <id>]',
           ads: 'ads [list] --adset-id <id>',
-          audiences: 'audiences [list|create-lookalike] [--account-id <id>] [--source-id <id>] [--country US]',
+          audiences: 'audiences [list|create-lookalike] [--account-id <id>] [--source-id <id>] [--name <name>]',
         },
       }
   }
