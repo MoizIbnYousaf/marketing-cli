@@ -4,7 +4,7 @@
 /// - Offset-anchored comments panel (stale-anchor detach, reply, resolve) & engagements panel
 /// - Calendar Queue / Flex mode, IANA slot schedule, +/-4m jitter, Evergreen ghost projection, swap + Undo
 /// - Results null vs 0 honesty, Follower Growth, 7x24 Heatmap, 52-Week Streak, Thread Funnel, CSV export
-/// - Settings Typefully reachable platforms + Social Set ID + mktg-cloud Relay/PWA & Accounts X OAuth PKCE pricing
+/// - Settings Typefully reachable platforms + Social Set ID & Accounts X OAuth PKCE pricing
 namespace studio
 
 priv fn web_html_of(s: Studio) -> str {
@@ -242,7 +242,7 @@ test "Results enforces null vs 0 honesty and renders Follower Growth, Heatmap, S
     }
 }
 
-test "Settings shows all reachable Typefully platforms, Social Set ID, Relay/PWA card, and Accounts surfaces X OAuth PKCE pricing" {
+test "Settings shows all reachable Typefully platforms, Social Set ID and no service that nobody can use, and Accounts surfaces X OAuth PKCE pricing" {
     provide { std.sys.Host } {
         // Settings with Typefully connected and ZERO post_rules rows.
         let s = answered([])
@@ -258,12 +258,11 @@ test "Settings shows all reachable Typefully platforms, Social Set ID, Relay/PWA
             assert set_lines.any({ l => l.contains(p) })
         }
         assert set_lines.any({ l => l.contains("Typefully Social Set ID") })
-        assert set_lines.any({ l => l.contains("mktg-cloud Relay") })
-        assert set_lines.any({ l => l.contains("Mobile Approval PWA") })
+        assert !set_lines.any({ l => l.contains("mktg-cloud") || l.contains("PWA") || l.contains("approval_seal") })
 
         let set_html = web_html_of(s)
         assert set_html.contains("Typefully Social Set ID")
-        assert set_html.contains("mktg-cloud Relay")
+        assert !set_html.contains("mktg-cloud")
 
         // Accounts surfaces X OAuth 2.0 PKCE pricing + Social Set / expected handle visibility.
         on(mut s, .Go { to: "/accounts" }, mut cmds)
