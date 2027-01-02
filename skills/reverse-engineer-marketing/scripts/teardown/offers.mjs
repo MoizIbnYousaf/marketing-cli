@@ -1,8 +1,7 @@
 // What a shop sells, which experiments run, and which tracked phone numbers it shows.
 
-import { writeFileSync } from 'node:fs';
 import { SCRIPT_STYLE, stripTags } from './pages.mjs';
-import { posInt, toCsv } from './rows.mjs';
+import { posInt, saveCsv } from './rows.mjs';
 import { SIGNATURES, detectTools } from './tools.mjs';
 import { get, getJson, getPageOrArchive, sleep } from './web.mjs';
 
@@ -81,7 +80,7 @@ export async function cmdShopify(domain, opts) {
       tags: (Array.isArray(p.tags) ? p.tags : String(p.tags || '').split(',')).join('|'),
     };
   });
-  if (opts.out) writeFileSync(opts.out, toCsv(rows));
+  if (opts.out) saveCsv(opts.out, rows);
   const byMonth = {};
   for (const r of rows) if (r.created) byMonth[r.created.slice(0, 7)] = (byMonth[r.created.slice(0, 7)] || 0) + 1;
   const types = {};

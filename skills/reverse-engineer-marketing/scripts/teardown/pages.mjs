@@ -1,8 +1,7 @@
 // What a page says, how that changed, and what kinds of pages a site has.
 
 import { gunzipSync } from 'node:zlib';
-import { writeFileSync } from 'node:fs';
-import { posInt, toCsv } from './rows.mjs';
+import { posInt, saveCsv } from './rows.mjs';
 import { MAX_BYTES, WAYBACK_DELAY_MS, get, isMissing, readCaptures, sleep, waybackMonthly } from './web.mjs';
 
 // Script and style blocks, including end tags with whitespace or junk such as `</script >`.
@@ -93,7 +92,7 @@ export async function cmdSite(domain, opts) {
   for (const u of urls) families[pathFamily(u)] = (families[pathFamily(u)] || 0) + 1;
   const locales = [...new Set(urls.map(localeOf).filter(Boolean))].sort();
   const rows = Object.entries(families).sort((a, b) => b[1] - a[1]).map(([family, pages]) => ({ family, pages }));
-  if (opts.out) writeFileSync(opts.out, toCsv(urls.map(url => ({ url, family: pathFamily(url), locale: localeOf(url) || '' }))));
+  if (opts.out) saveCsv(opts.out, urls.map(url => ({ url, family: pathFamily(url), locale: localeOf(url) || '' })));
   return { domain, pulled: new Date().toISOString().slice(0, 10), urls: urls.length, locales, families: rows };
 }
 

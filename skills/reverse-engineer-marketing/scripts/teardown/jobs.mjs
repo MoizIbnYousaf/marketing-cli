@@ -1,8 +1,7 @@
 // What a company hires for, from its own job board.
 
-import { writeFileSync } from 'node:fs';
 import { decodeEntities, stripTags } from './pages.mjs';
-import { toCsv } from './rows.mjs';
+import { saveCsv } from './rows.mjs';
 import { get, getJson, isMissing } from './web.mjs';
 
 const ATS_PATTERNS = [
@@ -216,7 +215,7 @@ export async function cmdJobs(target, opts) {
     const jobs = normalizeJobs(c.ats, json);
     if (!jobs.length && c.found === 'guessed from the name') { tried.push(`${c.ats}/${c.slug}: no jobs`); continue; }
     if (opts.out) {
-      writeFileSync(opts.out, toCsv(jobs.map(j => ({ id: j.id, title: j.title, function: jobFunction(j.title, j.department), department: j.department, location: j.location, posted: j.posted, url: j.url }))));
+      saveCsv(opts.out, jobs.map(j => ({ id: j.id, title: j.title, function: jobFunction(j.title, j.department), department: j.department, location: j.location, posted: j.posted, url: j.url })));
     }
     return {
       query: target,

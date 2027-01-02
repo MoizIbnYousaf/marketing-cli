@@ -1,7 +1,7 @@
 // What App Store reviewers write, without their names.
 
-import { readFileSync, writeFileSync } from 'node:fs';
-import { parseCsv, round1, toCsv } from './rows.mjs';
+import { readFileSync } from 'node:fs';
+import { parseCsv, round1, saveCsv } from './rows.mjs';
 import { getJson, sleep } from './web.mjs';
 
 // Apple's review feed: entries with a rating are reviews. Reviewer names are dropped.
@@ -106,7 +106,7 @@ export async function cmdReviews(name, opts) {
     pages = page;
     await sleep(300);
   }
-  if (opts.out) writeFileSync(opts.out, toCsv(reviews.map(({ date, rating, version, title, text }) => ({ date, rating, version, title, text }))));
+  if (opts.out) saveCsv(opts.out, reviews.map(({ date, rating, version, title, text }) => ({ date, rating, version, title, text })));
   Object.assign(out, reviewStats(reviews));
   out.feed_capped = pages === 10;
   if (feedError) {
