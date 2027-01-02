@@ -1,0 +1,20 @@
+/// Which marks count as a source, and what a strict check refuses.
+namespace core.evidence
+
+test "the marks that the set-up writes count, and only a proven claim without a source is wrong" {
+    let by_start = page("positioning.md", "# Positioning\n\n- **One line:** Coffee for cafes in Guelph (from: README.md)\n- **For:** Cafe owners (guess: the page speaks to them)\n- **Sounds:** Plain (guess)", false)
+    assert by_start.sourced == 1 && by_start.guesses == 2 && by_start.total == 3 && !by_start.untagged_populated
+    let market = page("landscape.md", "# Market\n\n- **Stage:** growing, three new ones this year (pennyledger.example/reminders, 2026-12-20)", false)
+    assert !market.untagged_populated
+    let proven = page("audience.md", "- 40 cafes buy every week [Documented] (from: Ana, 12 May)\n- They order on Friday [Inferred]", false)
+    assert proven.documented == 1 && proven.sourced == 0 && proven.unattributed_tags.len() == 1 && proven.unattributed_tags[0].tag == "Inferred"
+    assert summary([by_start.clone(), market.clone(), proven.clone()]).wrong().is_empty()
+
+    let bare = page("voice-profile.md", "# Voice\n\n- **Tone:** plain. See harbor.example", false)
+    let claimed = page("positioning.md", "# Positioning\n\n- The fastest in Guelph [Documented]", false)
+    assert bare.untagged_populated && !page("voice-profile.md", "# Voice", true).untagged_populated
+    let wrong = summary([bare.clone(), claimed.clone()]).wrong()
+    assert wrong.len() == 2 && wrong[1].contains("1 [Documented] claim(s) lack source attribution")
+    let what = repairs([bare, claimed])
+    assert what.len() == 2 && what[0].starts_with("brand/voice-profile.md: end each line with (from:") && what[1].starts_with("brand/positioning.md:3: add (from:")
+}

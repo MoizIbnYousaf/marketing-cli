@@ -1,4 +1,5 @@
-/// Where every statement in `brand/` comes from: the tags `[Documented]`, `[Observed]` and `[Inferred]`, and their sources.
+/// Where every statement in `brand/` comes from: the tags `[Documented]`, `[Observed]` and `[Inferred]` and their sources,
+/// and the marks that the set-up and the skills write at the end of a line, `(from: <where>)` and `(guess: <why>)`.
 namespace core.evidence
 
 @derive(std.Json)
@@ -8,7 +9,9 @@ pub struct Unsourced { pub line: u64, pub tag: str, pub snippet: str }
 @std.Json(rename_all: "camelCase")
 pub struct Page {
     pub file: str, pub exists: bool = false
-    pub documented: u64 = 0, pub observed: u64 = 0, pub inferred: u64 = 0, pub total: u64 = 0
+    pub documented: u64 = 0, pub observed: u64 = 0, pub inferred: u64 = 0
+    /// Lines without a tag that end with where they come from, or that say they are a guess.
+    pub sourced: u64 = 0, pub guesses: u64 = 0, pub total: u64 = 0
     pub em_dashes: u64 = 0, pub unattributed_tags: Vec<Unsourced> = []
     /// Somebody wrote it, and nothing in it says where it comes from.
     pub untagged_populated: bool = false
@@ -18,6 +21,7 @@ pub struct Page {
 @std.Json(rename_all: "camelCase")
 pub struct Summary {
     pub present_files: u64 = 0, pub tagged_files: u64 = 0, pub documented: u64 = 0, pub observed: u64 = 0, pub inferred: u64 = 0
+    pub sourced: u64 = 0, pub guesses: u64 = 0
     pub em_dashes: u64 = 0, pub unattributed_count: u64 = 0, pub unattributed_documented: u64 = 0, pub untagged_populated_files: u64 = 0
 }
 
@@ -45,22 +49,27 @@ pub fn pages(root: str, named: Option<Vec<str>>, with: Vec<str>) -> Vec<Page>
 
 priv fn page(file: str, text: str, may_be_bare: bool) -> Page {
     let tag = ground.rx.of(r"\[(Documented|Observed|Inferred)\]", "gi")
-    let source = ground.rx.of(r"https?:\/\/|(?<!\S)\S+\.(?:md|json|csv|pdf|txt)\b|\bE-\d{3,}\b|\[TO FILL OUT\]|\(source:", "i")
+    let source = ground.rx.of(r"https?:\/\/|(?<!\S)\S+\.(?:md|json|csv|pdf|txt)\b|\bE-\d{3,}\b|\[TO FILL OUT\]|\((?:source|from):", "i")
+    // A page about the market names addresses, often without their https.
+    let named = ground.rx.of(r"https?:\/\/|\bE-\d{3,}\b|\(source:|\b[a-z0-9-]+(?:\.[a-z0-9-]+)+\/\S", "i")
+    let marks = core.lines.marks()
     let p = Page { file: file.clone(), exists: true }
     for f in tag.all(text) {
         match std.text.ascii_lower_str(f.text(text, 1)) { "documented" => p.documented += 1, "observed" => p.observed += 1, _ => p.inferred += 1 }
     }
-    p.total = p.documented + p.observed + p.inferred
     // The hints in a blank brand file are comments. Nobody reads those as copy.
     p.em_dashes = ground.rx.of("<!--[\\s\\S]*?-->", "g").replace_all(text, { _ => "" }).split("\u{2014}").len() - 1
     let n: u64 = 0
     for line in text.split("\n") {
         n += 1
-        if tag.first(line, 0) is .Some(f) && !source.test(line) {
-            p.unattributed_tags.push(.{ line: n, tag: f.text(line, 1), snippet: ground.text.first_units(ground.text.trim(line), 120) })
+        if tag.first(line, 0) is .Some(f) {
+            if !source.test(line) { p.unattributed_tags.push(.{ line: n, tag: f.text(line, 1), snippet: ground.text.first_units(ground.text.trim(line), 120) }) }
+            continue
         }
+        match marks.read(line).1 { .From { .. } => p.sourced += 1, .Guess { .. } => p.guesses += 1, .Nothing => {} }
     }
-    p.untagged_populated = !may_be_bare && p.total == 0 && ground.text.trim(text) != ""
+    p.total = p.documented + p.observed + p.inferred + p.sourced + p.guesses
+    p.untagged_populated = !may_be_bare && p.total == 0 && !named.test(text) && ground.text.trim(text) != ""
     p
 }
 
@@ -70,7 +79,7 @@ pub fn summary(pages: [Page]) -> Summary {
         if p.exists { s.present_files += 1 }
         if p.total > 0 { s.tagged_files += 1 }
         if p.untagged_populated { s.untagged_populated_files += 1 }
-        s.documented += p.documented; s.observed += p.observed; s.inferred += p.inferred; s.em_dashes += p.em_dashes
+        s.documented += p.documented; s.observed += p.observed; s.inferred += p.inferred; s.sourced += p.sourced; s.guesses += p.guesses; s.em_dashes += p.em_dashes
         s.unattributed_count += p.unattributed_tags.len()
         for t in p.unattributed_tags { if std.text.ascii_lower_str(t.tag) == "documented" { s.unattributed_documented += 1 } }
     }
@@ -82,7 +91,19 @@ pub fn Summary.wrong(s: Summary) -> Vec<str> {
     let out: Vec<str> = []
     if s.present_files == 0 { out.push("There is no brand file to check") }
     if s.em_dashes > 0 { out.push("Found ${s.em_dashes} em dash(es)") }
-    if s.untagged_populated_files > 0 { out.push("${s.untagged_populated_files} populated file(s) have 0 epistemic tags") }
+    if s.untagged_populated_files > 0 { out.push("${s.untagged_populated_files} filled file(s) say nowhere where anything comes from") }
     if s.unattributed_documented > 0 { out.push("${s.unattributed_documented} [Documented] claim(s) lack source attribution") }
+    out
+}
+
+/// What to do about it, file by file.
+pub fn repairs(pages: [Page]) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in pages {
+        if p.untagged_populated { out.push("brand/${p.file}: end each line with (from: <where>) or (guess: <why>)") }
+        for t in p.unattributed_tags { if std.text.ascii_lower_str(t.tag) == "documented" { out.push("brand/${p.file}:${t.line}: add (from: <address or file>), or make it [Observed] or [Inferred]") } }
+        if p.em_dashes > 0 { out.push("brand/${p.file}: write a comma or a full stop in place of each em dash") }
+    }
+    if out.is_empty() { out.push("mktg init --json") }
     out
 }
