@@ -70,8 +70,12 @@ pub fn file_of(url: str) -> str needs { ground.hash.CommonCrypto } {
     if ground.rx.of(r"^https:\/\/[a-z0-9.\/-]{1,100}$", "").test(url) { shared_file(url) } else { "$FOLDER/${in_plain_letters(url, 60)}-${ground.hash.sha256(std.bytes.of_str(url))[0..12]}.json" }
 }
 
-priv fn last(root: str, url: str) -> Option<Snapshot> needs { ground.hash.CommonCrypto, std.sys.Fs } fails { core.Refusal } {
-    for file in [file_of(url), shared_file(url)] {
+/// What stood there before its last change, so that the change can still be shown after a scan has kept the new page.
+priv fn before_file(url: str) -> str needs { ground.hash.CommonCrypto } { file_of(url).replace("$FOLDER/", "$FOLDER/before/") }
+
+priv fn last(root: str, url: str) -> Option<Snapshot> needs { ground.hash.CommonCrypto, std.sys.Fs } fails { core.Refusal } { kept_in(root, url, [file_of(url), shared_file(url)])? }
+priv fn kept_in(root: str, url: str, files: Vec<str>) -> Option<Snapshot> needs { std.sys.Fs } fails { core.Refusal } {
+    for file in files {
         let v = core.project.read_json(root, file)? ?? continue
         if core.shape.text(v, "title") is .None || core.shape.text(v, "description") is .None || !(core.shape.child(v, "headings") is .List { .. }) { fail core.project.damaged(file) }
         if core.shape.said(v, "url") != url { continue }
@@ -162,11 +166,13 @@ pub fn compared(before: Option<Snapshot>, now: Snapshot) -> Diff {
 /// Up to 0.11 a description ended at its first quote sign: "It" was kept of "It's fresh".
 priv fn cut(description: str) -> str { ground.text.trim(ground.rx.of("[\"'][\\s\\S]*$", "").replace_all(description, { _ => "" })) }
 
-/// One page against its last look, read now. Nothing is kept of it.
+/// One page against its last look, read now. Nothing new since then? Then it is the last change, the one that a scan
+/// named. Nothing is kept of it.
 pub fn diff(root: str, url: str) -> Diff needs { Reads, std.sys.Env } fails { core.Refusal } {
     let before = last(root, url)?
     let now = look(url, core.fetch.invented()) catch { core.fetch.Missed { .. } => fail core.network("$url could not be read, so there is nothing to compare") }
-    compared(before, now)
+    let d = compared(before, now)
+    if before is .Some(_) && d.changes().is_empty() && kept_in(root, url, [before_file(url)])? is .Some(old) { compared(.Some(old), now) } else { d }
 }
 
 @derive(std.Json, Copy, Eq)
@@ -196,7 +202,8 @@ pub fn Diff.changes(d: Diff) -> Vec<str> {
     out
 }
 
-struct Look { result: Result, page: Option<Snapshot> = .None }
+/// `old`: what stood there, when it has changed.
+struct Look { result: Result, page: Option<Snapshot> = .None, old: Option<Snapshot> = .None }
 /// One page against its last look. Without a page, none was read.
 priv fn looked(root: str, entry: std.json.Value, dry: bool, invented: str) -> Look needs { Reads } {
     let (url, title) = (core.shape.said(entry, "url"), core.shape.said(entry, "lastTitle"))
@@ -206,7 +213,7 @@ priv fn looked(root: str, entry: std.json.Value, dry: bool, invented: str) -> Lo
     if before is .None { return .{ result: .{ url, status: .New, title: page.title.clone(), changes: ["First scan - baseline captured"] }, page: .Some(page) } }
     let changes = compared(before, page).changes()
     let skill: Option<str> = if changes.len() > 0 { .Some(helps(changes)) } else { .None }
-    .{ result: .{ url, status: if changes.len() > 0 { .Changed } else { .Unchanged }, title: page.title.clone(), changes, suggested_skill: skill }, page: .Some(page) }
+    .{ result: .{ url, status: if changes.len() > 0 { .Changed } else { .Unchanged }, title: page.title.clone(), changes, suggested_skill: skill.clone() }, page: .Some(page), old: if skill is .Some(_) { before.clone() } else { .None } }
 }
 
 /// Reads every page and keeps what stood there, in one step.
@@ -234,7 +241,10 @@ pub fn scan(root: str, dry: bool) -> Vec<Result> needs { Reads, std.sys.Env, std
             }
             list.push(now)
         }
-        for l in looks { if l.page is .Some(p) { files.push((file_of(p.url), core.project.pretty(std.json.encode(p)))) } }
+        for l in looks {
+            if l.page is .Some(p) { files.push((file_of(p.url), core.project.pretty(std.json.encode(p)))) }
+            if l.old is .Some(o) { files.push((before_file(o.url), core.project.pretty(std.json.encode(o)))) }
+        }
         files.push((LIST, core.project.pretty(ground.js.compact(core.shape.with(v, "entries", ground.js.list(list))))))
         core.project.write_all(root, files)?
     })?
