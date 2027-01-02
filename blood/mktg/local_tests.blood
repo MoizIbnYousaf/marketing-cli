@@ -42,3 +42,45 @@ test "what Studio says with its addresses is said with commands to whoever typed
         for n in known { assert names.contains(n) }
     } }
 }
+
+/// A Studio that says which folder it has open.
+priv layer AStudio(root: str, version: str): http.Exchange {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/api/health", 1)?
+        b.add(.Get, "/api/project/current", 2)?
+    }
+    fn handle(meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let says = if meta.route_id == 1 { "{\"ok\":true,\"version\":${std.json.encode(version)},\"subscribers\":0}" } else { "{\"ok\":true,\"data\":{\"root\":${std.json.encode(root)}}}" }
+        .Reply(http.Response.text(200, says).with_content_type("application/json; charset=utf-8"))
+    }
+    fn pull(_: http.RequestMeta, _: http.FlightId, mut _: std.bytes.Bytes) -> http.PullStep { .Done }
+}
+
+test "a Studio that opens on a port of its own is found there, whatever port STUDIO_PORT names" {
+    provide {
+        std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Host, std.os.Libc, std.sys.FsSys, ground.web.Curl, ground.web.MemoryFile, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu
+        mktg.inside.Files, core.Stock.None, http.SseHub.Memory(http.SseHubConfig {}), http.WorkerLane.None, http.PipeLane.None, http.Ticker.None
+    } {
+        ground.web.start()
+        let tmp = std.r#test.TempDir.with_prefix("port")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = server.place.real(tmp.path())
+        let env = std.sys.EnvMap.from([("HOME", root.clone()), ("STUDIO_PORT", "9")])?
+        let (open, handle) = http.BoundServer.bind(http.ServerConfig { tick_ms: .Some(50), drain_ms: 100 })?
+        defer handle.release()
+        let port = "${open.port()}"
+        let told = handle.share()
+        defer told.release()
+        provide { std.sys.Env.Fixed(move env), mktg.place.At(.None, "$root/mktg", "", "") } {
+            scope {
+                let asking = fork {
+                    let found = [is_open_at(port, root), is_open_at(port, "$root/other"), is_open_here(root)]
+                    told.shutdown()
+                    found
+                }
+                provide { AStudio(root.clone(), mktg.inside.version(mktg.inside.files())) } { open.run() ?? () }
+                assert asking.join_ok() == [true, false, false]
+            }
+        }
+    }
+}

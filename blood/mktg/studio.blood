@@ -420,7 +420,7 @@ priv fn start(s: Starter, project: str, args: Vec<str>, port: u64, shell: Vec<st
     let end = std.sys.Clock.now() + READY * MOMENT
     while std.sys.Clock.now() < end {
         // It is open, and it goes on without this program whether that is written down or not.
-        if mktg.local.is_open_here(project) { ground.programs.let_go(move c) ?? (); return .None }
+        if mktg.local.is_open_at("$port", project) { ground.programs.let_go(move c) ?? (); return .None }
         if (std.sys.IoChild.wait_within(mut c, LOOK.to_u64() * MOMENT) ?? .None) is .Some(_) {
             std.sys.IoChild.close_exit(move c) ?? std.sys.Exit.Code { code: 1 }
             return .Some(last_words(log))
