@@ -35,7 +35,7 @@ Each step up has one clear reason: more people, then more places. Everything tha
 | Goes wrong when | It is good enough, and nobody ever pays | It ends before they got anywhere |
 
 - **Length:** as long as it takes to have the first result, and some days more. 14 days suit most small software. Longer only when their work has a monthly rhythm.
-- **Card first?** Fewer start, and more of those pay. Without a card you learn more, which is worth more at the beginning. With a card: tell them before it is charged, and let them stop by themselves.
+- **Card first?** Fewer start, and more of those pay. Without a card you learn more, which is worth more at the beginning. With a card: tell them before it is charged, and let them stop by themselves. In the UK both are the law for consumers who sign up from 1 January 2027 on, and they have 14 days more to change their mind once the trial turns into a paid plan. The `churn-prevention` skill has what the law asks.
 - **At the end:** what they made stays readable. Taking it hostage gets you one payment and a bad word.
 - Everything open for two weeks, then down to a small free plan: good when the best part shows only in use.
 
