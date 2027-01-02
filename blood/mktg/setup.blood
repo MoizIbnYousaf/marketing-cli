@@ -124,7 +124,7 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fail
     if added.len() > 0 {
         lines.push(s.green("  Wired plugins for ${mktg.apps.list(added)}. Restart ${if added.len() == 1 { "that app" } else { "those apps" }} to load the skills."))
     } else if changed && !s.dry {
-        lines.push(s.green("  Every new Claude Code session now starts with live mktg context."))
+        lines.push(s.green("  Every new Claude Code session${if global { "" } else { " in this project" }} now starts with live mktg context."))
     } else if s.dry {
         lines.push(s.dim("  Dry run complete; no files were changed."))
     } else if commands.is_empty() {

@@ -40,7 +40,8 @@ pub fn with(settings: std.json.Value) -> (std.json.Value, bool) {
 @derive(std.Json)
 struct Group { hooks: Vec<Entry> }
 @derive(std.Json)
-struct Entry { @std.Json(rename: "type") kind: str, command: str }
+/// `timeout`: in seconds. A session never waits longer for it.
+struct Entry { @std.Json(rename: "type") kind: str, command: str, timeout: u64 = 10 }
 
 /// What stands in the file. An empty object when there is none.
 pub fn read(path: str) -> std.json.Value needs { std.os.Libc, std.sys.Fs } fails { core.Refusal } {

@@ -299,6 +299,9 @@ priv fn by_hand(name: str) -> Option<str> {
     .None
 }
 
+/// What [[repair]] can put right itself.
+pub fn Check.is_repaired_here(c: Check) -> bool { c.name is "brand-profiles" | "brand-append" }
+
 /// Puts the missing brand files there, and says of every other fault who repairs it.
 pub fn repair(root: str, all: [Check], blanks: [(str, str)], dry: bool) -> Vec<Fix> needs { ground.files.Turns } {
     let out: Vec<Fix> = []
@@ -306,7 +309,7 @@ pub fn repair(root: str, all: [Check], blanks: [(str, str)], dry: bool) -> Vec<F
         let .Some(action) = c.fix else { continue }
         if c.status == .Pass || c.status == .Optional { continue }
         let fix = Fix { check: c.name.clone(), action: action.clone(), result: .Skipped, detail: "" }
-        if by_hand(c.name) is .Some(why) { fix.detail = why } else if c.name is "brand-profiles" | "brand-append" {
+        if by_hand(c.name) is .Some(why) { fix.detail = why } else if c.is_repaired_here() {
             try {
                 let made = core.brand.begin(root, blanks, dry)?.created
                 fix.result = .Fixed
