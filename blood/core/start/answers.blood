@@ -43,10 +43,10 @@ priv fn agree_goal(suggested: Goal, replace: bool) needs { Walks } fails { core.
         let g = core.growth.load(root)?
         if g.goal is .Some(_) && !replace { return () }
         // What nobody has said yet stays open, and mktg grow asks for it when it matters.
-        let (customers, hours, budget): (str, Option<f64>, Option<f64>) = if g.business is .Some(b) { (b.customers.clone(), b.hours_per_week, b.monthly_budget) } else { ("", .None, .None) }
+        let (customers, hours, budget): (str, Option<f64>, Option<f64>) = if g.business is .Some(b) { (b.customers.clone(), b.hours_per_week, b.monthly_budget) } else if g.said_customers is .Some(told) && told != core.notebook.DO_NOT_KNOW { (told.clone(), .None, .None) } else { ("", .None, .None) }
         let new = Agreed {
             outcome: suggested.outcome.clone(), metric: suggested.metric.clone(), start: suggested.start, target: suggested.target, by: suggested.by.clone()
-            customers: if customers == "" { core.notebook.NOT_KNOWN_YET.clone() } else { customers }, hours_per_week: hours, monthly_budget: budget
+            customers: if customers == "" { core.growth.NOT_KNOWN_YET.clone() } else { customers }, hours_per_week: hours, monthly_budget: budget
             agreed_by: if g.goal is .Some(_) { .Some(OWNER.clone()) } else { .None }
         }
         g.set_goal(ground.js.of(new), today)?

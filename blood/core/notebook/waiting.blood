@@ -52,11 +52,8 @@ pub fn Offer.takes(o: Offer, growth: core.growth.Growth) -> str {
     "${core.say.sentence(o.needs)} $time, $money."
 }
 
-/// Stands in `business.customers` when the goal came from the set-up, where nobody asks about them.
-pub const NOT_KNOWN_YET: str = "Not known yet"
-
 /// Whoever has set a goal has told us already who buys and where they came from. The set-up asks for neither.
-pub fn Page.asks_for_customers(p: Page, growth: core.growth.Growth) -> bool { p.customers is .None && (if growth.business is .Some(b) { b.customers == NOT_KNOWN_YET } else { true }) }
+pub fn Page.asks_for_customers(p: Page, growth: core.growth.Growth) -> bool { p.customers is .None && (if growth.business is .Some(b) { b.customers == core.growth.NOT_KNOWN_YET } else { true }) }
 
 /// Whether the Notebook asks about a gap, or where their last customers came from. A file that is missing or damaged
 /// asks nothing.

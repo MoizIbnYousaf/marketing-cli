@@ -77,11 +77,11 @@ priv fn Growth.apply(mut g: Growth, root: str, from: Around, step: Step, id: Opt
     needs { ground.cmem.CMemory, core.Stock, ground.hash.CommonCrypto, ground.text.Icu, std.sys.Clock, std.sys.Fs } fails { core.Refusal, NotNow }
 {
     match step {
-        .Goal => { g.set_goal(input, today)?; return .{ saved: "The goal is saved" } }
+        .Goal => { return .{ saved: if g.set_goal(input, today)? { "The goal is saved" } else { "Saved. The goal stays as it is" } } }
         .Numbers => { g.add_reading(input, today)?; return .{ saved: "The numbers are saved" } }
         .Avoid => { g.avoid(input)?; return .{ saved: "Those words are ruled out" } }
         .Focus => { g.set_focus(input, today)?; return .{ saved: "The focus is saved" } }
-        .Drop => { g.drop_move(id, input)?; return .{ saved: "The move is dropped" } }
+        .Drop => { g.drop_move(id, input, today)?; return .{ saved: "The move is dropped" } }
         .Move => { g.add_move(id, input, today, from.skills)?; return .{ saved: "The move is proposed" } }
         .Plan | .Propose | .Answer => { return .{ saved: g.take_plan(root, step, id, input, today)? } }
         .Message | .Agree | .Made | .Approve | .Live | .Progress | .Measure => {}

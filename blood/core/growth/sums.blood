@@ -66,11 +66,13 @@ pub fn Growth.pace(g: Growth, today: str) -> Option<Pace> {
     let .Some(goal) = g.goal else { return .None }
     let line = g.line()
     let last = line[line.len() - 1].clone()
-    let (days_left, measured) = (core.days.between(today, goal.by), if goal.set_on == "" { 0 } else { core.days.between(goal.set_on, last.on) })
+    // Where a goal starts can be a guess of the set-up. What is known is what came between two counts.
+    let first = line[std.num.min(1, line.len() - 1)].clone()
+    let (days_left, measured) = (core.days.between(today, goal.by), if first.on == "" { 0 } else { core.days.between(first.on, last.on) })
     .Some(.{
         now: last.value, counted_on: last.on.clone(), target: goal.target, remaining: to_a_tenth(goal.target - last.value), days_left
         needed_per_week: if days_left > 0 { .Some(to_a_tenth((goal.target - last.value) / (days_left.to_f64() / 7.0))) } else { .None }
-        so_far_per_week: if measured >= 7 { .Some(to_a_tenth((last.value - goal.start) / (measured.to_f64() / 7.0))) } else { .None }
+        so_far_per_week: if measured >= 7 { .Some(to_a_tenth((last.value - first.value) / (measured.to_f64() / 7.0))) } else { .None }
         reached: is_reached(goal.start, goal.target, last.value)
     })
 }
