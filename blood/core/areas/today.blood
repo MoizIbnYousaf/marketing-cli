@@ -67,6 +67,18 @@ pub fn next_in(b: Brief, only: Option<str> = .None) -> Vec<TodayStep> {
     if b.today.get_cloned(0) is .Some(top) { [top] } else { [] }
 }
 
+/// What a command answers that somebody ran by its name. `first`: what comes first is a step of [[today]]. `beside`: nobody
+/// has begun with this part, so its own beginning is what they asked for, and this step of another part can wait.
+pub struct OfOne { pub first: Option<TodayStep> = .None, pub beside: Option<TodayStep> = .None }
+
+/// Where nothing at all is set up, the set-up still comes first.
+pub fn of_one(root: str, home: str, area: str) -> OfOne needs { Reads } {
+    let b = brief(root, home)
+    let .Some(top) = next_in(b, .Some(area.clone())).get_cloned(0) else { return .{} }
+    let is_new = b.areas.view_of().any({ a => a.area == area && a.state == .Empty })
+    if top.area == area || !is_new || !core.start.setup(root, home).step.begun { .{ first: .Some(top) } } else { .{ beside: .Some(top) } }
+}
+
 /// How far the set-up is, until it is done, and the other posts of the first week. `ask` is never a second question: the
 /// set-up asks its own.
 pub fn setup(root: str, home: str) -> Option<TodayStep> needs { Reads } {

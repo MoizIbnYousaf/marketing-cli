@@ -72,18 +72,20 @@ struct Stands {
     @std.Json(omit_empty) nobody: Option<core.aeo.Part> = .None, @std.Json(omit_empty) by_stage: Vec<core.aeo.Split> = [], @std.Json(omit_empty) by_buyer: Vec<core.aeo.Split> = [], @std.Json(omit_empty) passed: Vec<core.aeo.Passed> = []
     untracked: Vec<core.aeo.Untracked> = [], wrong: Vec<core.aeo.Wrong> = [], repeated: Option<core.aeo.Repeated> = .None, change: Option<str> = .None, fixes: Vec<str>, weekly: bool, next: core.aeo.Next
     @std.Json(omit_empty) also: Vec<core.aeo.Next> = []
+    /// A step of another part, such as the set-up, that can wait.
+    @std.Json(omit_empty) beside: Option<core.areas.TodayStep> = .None
 }
 priv fn show(c: mktg.call.Call, now: core.aeo.Now) -> mktg.output.Done needs { server.table.Inside, mktg.seo.Outside } fails { core.Refusal } {
     let next = now.next()
-    let steps = core.areas.next_steps(c.shared.cwd, mktg.place.home(), .Some("aeo"))
-    if steps.get_cloned(0) is .Some(top) {
+    let now_first = core.areas.of_one(c.shared.cwd, mktg.place.home(), "aeo")
+    if now_first.first is .Some(top) {
         // The area names the same step in few words, and Studio's word for the yes to the questions is no command.
         let is_same = top.area == "aeo" && (top.how == next.bare() || (next.step == .Check && top.how == "aeo.agree"))
         if !is_same {
             next = core.aeo.Next { who: top.who.clone(), say: top.ask.clone(), how: "Run the command and do what it says", why: .Some(top.why.clone()), command: mktg.do.to_type(top.how), step: if top.area != "aeo" { next.step } else if top.how.starts_with("mktg aeo fixes") { .Fix } else { .Ask }, ..next }
         }
     }
-    let s = Stands { version: now.program.version, fixes: [], weekly: now.program.weekly, next: next.clone(), also: core.aeo.free_today(c.shared.cwd, now)? }
+    let s = Stands { version: now.program.version, fixes: [], weekly: now.program.weekly, next: next.clone(), also: core.aeo.free_today(c.shared.cwd, now)?, beside: now_first.beside.clone() }
     for f in now.fixes { if s.fixes.len() < 3 { s.fixes.push(f.name.clone()) } }
     // With an earlier check there is always a sentence about it, also when nothing can be put side by side.
     if now.comparison is .Some(one) { s.change = .Some(one.say.clone()) } else if now.runs.len() > 1 { s.change = now.why_no_comparison() }
@@ -103,7 +105,7 @@ priv fn show(c: mktg.call.Call, now: core.aeo.Now) -> mktg.output.Done needs { s
     }
     let help: Vec<str> = [next.command.clone()]
     for one in s.also { help.push(one.command.clone()) }
-    .{ json: json(s), display: .Some("${in_terminal(c, next)}${for_nothing(c, s.also)}"), help }
+    .{ json: json(s), display: .Some("${in_terminal(c, next)}${for_nothing(c, s.also)}${if s.beside is .Some(b) { "\n  ${b.ask}\n  ${c.shared.dim(core.areas.to_type(b.how))}\n" } else { "" }}"), help }
 }
 /// What can be done beside it today, without a paid source.
 priv fn for_nothing(c: mktg.call.Call, also: Vec<core.aeo.Next>) -> str {

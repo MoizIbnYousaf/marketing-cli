@@ -1,0 +1,124 @@
+/// Every suggested next step fits what was asked, can be typed as it stands, and is not the one that has just failed.
+namespace mktg.shell
+
+priv fn folder(at: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.make_dir_all("$at/shop")?; std.sys.Fs.make_dir_all("$at/home")? }
+priv fn package() -> str needs { std.sys.FsSys } fails { std.sys.IoError } { std.path.normalize(std.path.join(std.sys.cwd()?, "..")) }
+priv fn hints(s: Said) -> Vec<str> { core.shape.texts(core.shape.child(s.v, "error"), "suggestions") }
+priv fn said_why(s: Said) -> str { core.shape.said(core.shape.child(s.v, "error"), "message") }
+
+const HARBOR_CARD: str = "{\"oneLine\":\"Harbor books a berth for a small boat (from: README.md)\",\"for\":\"Weekend sailors (guess: small boats)\",\"unlike\":\"Calling each harbor (guess: no site)\",\"we\":\"Free berths on a map (from: README.md)\",\"sounds\":\"Plain and short (from: README.md)\",\"never\":[\"seamless\"],\"goal\":{\"outcome\":\"25 boats book a berth (guess: nobody yet)\",\"start\":0,\"target\":25,\"by\":\"BY\"},\"post\":{\"text\":\"A berth for a small boat, found on a map.\",\"why\":\"Sailors look for one every weekend\"}}"
+priv fn walked(at: str, whole: str) needs { Machine, std.tasks.Tasks } fails { std.Malformed, std.sys.IoError } {
+    folder(at)?
+    ground.files.write_whole("$at/shop/README.md", "# Harbor\n\nHarbor books a berth for a small boat. It shows free berths on a map.\n")?
+    let _ = said_with(at, whole, ["start", ".", "--json"])?
+    let _ = said_with(at, whole, ["start", "brand", "--input", HARBOR_CARD.replace("BY", core.days.add(core.days.today(), 30)), "--json"])?
+    let _ = said_with(at, whole, ["start", "answer", "is-this-you", "--input", "{\"choice\":\"yes\",\"said\":\"yes, that is us\"}", "--json"])?
+}
+
+test "once the set-up has begun, leads, the AI check and teardown begin with what was asked, and the set-up stands beside it" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("own-step")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (at, whole) = (tmp.path().clone(), package()?)
+        walked(at, whole)?
+        let leads = said_with(at, whole, ["leads", "--json"])?.v
+        assert [core.shape.said(s, "do") for s in core.shape.list(leads, "next")] == ["leads.who", "mktg start --json"]
+        // A step that is an action of Studio can be typed as it is printed.
+        assert core.shape.texts(leads, "help") == ["mktg studio do leads.who --as <you> --json '{\"who\":\"<who>\"}'", "mktg start --json"]
+        let aeo = said_with(at, whole, ["aeo", "--json"])?.v
+        assert core.shape.said(core.shape.child(aeo, "next"), "command").starts_with("mktg aeo questions") && core.shape.said(core.shape.child(aeo, "beside"), "do") == "mktg start --json"
+        let teardown = said_with(at, whole, ["teardown", "--level", "free", "--json"])?.v
+        assert core.shape.said(core.shape.child(teardown, "next"), "command") == "mktg teardown like-yours --level free --json" && core.shape.said(core.shape.child(teardown, "beside"), "command") == "mktg start --json"
+        // The brief still goes on with the set-up.
+        assert core.shape.said(core.shape.list(said_with(at, whole, ["--json"])?.v, "today")[0], "do") == "mktg start --json"
+    }
+}
+
+test "the first post for Instagram asks for a photo, and is not only words to paste" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("photo")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (at, whole) = (tmp.path().clone(), package()?)
+        walked(at, whole)?
+        let asked = ground.js.compact(said_with(at, whole, ["start", "--json"])?.v)
+        let shown = ground.rx.of("\"shown\":\"([0-9a-f]{8})\"", "")
+        let .Some(key) = shown.first(asked, 0) else { assert false; return }
+        let next = core.shape.child(said_with(at, whole, ["start", "answer", "first-post", "--input", "{\"choice\":\"instagram\",\"shown\":\"${key.text(asked, 1)}\",\"said\":\"on Instagram\"}", "--json"])?.v, "next")
+        assert core.shape.said(next, "say").contains("Instagram takes no post without a picture or a video, so choose a photo of your own first.")
+    }
+}
+
+test "a brand file is renewed by the one skill that owns it, and nobody is sent to the skill they are reading" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("owners")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (at, whole) = (tmp.path().clone(), package()?)
+        folder(at)?
+        // The page that the CMO reads names the same owners as the program.
+        let rules = core.disk.text_or_none("$whole/skills/cmo/rules/brand-memory.md") ?? ""
+        let owned: u64 = 0
+        for f in core.brand.files() { if f.owner is .Some(skill) { owned += 1; assert rules.contains("| `${f.name}` | `$skill` |") && core.disk.is_file("$whole/skills/$skill/SKILL.md") } }
+        assert owned == 7
+
+        let files = core.shape.list(said_with(at, whole, ["brand", "freshness", "--json"])?.v, "files")
+        assert files.len() == core.brand.files().len()
+        for f in files { if core.brand.owner(core.shape.said(f, "file")) is .Some(skill) { assert core.shape.said(f, "remediation") == "Run /$skill" } else { assert !core.shape.said(f, "remediation").starts_with("Run /") } }
+
+        for skill in ["openseo", "seo-content", "brand-kit-playground", "creative", "ai-seo"] {
+            let all = core.shape.texts(core.shape.child(said_with(at, whole, ["run", skill.clone(), "--json"])?.v, "prerequisites"), "remediation")
+            assert !all.is_empty() && !all.any({ r => r.starts_with("Run /$skill ") })
+            if skill is "openseo" | "ai-seo" { assert all.any({ r => r.starts_with("Run /seo-content ") }) && !all.any({ r => r.contains("learnings.md") && r.starts_with("Run /") }) }
+        }
+
+        ground.files.write_whole("$at/shop/brand/logo.svg", "<svg/>")?
+        let kit = said_with(at, whole, ["brand", "kit", "--json"])?
+        assert kit.exit != 0 && said_why(kit).contains("brand/creative-kit.md") && hints(kit)[0].starts_with("Run /creative ")
+    }
+}
+
+test "what an action still needs is named all at once, with the whole command" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("whole")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (at, whole) = (tmp.path().clone(), package()?)
+        folder(at)?
+        let no = said_with(at, whole, ["studio", "do", "post.approve", "--json"])?
+        assert no.exit == 2 && said_why(no) == "post.approve still needs --as with your own name, rev, id"
+        let want = "mktg studio do post.approve --as <you> --json '{\"id\":<id>,\"rev\":<rev>}' --yes-by \"<their name>\" --said \"<their words>\""
+        assert hints(no) == [want.clone()]
+        assert hints(said_with(at, whole, ["studio", "do", "post.approve", "not json"])?)[0] == want
+        let all = core.shape.list(said_with(at, whole, ["studio", "do", "--list", "--json"])?.v, "actions")
+        for a in all { if core.shape.text(a, "command") is .Some(c) && c.starts_with("mktg studio do ") { assert c.contains(" --as <you>") } }
+        assert all.view_of().any({ a => core.shape.text(a, "command") == .Some(want.clone()) })
+    }
+}
+
+test "an empty answer names the next step, and a refusal never the command that failed" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("failed")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (at, whole) = (tmp.path().clone(), package()?)
+        folder(at)?
+        let empty = said_with(at, whole, ["aeo", "questions", "--json"])?
+        assert empty.exit == 0 && core.shape.said(core.shape.child(empty.v, "next"), "command").starts_with("mktg aeo questions --input ")
+        for step in ["get", "versions", "qa", "preview"] {
+            let no = said_with(at, whole, ["email", step.clone(), "launch", "--json"])?
+            assert no.exit != 0 && hints(no) == ["No email is saved yet. Write one as HTML, then: mktg email new <name> --file <email.html> --json"]
+        }
+        ground.files.write_whole("$at/shop/hi.html", "<html><body><p>Hi</p></body></html>")?
+        let _ = said_with(at, whole, ["email", "new", "hi", "--file", "hi.html", "--json"])?
+        assert hints(said_with(at, whole, ["email", "get", "launch", "--json"])?) == ["mktg email list --json shows the saved ones"]
+    }
+}
+
+test "whoever has no Search Console says so with the command that the brief prints" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("no-console")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (at, whole) = (tmp.path().clone(), package()?)
+        folder(at)?
+        assert said_with(at, whole, ["seo", "set", "--site", "harbor.example", "--json"])?.exit == 0
+        assert said_with(at, whole, ["seo", "set", "--no-search-console", "--json"])?.exit == 0
+        assert (core.disk.text_or_none("$at/shop/.seo/seo.json") ?? "").contains("noSearchConsole")
+    }
+}

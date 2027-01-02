@@ -13,7 +13,7 @@ pub struct BrandAt { pub brand: str, pub domain: str, pub place: Option<str>, pu
 @derive(std.Json)
 pub struct Next { pub say: str, pub command: str }
 @derive(std.Json)
-pub struct Now { pub you: Option<str>, pub brands: Vec<BrandAt>, pub spent: f64, pub connection: core.firecrawl.Connection, pub next: Next }
+pub struct Now { pub you: Option<str>, pub brands: Vec<BrandAt>, pub spent: f64, pub connection: core.firecrawl.Connection, pub next: Next, @std.Json(omit_empty) pub beside: Option<Next> = .None }
 
 priv fn state_of(domain: str) -> (Far, Option<Findings>, f64) needs { core.Place, ground.hash.CommonCrypto, std.sys.Fs } fails { core.Refusal } {
     let (ledger, b) = (core.folder.read(folder_of(domain))?, findings(domain)?)
@@ -69,14 +69,15 @@ pub fn now(connection: core.firecrawl.Connection) -> Now needs { Reads, core.are
     let brands: Vec<BrandAt> = []
     for k in keep { brands.push(where_is(k.domain, .Some(k.place.clone()), connection)?) }
     for d in domains() { if !keep.any({ k => k.domain == d }) { brands.push(where_is(d, .None, connection)?) } }
-    let steps = core.areas.next_steps(core.Place.root(), core.Place.home(), .Some("teardown"))
-    let next = if steps.get_cloned(0) is .Some(s) {
-        Next { say: ground.text.without_end(s.ask, "?"), command: core.areas.to_type(s.how) }
+    let steps = core.areas.of_one(core.Place.root(), core.Place.home(), "teardown")
+    let next = if steps.first is .Some(s) {
+        said_as(s)
     } else {
         Next { say: "Find brands like yours", command: "mktg teardown like-yours --json" }
     }
-    .{ you: if like is .Some(l) { .Some(l.you.brand.clone()) } else { .None }, next, brands, spent: cost, connection: connection.clone() }
+    .{ you: if like is .Some(l) { .Some(l.you.brand.clone()) } else { .None }, next, brands, spent: cost, connection: connection.clone(), beside: if steps.beside is .Some(s) { .Some(said_as(s)) } else { .None } }
 }
+priv fn said_as(s: core.areas.TodayStep) -> Next { .{ say: ground.text.without_end(s.ask, "?"), command: core.areas.to_type(s.how) } }
 
 /// What a person sees in a terminal.
 pub fn Now.said(n: Now) -> str {
@@ -91,6 +92,7 @@ pub fn Now.said(n: Now) -> str {
     lines.push("")
     lines.push("Next: ${n.next.say}")
     lines.push("  ${if n.next.command.starts_with("mktg teardown build") { "Your agent does this one" } else { n.next.command.clone() }}")
+    if n.beside is .Some(b) { lines.push("Another time: ${b.say}"); lines.push("  ${b.command}") }
     lines.push("")
     std.text.join(lines, "\n")
 }
